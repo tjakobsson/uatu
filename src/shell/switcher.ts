@@ -4,7 +4,7 @@
 //
 // Its faces: on touch, a fifth control in the bottom bar (outside the
 // tablist: it opens a dialog and is never a tab); on desktop, the sidebar
-// header's chip. Both open one dialog (`#hub-menu`, a full-height sheet on
+// header's chip. Both open one dialog (`#hub-menu`, a sheet from the bottom on
 // touch, a panel under the chip on desktop): a status card (Working in, with
 // Start while the session is stopped), one search, Checkouts (rendered by the
 // Hub's part, shell/hub-nav.ts, which owns the Hub's list and live activity,
@@ -27,8 +27,8 @@ import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { createScreenViewportSizer, layoutViewportSize, type ScreenViewportSizer } from "../shared/visual-viewport";
 import { BUILD, formatBuildTime, shownBuildIdentifier } from "../shared/version";
 import { serverBuildIdentifier } from "./freshness";
-import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName, type StartState, type SwitcherBadge } from "./switcher-model";
-import { uiMode } from "./ui-mode";
+import { START_WORDS, middleTruncate, nextListSelection, railNameLines, switcherBadgeText, switcherSpokenName, type StartState, type SwitcherBadge } from "./switcher-model";
+import { setUiMode, uiMode } from "./ui-mode";
 
 // What the Hub's part (hub-nav.ts) contributes.
 export type SwitcherHubFacts = {
@@ -37,7 +37,6 @@ export type SwitcherHubFacts = {
   repository: string | null;
   // The checkout's name: its branch, or a plain workspace's display name.
   name: string;
-  branchLike: boolean;
   // What the Hub's list says about the current session; null when unknown.
   running: boolean | null;
   // Whether the chip's liveness dot shows the session live.
@@ -76,6 +75,7 @@ let root: Document | null = null;
 export function registerSwitcherHub(next: SwitcherHub): void {
   initSwitcher();
   hub = next;
+  document.documentElement.removeAttribute("data-hub-pending");
   refreshSwitcher();
 }
 
@@ -172,6 +172,8 @@ export function refreshSwitcher(): void {
 
 function renderChrome(): void {
   const facts = hub?.facts() ?? null;
+  // The Hub has not answered yet: index.html's stamp keeps the faces' places.
+  if (!hub && document.documentElement.hasAttribute("data-hub-pending")) return;
   document.documentElement.toggleAttribute("data-switcher", facts !== null);
   const control = $<HTMLElement>("#hub-control");
   const toggle = $<HTMLButtonElement>("#hub-toggle");
@@ -180,60 +182,100 @@ function renderChrome(): void {
   if (control) control.hidden = facts === null;
   if (button) button.hidden = facts === null;
   if (rail) rail.hidden = facts === null;
+  const skipLink = $<HTMLElement>('[data-skip-to="workspaces"]');
+  if (skipLink) skipLink.hidden = facts === null;
   if (!facts) return;
   const spoken = switcherSpokenName({ repository: facts.repository, name: facts.name, badge: facts.badgeLabel, stopped: facts.running === false });
 
+  // Every face says which workspace this is, then its branch: the repository
+  // and the branch inside a repository family, a plain workspace's own name
+  // outside one.
+  const workspace = facts.repository ?? facts.name;
+  const branch = facts.repository ? facts.name : null;
+
   if (toggle) {
     const label = $<HTMLElement>("#hub-current");
-    if (label) {
-      if (facts.branchLike) {
-        const span = label.querySelector(".hub-toggle-branch") ?? document.createElement("span");
-        span.className = "hub-toggle-branch";
-        span.textContent = facts.name;
-        if (label.firstChild !== span || label.childNodes.length !== 1) label.replaceChildren(span);
-      } else if (label.textContent !== facts.name || label.children.length) label.textContent = facts.name;
-    }
+    if (label) paintNames(label, workspace, branch);
     const dot = toggle.querySelector<HTMLElement>(".indicator-dot");
     if (dot) dot.className = facts.live ? "indicator-dot is-live" : "indicator-dot";
-    paintFace(toggle, facts, spoken, true);
+    paintFace(toggle, facts, spoken);
   }
 
   if (button) {
     const name = button.querySelector<HTMLElement>(".touch-switcher-name");
     if (name) {
-      name.textContent = middleTruncate(facts.name, 18);
-      name.title = facts.name;
+      name.textContent = middleTruncate(workspace, 16);
     }
-    paintFace(button, facts, spoken, false);
+    const detail = button.querySelector<HTMLElement>(".touch-switcher-branch");
+    if (detail) {
+      detail.hidden = branch === null;
+      detail.textContent = branch === null ? "" : middleTruncate(branch, 18);
+    }
+    paintFace(button, facts, spoken, true);
   }
 
-  if (rail) paintFace(rail, facts, spoken, true);
+  if (rail) {
+    const name = rail.querySelector<HTMLElement>(".rail-switcher-name");
+    if (name && name.textContent !== workspace) name.innerHTML = railNameLines(workspace).map(line => `<span>${escapeHtml(line)}</span>`).join("");
+    paintFace(rail, facts, spoken, true);
+  }
+}
+
+// A branch as markup that is cut in its middle where it does not fit: its start
+// shrinks and its end, which tells two branches apart, stays. The text content
+// is the whole name.
+const CUT_TAIL = 8;
+
+function middleCutHtml(text: string): string {
+  const characters = Array.from(text);
+  if (characters.length <= CUT_TAIL * 2) return `<span>${escapeHtml(text)}</span>`;
+  return `<span>${escapeHtml(characters.slice(0, -CUT_TAIL).join(""))}</span><span>${escapeHtml(characters.slice(-CUT_TAIL).join(""))}</span>`;
+}
+
+// The chip's two labels, each cut on its own when space runs out: the branch
+// in its middle.
+function paintNames(label: HTMLElement, workspace: string, branch: string | null): void {
+  const part = (className: string, text: string | null) => {
+    let span = label.querySelector<HTMLElement>(`.${className}`);
+    if (text === null) {
+      span?.remove();
+      return;
+    }
+    if (!span) {
+      span = document.createElement("span");
+      span.className = className === "hub-toggle-branch" ? `${className} middle-cut` : className;
+      label.appendChild(span);
+    }
+    if (span.textContent !== text) span.innerHTML = className === "hub-toggle-branch" ? middleCutHtml(text) : escapeHtml(text);
+  };
+  part("hub-toggle-name", workspace);
+  part("hub-toggle-branch", branch);
 }
 
 // What every switcher face (the desktop chip, the touch button, the rail's
-// glyph) carries: the badge, the stopped dimming and the spoken name, which
-// the chip and the rail also show as their tooltip.
-function paintFace(face: HTMLElement, facts: SwitcherHubFacts, spoken: string, tooltip: boolean): void {
-  paintBadge(face.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge);
+// glyph) carries: the badge, the stopped dimming and the spoken name, which is
+// its tooltip too. The bar's and the rail's badge is `compact`, a number.
+function paintFace(face: HTMLElement, facts: SwitcherHubFacts, spoken: string, compact = false): void {
+  paintBadge(face.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge, compact);
   face.toggleAttribute("data-stopped", facts.running === false);
   face.setAttribute("aria-label", spoken);
-  if (tooltip) face.title = spoken;
+  face.title = spoken;
 }
 
-function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"]): void {
+function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"], compact: boolean): void {
   if (!badge) return;
   badge.hidden = value === null;
   const className = `hub-activity-badge${value ? ` is-${value.kind}` : ""}`;
   if (badge.className !== className) badge.className = className;
-  badge.textContent = value?.kind === "awaiting" || value?.kind === "finished" ? String(value.count) : "";
+  badge.textContent = switcherBadgeText(value, compact);
 }
 
 // --- Opening and closing --------------------------------------------------------
 
 // Touch's sheet fits the visible viewport while it is open: iOS lays the
 // software keyboard over the layout viewport, so a sheet sized to it keeps
-// its last rows (the search's results) behind the keyboard. The sheet is
-// placed at the visible region's top and ends at its bottom. A visible
+// its last rows (the search's results) behind the keyboard. The sheet
+// stands on the visible region's bottom and stops at its top. A visible
 // region too short for the status card, search, footer and rows together (a
 // phone in landscape with the keyboard up) marks the sheet `data-short`:
 // the status card and footer fold away so the list keeps the room.
@@ -259,9 +301,12 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
       }
       panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.top)}px`);
       panel.style.setProperty("--switcher-visual-bottom", `${Math.round(metrics.occludedBottom)}px`);
-      // The sheet starts under the top inset, so on a display with a tall
-      // one it has less than the visible region: its own top says how much.
+      // The sheet stops under the top inset, so on a display with a tall one
+      // it has less than the visible region: its top when it is as tall as it
+      // may be says how much.
+      panel.style.height = "100%";
       const top = panel.getClientRects().length > 0 ? panel.getBoundingClientRect().top : metrics.top;
+      panel.style.removeProperty("height");
       panel.toggleAttribute("data-short", metrics.top + metrics.height - Math.max(top, metrics.top) < SHORT_SHEET_HEIGHT);
     },
   });
@@ -318,14 +363,15 @@ export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   hub?.closePopup(false);
   state.open = false;
   panel.hidden = true;
+  panel.style.removeProperty("--switcher-held");
   fitSheetToVisualViewport(panel, false);
   const backdrop = $<HTMLElement>("#switcher-backdrop");
   if (backdrop) backdrop.hidden = true;
   for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false) {
     const opener = state.opener;
-    const fallback = defaultOpener();
-    for (const candidate of new Set([opener, fallback])) {
+    // The rail's face stands in for the chip of a collapsed sidebar.
+    for (const candidate of new Set([opener, defaultOpener(), $<HTMLElement>("#rail-switcher")])) {
       if (!candidate?.isConnected) continue;
       candidate.focus({ preventScroll: true });
       if (document.activeElement === candidate) break;
@@ -430,11 +476,16 @@ function wirePanel(panel: HTMLElement): void {
   panel.addEventListener("click", event => {
     const target = event.target as HTMLElement;
     if (target.closest("[data-switcher-close]")) { closeSwitcher(); return; }
-    if (target.closest("[data-switcher-start]")) hub?.startCurrent();
+    if (target.closest("[data-switcher-start]")) { hub?.startCurrent(); return; }
+    if (target.closest("[data-switcher-desktop]")) { setUiMode("desktop"); closeSwitcher(); }
   });
   const search = panel.querySelector<HTMLInputElement>("#switcher-search");
   search?.addEventListener("input", () => {
+    // Touch's sheet stands on the bottom edge: it would jump with every letter.
+    if (search.value === "") panel.style.removeProperty("--switcher-held");
+    else if (state.query === "") panel.style.setProperty("--switcher-held", `${panel.offsetHeight}px`);
     state.query = search.value;
+    state.active = null;
     renderPanel();
   });
   search?.addEventListener("keydown", event => {
@@ -462,6 +513,8 @@ function paintActive(): void {
   const search = $<HTMLInputElement>("#switcher-search");
   const options = visibleOptions();
   if (state.active !== null && !options.some(option => option.id === state.active)) state.active = null;
+  // While searching, the first match is preselected, so Enter opens it.
+  if (state.query.trim() !== "") state.active ??= options[0]?.id ?? null;
   for (const option of document.querySelectorAll<HTMLElement>("#switcher-checkouts [role=option]")) {
     const active = option.id === state.active;
     if (option.getAttribute("aria-selected") !== String(active)) option.setAttribute("aria-selected", String(active));
@@ -510,13 +563,14 @@ function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
   }
   const value = row.querySelector<HTMLElement>(".switcher-status-value")!;
   const where = facts.repository
-    ? `<span class="switcher-status-repo">${escapeHtml(facts.repository)}</span><span class="switcher-sep" aria-hidden="true">·</span><strong>${escapeHtml(facts.name)}</strong>`
+    ? `<strong class="switcher-status-repo">${escapeHtml(facts.repository)}</strong><span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-branch middle-cut">${middleCutHtml(facts.name)}</span>`
     : `<strong>${escapeHtml(facts.name)}</strong>`;
   const notRunning = unavailable ?? (stopped ? "Stopped" : null);
   const valueHtml = `${where}${notRunning ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">${escapeHtml(notRunning)}</span>` : ""}`;
   if (value.dataset.html !== valueHtml) {
     value.dataset.html = valueHtml;
     value.innerHTML = valueHtml;
+    value.title = facts.repository ? `${facts.repository} · ${facts.name}` : facts.name;
   }
   let start = row.querySelector<HTMLButtonElement>("[data-switcher-start]");
   if (stopped) {
@@ -572,10 +626,13 @@ function renderFooter(panel: HTMLElement, current: SwitcherHub): void {
   const footer = panel.querySelector<HTMLElement>("#switcher-footer");
   if (!footer) return;
   const links = current.footerLinks();
-  footer.hidden = links.length === 0;
+  // Touch mode's way to the desktop layout, which its Files tab has too: the
+  // same control, reachable from every tab.
+  const desktop = touchMode() ? `<button type="button" class="switcher-footer-link" data-switcher-desktop aria-label="Switch to desktop layout" title="Switch to desktop layout">${document.querySelector(".mode-glyph-desktop")?.outerHTML ?? ""}Desktop</button>` : "";
+  footer.hidden = links.length === 0 && desktop === "";
   const built = formatBuildTime(BUILD.buildTime);
   const build = `<span class="switcher-build" title="Build identifier">${escapeHtml(shownBuildIdentifier(BUILD, serverBuildIdentifier()))}${built ? ` · built ${escapeHtml(built)}` : ""}</span>`;
-  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("") + build;
+  const html = links.map(link => `<a class="switcher-footer-link" href="${escapeHtmlAttribute(link.href)}">${escapeHtml(link.label)}</a>`).join("") + desktop + build;
   if (footer.dataset.html === html) return;
   footer.dataset.html = html;
   footer.innerHTML = html;

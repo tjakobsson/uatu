@@ -48,6 +48,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
   const indicator = document.querySelector("#connection-state") as unknown as HTMLElement;
   const label = indicator.querySelector(".connection-label") as unknown as HTMLElement;
   const errorLine = document.querySelector("#connection-error") as unknown as HTMLElement;
+  const railErrorLine = document.querySelector("#rail-connection-error") as unknown as HTMLElement;
 
   const readIndicator = () => ({
     label: label.textContent,
@@ -128,7 +129,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       h.channel.confirm(h.channel.currentGeneration());
       expect(readIndicator()).toMatchObject({
         label: "Connected",
-        title: "Connected to the uatu backend",
+        title: "Connected to the UatuCode backend",
         live: true,
         reconnecting: false,
       });
@@ -143,7 +144,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       h.sources.at(-1)!.fail();
       expect(readIndicator()).toMatchObject({
         label: "Reconnecting",
-        title: "Reconnecting to the uatu backend",
+        title: "Reconnecting to the UatuCode backend",
         reconnecting: true,
         live: false,
       });
@@ -207,9 +208,9 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       h.sources.at(-1)!.fail();
 
       expect(readIndicator().label).toBe("Reconnecting");
-      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the uatu backend");
+      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the UatuCode backend");
       // The title still names the state — it is what hover is for.
-      expect(indicator.getAttribute("title")).toBe("Reconnecting to the uatu backend");
+      expect(indicator.getAttribute("title")).toBe("Reconnecting to the UatuCode backend");
     });
 
     test("is inert while the connection is confirmed live", () => {
@@ -323,7 +324,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       // is back until state is applied.
       setCurrentSessionRunning(true);
       expect(readIndicator()).toMatchObject({ label: "Reconnecting", stopped: false, reconnecting: true });
-      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the uatu backend");
+      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the UatuCode backend");
       h.channel.confirm(h.channel.currentGeneration());
       expect(readIndicator()).toMatchObject({ label: "Connected", live: true });
     });
@@ -457,7 +458,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       expect(indicator.classList.contains("is-attempting")).toBe(false);
       expect(indicator.hasAttribute("aria-busy")).toBe(false);
       expect(readIndicator().label).toBe("Reconnecting");
-      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the uatu backend");
+      expect(indicator.getAttribute("aria-label")).toBe("Reconnect to the UatuCode backend");
       expect(h.reloads()).toBe(0);
     });
 
@@ -467,6 +468,9 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       await settled();
       expect(errorLine.hidden).toBe(false);
       expect(errorLine.textContent).toBe("a folder mutation is pending; try again shortly");
+      // Where the sidebar is hidden the rail says the same.
+      expect(railErrorLine.hidden).toBe(false);
+      expect(railErrorLine.textContent).toBe("a folder mutation is pending; try again shortly");
       expect(readIndicator().label).toBe("Stopped");
       expect(indicator.getAttribute("aria-disabled")).toBe("false");
       expect(indicator.classList.contains("is-attempting")).toBe(false);
@@ -475,6 +479,7 @@ if (process.env[CHILD_PROCESS_FLAG] !== "1") {
       // Trying again clears the old message first.
       click();
       expect(errorLine.hidden).toBe(true);
+      expect(railErrorLine.hidden).toBe(true);
       await settled();
       expect(h.starts).toHaveLength(2);
       expect(errorLine.hidden).toBe(false);

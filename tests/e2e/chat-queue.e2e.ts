@@ -45,6 +45,9 @@ test.describe("chat message queue", () => {
     await expect(page.locator("#chat-stop")).toBeEnabled();
     await expect(page.locator("#chat-delivery-toggle")).toBeHidden();
     await expect(page.locator("#chat-send-help")).not.toContainText(/Steer|Hold Send|Alt\+Enter/);
+    // Why only queueing is offered.
+    await expect(page.locator("#chat-send")).toHaveAttribute("title", /^Queue message: .+ cannot be steered during a reply$/);
+    await expect(page.locator("#chat-send-help")).toContainText("cannot be steered during a reply");
     const configuration = (await page.locator("#chat-configuration-trigger").boundingBox())!;
     const sendGroup = (await page.locator("#chat-send-group").boundingBox())!;
     // The responsive desktop composer may wrap its configuration onto its
@@ -113,7 +116,7 @@ test.describe("chat message queue", () => {
 
     // Cancel stops the agent; the held message stays, visibly queued.
     await page.locator("#chat-stop").click();
-    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Cancelled");
+    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Stopped");
     await expect(page.locator("#chat-queue .is-held")).toHaveCount(1);
 
     // Even a trailing idle transition delivers nothing while dormant.
@@ -122,10 +125,82 @@ test.describe("chat message queue", () => {
 
     // The next submission joins the back of the queue and delivery resumes
     // from the head: the older held message reaches the agent first.
+    // Closed, the list still says so, and Send says what it does.
+    const toggle = page.locator("[data-pending-toggle]");
+    if (await toggle.getAttribute("aria-expanded") === "true") await toggle.click();
+    await expect(page.locator("#chat-queue .is-held")).toBeHidden();
+    await expect(toggle).toHaveText(/1 queued\s*Paused\s*Your next message sends this first/);
+    await page.locator("#chat-input").fill("Fresh");
+    const queue = page.getByRole("button", { name: "Queue message and resume the queue", exact: true });
+    await expect(queue).toHaveText("Queue");
+    await expect(queue).toHaveAccessibleDescription(/^Sends the queued message first, then this one\./);
+    await expect(page.locator("#chat-keyboard-hint")).toHaveText("Enter: queue and resume · Shift+Enter: new line");
     await send(page, "Fresh instruction");
     await expect(page.locator("#chat-items [data-chat-item-id]").last()).toContainText("Queued follow-up");
     await expect(page.locator("#chat-queue .is-held")).toHaveCount(1);
     await expect(page.locator("#chat-queue .is-held")).toContainText("Fresh instruction");
+  });
+
+  test("an edited message keeps its place, is not sent meanwhile, and holds what is behind it", async ({ page, request, browser, baseURL }) => {
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const conversationId = await page.locator("#chat-conversation-select").inputValue();
+    for (const text of ["Start the work", "First", "Second", "Third"]) await send(page, text);
+    const held = page.locator("#chat-queue .is-held"), input = page.locator("#chat-input"), sendButton = page.locator("#chat-send");
+    await expect(held).toHaveText([/First/, /Second/, /Third/]);
+    await openChatPending(page);
+
+    // Cancel changes nothing, and the draft that was in the field is back.
+    await input.fill("My draft");
+    await held.nth(1).locator("[data-queue-edit]").click();
+    await expect(input).toHaveValue("Second");
+    await expect(input).toBeFocused();
+    await expect(sendButton).toHaveText("Save");
+    await expect(held).toHaveText([/First/, /Being edited.*Second/, /Third/]);
+    await input.fill("Second, changed");
+    await page.getByRole("button", { name: "Cancel edit", exact: true }).click();
+    await expect(input).toHaveValue("My draft");
+    await expect(held).toHaveText([/First/, /After this turn.*Second/, /Third/]);
+    await input.fill("");
+
+    // The reply ends while the second is edited: the first goes, and its end
+    // sends neither the second nor the third.
+    await held.nth(1).locator("[data-queue-edit]").click();
+    await expect(input).toHaveValue("Second");
+    await input.fill("Second, better");
+    await control(request, { action: "status", conversationId, status: "completed" });
+    await expect(held).toHaveText([/Being edited.*Second/, /Third/]);
+    await control(request, { action: "status", conversationId, status: "completed" });
+    await expect(page.locator("#chat-stop")).toBeDisabled();
+    await expect(held).toHaveText([/Later messages wait for it.*Second/, /Third/]);
+
+    // A reload keeps the edit.
+    await page.reload();
+    await openChatPanel(page);
+    await expect(input).toHaveValue("Second, better");
+    await expect(sendButton).toHaveText("Save");
+
+    // Another screen sees it, can take it over, and this one is told.
+    const other = await browser.newPage({ baseURL });
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+    await other.goto(`/?t=${encodeURIComponent(token)}`);
+    await openChatPanel(other);
+    await other.locator("#chat-conversation-select").selectOption(conversationId);
+    const elsewhere = other.locator("#chat-queue .is-held").first();
+    await expect(elsewhere).toContainText("On another screen");
+    await openChatPending(other);
+    await elsewhere.locator("[data-queue-edit]").click();
+    await expect(other.locator("#chat-input")).toHaveValue("Second");
+    await expect(sendButton).not.toHaveText("Save");
+    // What was typed here is not lost.
+    await expect(input).toHaveValue("Second, better");
+
+    // Saved, it is delivered from its own place, before the third.
+    await other.locator("#chat-input").fill("Second, final");
+    await other.locator("#chat-send").click();
+    await expect(page.locator("#chat-items [data-chat-item-id]").last()).toContainText("Second, final");
+    await expect(held).toHaveText([/Third/]);
+    await other.close();
   });
 
   test("Claude Send now delivers the chosen dormant message and leaves the rest held; a running turn offers neither Send now nor steering", async ({ page, request }, testInfo) => {
@@ -148,14 +223,14 @@ test.describe("chat message queue", () => {
     await expect(held.locator("[data-queue-steer], [data-queue-send-now]")).toHaveCount(0);
 
     await page.locator("#chat-stop").click();
-    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Cancelled");
+    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Stopped");
     await expect(held.locator("[data-queue-send-now]")).toHaveCount(3);
     await expect(page.locator("#chat-queue .is-held[data-paused]")).toHaveCount(3);
     await openChatPending(page);
     await captureScreenshot(page, testInfo, "claude-dormant-send-now");
 
     const sent = page.waitForResponse(response => response.url().endsWith("/send-now"));
-    await held.filter({ hasText: "Send this now" }).getByRole("button", { name: "Send now “Send this now”", exact: true }).click();
+    await held.filter({ hasText: "Send this now" }).getByRole("button", { name: "Send only this “Send this now”", exact: true }).click();
     expect((await sent).status()).toBe(200);
     await expect(page.locator("#chat-items").getByText("Send this now", { exact: true })).toHaveCount(1);
     await expect(held).toHaveText([/Held first/, /Held last/]);

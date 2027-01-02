@@ -9,7 +9,15 @@ import { loadInitialState } from "./shell/boot";
 import { installAnchorHandlers } from "./preview/anchors";
 import { initPreviewMediaZoom } from "./preview/media-zoom";
 import { initViewModeControls, scheduleDiffPrewarmWhenIdle } from "./preview/view-mode";
+import { initLinkScroll } from "./preview/link-scroll";
 import { initOutline } from "./preview/outline";
+import { initPinnedFocus } from "./preview/pinned-focus";
+import { initBothPanes } from "./preview/both-panes";
+import { initTabPlace } from "./preview/tab-place";
+import { initDiffStyleControl } from "./preview/diff";
+import { initDiffNavigation } from "./preview/diff-navigation";
+import { startFileFactsAges } from "./preview/file-facts-strip";
+import { attachPreviewHeaderWidth } from "./shell/preview-header-width";
 import { initAddToChat } from "./preview/add-to-chat";
 import { initElementPicker } from "./preview/element-picker";
 import { initReviewMode } from "./preview/review";
@@ -18,7 +26,8 @@ import { initRenderWatch } from "./preview/render-watch";
 import { connectRenderWatch } from "./chat/render-indicator";
 import { initPreviewRenderBadge } from "./preview/render-badge";
 import { attachAutoStackObserver } from "./preview/layout";
-import { initSidebarCollapse, initSidebarWidth } from "./sidebar/shell";
+import { initSidebarWidth } from "./sidebar/shell";
+import { initSidebarCollapse } from "./shell/sidebar-visibility";
 import { initSidebarPanes } from "./sidebar/panes";
 import { initPreviewTextSize } from "./preview/text-size";
 import { initGitLogClickHandler, initGitLogControls } from "./sidebar/git-log";
@@ -39,7 +48,9 @@ import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
 import { initDesktopViewport } from "./shell/desktop-viewport";
 import { keepTextControlsZoomFree } from "./shared/zoom-free-text";
 import { initTabBar } from "./shell/tab-bar";
+import { initSkipLinks } from "./shell/skip-links";
 import { initScreenEdges } from "./shell/screen-edges-stamp";
+import { initReadingAnchor } from "./shell/reading-anchor";
 import { initSplit } from "./shell/split";
 import { initScrollClamp } from "./shell/scroll-clamp";
 import { initChatPanel } from "./chat/surface";
@@ -116,13 +127,18 @@ initDesktopViewport();
 keepTextControlsZoomFree(document, window);
 initScreenEdges();
 initTabBar();
+initSkipLinks();
 initSplit();
+initReadingAnchor();
 initScrollClamp();
 initNarrowLayoutOffer();
 initMediaDock();
 // A cached page can return with its JS heap intact. End the audition before
 // page departure so pageshow/foreground recovery cannot restore playback.
 window.addEventListener("pagehide", () => mediaPlayer.close());
+// The sidebar before Chat, which divides the room the sidebar leaves.
+initSidebarCollapse();
+initSidebarWidth();
 initChatPanel();
 
 initActiveSurfaceTracking();
@@ -130,7 +146,6 @@ initFindBar();
 initSearchPane();
 registerProjectSearch(openSearchPane);
 initFindShortcuts();
-initSidebarCollapse();
 initSidebarPanes();
 initPreviewTextSize();
 // The switcher first: the Hub's part registers with it once the Hub answers.
@@ -139,7 +154,6 @@ initSwitcher();
 // terminal's shortcuts do not act on the surfaces behind it.
 holdShortcutsWhile(switcherOpen);
 initHubNav();
-initSidebarWidth();
 initGitLogControls();
 initGitLogClickHandler();
 startCommitAgeTicker();
@@ -150,11 +164,19 @@ onPreviewAudition(() => { setFollowEnabled(false); syncFollowToggle(); });
 installAnchorHandlers();
 initPreviewMediaZoom();
 initViewModeControls();
+initDiffNavigation();
+initDiffStyleControl();
+initBothPanes();
+initTabPlace();
+initPinnedFocus();
 initOutline();
+initLinkScroll();
 initAddToChat();
 initElementPicker();
 initReviewMode();
 attachAutoStackObserver();
+attachPreviewHeaderWidth();
+startFileFactsAges();
 // Agents' render work for this user (render tools): this page performs it
 // in hidden frames, and Watch shows a held page from the composer's chip
 // or the preview header's badge.

@@ -535,7 +535,7 @@ test.describe("chat panels and navigation", () => {
     // Output is excluded: it is what came back, not what occupies the window.
     await expect(page.locator("#chat-context-usage-label")).toHaveText("26%");
     const meter = page.locator("#chat-context-usage-meter");
-    await expect(meter).toHaveCSS("border-radius", "50%");
+    await expect(meter.locator(".chat-context-meter-fill")).toHaveCSS("border-radius", "50%");
     const fillPresentation = await meter.locator(".chat-context-meter-fill").evaluate(element => ({
       amount: (element as HTMLElement).style.getPropertyValue("--context-fill"),
       start: (element as HTMLElement).style.getPropertyValue("--context-start"),
@@ -658,7 +658,8 @@ test.describe("chat panels and navigation", () => {
     await expect(track.locator(".chat-worker-meta")).toHaveAttribute("title", /explore/);
     // The model still names itself; only the token figure is gated.
     await expect(track.locator(".chat-worker-model-name")).toHaveText("claude-sonnet-4-5");
-    await expect(track.locator(".chat-worker-tokens")).toHaveText("—");
+    await expect(track.locator(".chat-worker-tokens")).toHaveText("");
+    await expect(track.locator(".chat-worker-tokens")).toHaveAttribute("title", "Cumulative usage not reported");
     // Restored before leaving: this worker's service is shared with whatever
     // runs next against it, and a narrowed agent is this test's setup only.
     await control(request, { action: "declareOnly", capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context"] });
@@ -696,8 +697,8 @@ test.describe("chat panels and navigation", () => {
     // The unattributed one stays a readable row and asserts no figure.
     const unattributed = rows.filter({ has: page.getByText("Audit styles", { exact: true }) });
     await expect(unattributed.locator(".chat-worker-meta")).toContainText("general");
-    await expect(unattributed.locator(".chat-worker-model-name")).toHaveText("—");
-    await expect(unattributed.locator(".chat-worker-tokens")).toHaveText("—");
+    await expect(unattributed.locator(".chat-worker-model-name")).toHaveText("");
+    await expect(unattributed.locator(".chat-worker-tokens")).toHaveText("");
   });
 
   test("a long subagent report expands without splitting its Markdown", async ({ page, request }) => {

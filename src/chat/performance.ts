@@ -1,6 +1,6 @@
 // Opt-in benchmark counters. Labels are fixed; payloads and identifiers never
 // enter the measurements. Normal sessions allocate no measurement records.
-export type ChatPerformanceLabel = "transcript-render" | "markdown" | "item-geometry" | "claude-read" | "claude-normalize" | "opencode-read"
+export type ChatPerformanceLabel = "transcript-render" | "work-geometry" | "rail-geometry" | "markdown" | "item-geometry" | "claude-read" | "claude-normalize" | "opencode-read"
   // Amounts, not calls: transcript bytes a Claude transcript index read, and
   // transcript entries it normalized (see countChatWork).
   | "claude-transcript-bytes" | "claude-transcript-entries"

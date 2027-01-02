@@ -8,46 +8,52 @@ They are not security isolation.
 ## Create from the workspace switcher
 
 1. Open the workspace switcher: the chip above the file tree, or the last
-   button in the touch tab bar.
-2. Select **+ New** in the **Checkouts** heading. It belongs to the current
+   button in the touch tab bar. Both show the workspace name with its branch.
+2. Select **+ New worktree in ‹repository›** in the **Other workspaces** heading. It belongs to the current
    workspace's repository.
-3. Choose **New branch / worktree**, **Existing branch**, or **Register
-   worktree…**.
+3. Choose **From a new branch**, **From an existing branch**, or **Add existing
+   worktree**.
 4. Create the checkout. It starts stopped, and your current workspace stays open.
-5. Select **Open** in the creation confirmation — it appears at the top of the
-   window — to start and visit it.
+5. Select **Start and open** in the creation confirmation — it appears at the bottom of
+   the window — to start and visit it. The confirmation leaves after a few seconds
+   unless you point at it or focus it.
 
-The Hub dashboard has the same fork actions beside every main workspace,
-including other repositories'. Its Active groups section
+The Hub dashboard has the same fork actions, labelled **New worktree**, beside
+every main workspace, including other repositories', and marks a worktree you
+just created there. On a phone, a repository with one checkout has it under
+**More**, where every running row has **Stop workspace** too. Its Active groups section
 keeps repositories with a running checkout together. Stopped children are under
-an expandable row; completely stopped repositories are under Inactive groups.
+an expandable row; completely stopped repositories are under Inactive,
+each row with its own **Start and open**. A
+repository without linked worktrees is a single row.
 Stopping the main checkout stops only that checkout. A child can run while main
 is stopped.
 
-### Registering a worktree Uatu did not create
+### Adding a worktree Uatu did not create
 
-**Register worktree…**, the fork menu's third item, lists only the checkouts
+**Add existing worktree**, the fork menu's third item, lists only the checkouts
 Git knows about that Uatu has not registered: one an agent or a plain
 `git worktree add` created, and any Uatu-created checkout whose registration
 did not complete. Each row shows its branch, whether it is an external
-worktree or of uncertain ownership, and its path, with **Register workspace**
-or **Retry registration**. When Git lists nothing unregistered it says so.
+worktree or of uncertain ownership, and its path, with **Add worktree**
+or **Try adding again**. When Git lists nothing unregistered it says so.
 It is the same view from the switcher and the dashboard.
 
 Checkouts Uatu has already registered are managed where you already see
-them. A switcher Checkouts row goes to (or starts) its checkout, and its
+them. A switcher row goes to (or starts) its checkout, and its
 **More actions** button (⋯) offers what that checkout allows: **Delete
-worktree**, **Remove from Uatu** and, for a missing or replaced path, **Retry
-refresh**. The Hub dashboard's rows offer Open, Start, the same Delete worktree
-and Remove from Uatu, and the same retry inline. Both open the same
-confirmations. The switcher has no row for the checkout you are working in, so
+worktree**, **Remove from UatuCode** and, for a missing or replaced path, **Retry
+refresh**. The Hub dashboard's rows offer Open, Stop or Start and open, and the same
+retry inline; Delete worktree, Remove from UatuCode, Rename workspace, Copy path and
+Assign credentials are under **More**. While a workspace runs, its **More** lists
+Remove from UatuCode as unavailable: stop the workspace first. Both open the same confirmations. The switcher has no row for the checkout you are working in, so
 it is never deleted from inside itself.
 
 ### Branch choices
 
 | Choice | Result |
 | --- | --- |
-| New branch / worktree | A new local branch from the exact branch selected in Create from. |
+| New branch | A new local branch from the exact branch selected in Create from. |
 | Existing local branch | A checkout of that local branch, without resetting it. |
 | Existing remote branch | A new local tracking branch, such as `feature/login` from `origin/feature/login`. |
 
@@ -68,8 +74,8 @@ leaves cached refs available, without claiming they are fresh.
 
 The child name is its exact local branch, including slashes, up to 64
 characters — the same ceiling the Hub's workspace registry applies to every
-display name. A longer name is refused before Git runs anything: **Create**
-stays disabled with the reason shown under the Name field. Uatu chooses its
+display name. A longer name is refused before Git runs anything:
+**Create worktree** stays disabled with the reason shown under **New branch name**. Uatu chooses its
 destination beside the main checkout:
 
 ```text
@@ -79,7 +85,8 @@ destination beside the main checkout:
 
 Only the folder name is sanitized. A collision with another sanitized name gets
 a deterministic branch-derived suffix; an occupied destination is never
-overwritten. There is no destination field or separate child name. Uatu does
+overwritten. The dialog names the folder before you create it. There is no
+destination field or separate child name. Uatu does
 not rename branches.
 
 Rows Uatu created show `from main` or another recorded creation source. This is
@@ -92,12 +99,14 @@ Detached HEAD, or Branch unknown.
 
 The switcher's status card reads `Working in <repository> · <branch>` for
 every checkout — a worktree shows **atlas** · probe/first-attempt exactly as
-its main checkout shows **atlas** · main — and its chip and touch button name
-the branch. Its **Checkouts** list holds every other checkout in two lines:
+its main checkout shows **atlas** · main — and its chip and touch button show
+the workspace's name first, then the branch. Its **Other workspaces** list holds every other checkout in two lines:
 the name (the repository for a main checkout, the branch for a worktree), then
-the branch when the name is not the branch, and one state such as `Awaiting
-you`, `Working` or `Stopped`. With more than one repository, the rows sit under
-a small heading per repository, the current one first.
+the branch when the name is not the branch, and one state such as `Needs
+your answer`, `Working` or `Stopped`. A row that reads `Needs your answer` opens Chat on the
+conversation that waits. With more than one repository, the rows sit under
+a small heading per repository: first those with a checkout that needs your
+answer, then those with a running one, and among equals the current one first.
 
 ## Parent policy and checkout context
 
@@ -127,9 +136,9 @@ pages immediately through the existing live stream. External changes may take a
 refresh to appear.
 
 A worktree created by Git, Claude Code or OpenCode is external. Open its
-parent's **Register worktree…** list (see above) and explicitly register it
+parent's **Add existing worktree** list (see above) and explicitly add it
 before opening it as a Uatu workspace. Registration preserves
-its path and does not grant Uatu deletion ownership. In an Existing branch flow,
+its path and does not grant Uatu deletion ownership. In the **From an existing branch** flow,
 an already-checked-out branch offers that checkout's Open or registration action,
 and selecting a remote ref there shows which local branch it will create before
 you commit to it.
@@ -138,10 +147,10 @@ A removed or replaced registered path stays visible as unavailable in the switch
 and the dashboard, with a **Retry refresh** that re-reads it (in the switcher
 row's More actions, inline on the dashboard). Uatu refuses to start
 it rather than recreate the directory, silently forget it, or move your
-conversation to another checkout. Resolve the path, or use **Remove from Uatu**
+conversation to another checkout. Resolve the path, or use **Remove from UatuCode**
 on the stopped registration, when you no longer need it.
 
-## Delete versus remove from Uatu
+## Delete versus remove from UatuCode
 
 **Delete worktree** is a secondary action for a verified Uatu-created linked
 checkout. The confirmation identifies the parent and branch. **Stop and delete**
@@ -185,10 +194,10 @@ finished after ten minutes it is stopped, some files may already be gone, and
 the checkout stays registered so you can refresh and review the deletion
 again.
 
-**Remove from Uatu** forgets a workspace's registration and associated Hub
-personal state, stopping its Uatu sessions first if it is running as part of
-the same confirmed action. It keeps the checkout, files, branch and creation
-provenance. This is also how to forget an external checkout.
+**Remove from UatuCode** forgets a workspace's registration and associated Hub
+personal state. A running workspace has to be stopped first; only where its
+folder is missing or replaced does the same confirmed action stop what still
+runs. It keeps the checkout, files, branch and creation provenance. This is also how to forget an external checkout.
 
 Folder rename is refused if it would break a linked checkout, main checkout,
 shared Git directory or an ancestor dependency, including unregistered trees.
@@ -198,7 +207,7 @@ name remains available.
 ## Recover a partial operation
 
 - If checkout creation succeeds but registration fails, keep the checkout and
-  branch. Use **Retry registration** in the originating flow. It verifies and
+  branch. Use **Try adding again** in the originating flow. It verifies and
   registers the same checkout rather than creating another one.
 - If start fails, the configured child remains stopped. Retry Open or Start.
 - After a Hub interruption, recovery reconciles the operation journal with Git.

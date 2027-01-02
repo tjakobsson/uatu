@@ -216,6 +216,16 @@ describe("stacked", () => {
     expect(layout.divider).toMatchObject({ position: 475.5, centre: 475.5, min: 393, max: 541 });
   });
 
+  test("a pane with a useful height of its own keeps it from the divider, as far as Preview keeps its 320 px", () => {
+    const down = { choice: { side: true, stacked: true }, ratios: { ...SPLIT_DEFAULT_RATIOS, stacked: 0.95 } };
+    const height = (viewport: { width: number; height: number }, primaryMinHeight?: number) =>
+      splitLayout(page(viewport, { ...down, primaryMinHeight })).primary!.height;
+    expect(height({ width: 820, height: 1180 })).toBe(320);
+    expect(height({ width: 820, height: 1180 }, 420)).toBe(420);
+    // No room for both: Preview's minimum decides.
+    expect(height({ width: 820, height: 900 + BAR }, 700)).toBe(580);
+  });
+
   test("each arrangement keeps its own choice and ratio across a rotation", () => {
     const stored = { choice: { side: true, stacked: false }, ratios: { side: 0.4, stacked: 0.6 } };
     expect(splitLayout(page({ width: 951, height: 669 }, stored))).toMatchObject({ arrangement: "side", divider: { position: 0.4 * 951 } });

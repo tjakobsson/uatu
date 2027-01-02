@@ -7,8 +7,11 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  coversMore,
   maxRailWidth,
   pickPresentation,
+  POPOVER_MIN_HEIGHT,
+  POPOVER_MIN_WIDTH,
   railMinWidth,
   RAIL_MIN_HEIGHT,
   type PreviewArea,
@@ -72,7 +75,7 @@ describe("pickPresentation", () => {
     // threshold was derived from MIN_WIDTH (200), a width nothing ever opens
     // the rail at, so a 596px preview qualified as "wide enough" while leaving
     // ~245px of prose. The rail opens at 288 + a 16px margin.
-    expect(pickPresentation(area(596, 900, NARROW_PADDING))).toBe("sheet");
+    expect(pickPresentation(area(596, 900, NARROW_PADDING))).toBe("popover");
     expect(railMinWidth(NARROW_PADDING)).toBe(304 + 380 + NARROW_PADDING);
   });
 
@@ -83,15 +86,15 @@ describe("pickPresentation", () => {
     expect(pickPresentation(area(minimum, 900, padding))).toBe("rail");
     expect(minimum - padding - 304).toBe(380);
     // One pixel less and it does not.
-    expect(pickPresentation(area(minimum - 1, 900, padding))).toBe("sheet");
+    expect(pickPresentation(area(minimum - 1, 900, padding))).toBe("popover");
   });
 
   test("more padding raises the width the rail needs", () => {
     // The reason padding is measured rather than baked in: the same viewport
-    // can be a rail in one layout and a sheet in another.
+    // can be a rail in one layout and a popover in another.
     const width = railMinWidth(NARROW_PADDING);
     expect(pickPresentation(area(width, 900, NARROW_PADDING))).toBe("rail");
-    expect(pickPresentation(area(width, 900, WIDE_PADDING))).toBe("sheet");
+    expect(pickPresentation(area(width, 900, WIDE_PADDING))).toBe("popover");
   });
 
   test("both floors are inclusive at the boundary", () => {
@@ -100,10 +103,23 @@ describe("pickPresentation", () => {
     ).toBe("rail");
   });
 
-  test("one pixel under the height floor falls to the sheet", () => {
+  test("one pixel under the height floor falls to the popover", () => {
     expect(
       pickPresentation(area(railMinWidth(NARROW_PADDING), RAIL_MIN_HEIGHT - 1, NARROW_PADDING)),
-    ).toBe("sheet");
+    ).toBe("popover");
+  });
+
+  test("a preview with room for neither gets the sheet", () => {
+    expect(pickPresentation(area(POPOVER_MIN_WIDTH, POPOVER_MIN_HEIGHT, NARROW_PADDING))).toBe("popover");
+    expect(pickPresentation(area(POPOVER_MIN_WIDTH - 1, POPOVER_MIN_HEIGHT, NARROW_PADDING))).toBe("sheet");
+    expect(pickPresentation(area(POPOVER_MIN_WIDTH, POPOVER_MIN_HEIGHT - 1, NARROW_PADDING))).toBe("sheet");
+  });
+
+  test("only a presentation with less room covers more than the one before", () => {
+    expect(coversMore("popover", "rail")).toBe(true);
+    expect(coversMore("sheet", "popover")).toBe(true);
+    expect(coversMore("rail", "rail")).toBe(false);
+    expect(coversMore("rail", "sheet")).toBe(false);
   });
 
   test("the drawn-width cap and the viability threshold meet at the boundary", () => {

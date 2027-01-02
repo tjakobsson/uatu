@@ -183,7 +183,7 @@ function inside(parent: string, candidate: string): boolean {
 
 function nestedRepository(relative: string): WorktreeOperationError {
   const shown = relative.replace(/\/+$/, "");
-  return blocker("nested-dependency", `This worktree contains a submodule or another Git repository (${shown}). Remove or move it outside Uatu first. Nothing was removed.`);
+  return blocker("nested-dependency", `This worktree contains a submodule or another Git repository (${shown}). Remove or move it outside UatuCode first. Nothing was removed.`);
 }
 
 const UNINSPECTABLE = "The worktree's files could not be inspected, so it was not removed.";
@@ -275,7 +275,7 @@ export async function inspectRemovalSafety(input: RemovalSafetyInput): Promise<R
     return { blocked: blocker("identity-uncertain", "Git no longer lists this worktree. Refresh the inventory; nothing was removed.", "refresh") };
   }
   if (record.locked) {
-    return { blocked: blocker("git-lock", "This worktree is locked in Git. Unlock it outside Uatu if it is safe, then retry. Nothing was removed.") };
+    return { blocked: blocker("git-lock", "This worktree is locked in Git. Unlock it outside UatuCode if it is safe, then retry. Nothing was removed.") };
   }
   const nestedWorktree = records.find(candidate => inside(checkoutPath, candidate.path));
   if (nestedWorktree) {
@@ -296,7 +296,7 @@ export async function inspectRemovalSafety(input: RemovalSafetyInput): Promise<R
     const state = await probePath(marker);
     if (state === "unreadable") return { blocked: blocker("identity-uncertain", UNINSPECTABLE_CHECKOUT) };
     if (state === "present") {
-      return { blocked: blocker("external-activity", "A Git operation appears to be running or paused in this worktree outside Uatu. Finish or abort it, then retry. Nothing was removed.") };
+      return { blocked: blocker("external-activity", "A Git operation appears to be running or paused in this worktree outside UatuCode. Finish or abort it, then retry. Nothing was removed.") };
     }
   }
   // This tree's own submodule repositories (`<gitdir>/worktrees/<id>/modules`),
@@ -305,7 +305,7 @@ export async function inspectRemovalSafety(input: RemovalSafetyInput): Promise<R
   const modules = await probePath(resolvedPaths[markers.length]!);
   if (modules === "unreadable") return { blocked: blocker("identity-uncertain", UNINSPECTABLE_CHECKOUT) };
   if (modules === "present") {
-    return { blocked: blocker("nested-dependency", "This worktree contains an initialized submodule. Remove or move it outside Uatu first. Nothing was removed.") };
+    return { blocked: blocker("nested-dependency", "This worktree contains an initialized submodule. Remove or move it outside UatuCode first. Nothing was removed.") };
   }
 
   const statusRun = await run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames"], checkoutPath, { timeoutMs: INSPECTION_PROBE_TIMEOUT_MS });

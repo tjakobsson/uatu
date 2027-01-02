@@ -13,7 +13,7 @@ test("enrollment preserves an unrelated root worker and explains the conflict", 
   const page = await hubContext.newPage();
   await page.goto(`${hub.origin}/settings`);
   await page.evaluate(async () => { await navigator.serviceWorker.register("/other-worker.js", { scope: "/" }); await navigator.serviceWorker.ready; });
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("Another application's service worker");
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(reg => new URL(reg.active!.scriptURL).pathname))).toEqual(["/other-worker.js"]);
 });
@@ -25,12 +25,12 @@ test("unsupported and denied notification states explain the prerequisite withou
   });
   const page = await hubContext.newPage();
   await page.goto(`${hub.origin}/settings`);
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("blocked");
   await expect(page.getByRole("button", { name: "Enable notifications", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.evaluate(() => Object.defineProperty(window, "isSecureContext", { configurable: true, value: false }));
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("HTTPS");
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
 });
@@ -57,10 +57,17 @@ test("device enrollment uses a user gesture and survives workspace navigation an
   const page = await hubContext.newPage();
   await page.goto(`${hub.origin}/settings`);
   expect(await page.evaluate(() => localStorage.getItem("test:gesture"))).toBeNull();
-  await page.getByRole("button", { name: "Notifications", exact: true }).click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
-  await expect(dialog.getByRole("button", { name: "Enable notifications", exact: true })).toBeEnabled();
-  await expect(dialog.locator('fieldset input:checked')).toHaveCount(0);
+  // No workspace is chosen for the user, and enabling waits for one.
+  const enable = dialog.getByRole("button", { name: "Enable notifications", exact: true });
+  await expect(dialog.getByRole("status")).toHaveText("Choose at least one workspace to enable notifications on this device.");
+  await expect(enable).toBeDisabled();
+  await expect(dialog.locator('.notification-workspaces input:checked')).toHaveCount(0);
+  await dialog.getByRole("checkbox", { name: "alpha", exact: true }).check();
+  await expect(enable).toBeEnabled();
+  await dialog.getByRole("checkbox", { name: "alpha", exact: true }).uncheck();
+  await expect(enable).toBeDisabled();
   await dialog.getByRole("checkbox", { name: "alpha", exact: true }).check();
   await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("saved");
@@ -68,19 +75,19 @@ test("device enrollment uses a user gesture and survives workspace navigation an
   // A workspace page has no enrollment control; Settings does.
   await page.goto(hub.workspaces[0]!.sessionUrl);
   await expect(page.locator('meta[name="uatu-hub"]')).toHaveAttribute("content", "true");
-  await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Manage notifications", exact: true })).toHaveCount(0);
   await page.goto(`${hub.origin}/settings`);
-  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).first().click();
   await expect(dialog.getByRole("button", { name: "Save preferences" })).toBeEnabled();
   await expect(dialog.getByRole("checkbox", { name: "alpha", exact: true })).toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: "beta", exact: true })).not.toBeChecked();
-  await dialog.getByRole("checkbox", { name: "Successful turn completion" }).uncheck();
+  await dialog.getByRole("checkbox", { name: "Finished replies" }).uncheck();
   await dialog.getByRole("button", { name: "Save preferences" }).click();
   await expect(dialog.getByRole("status")).toContainText("saved");
   await page.reload();
-  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).first().click();
   await expect(dialog.getByRole("button", { name: "Save preferences" })).toBeEnabled();
-  await expect(dialog.getByRole("checkbox", { name: "Successful turn completion" })).not.toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "Finished replies" })).not.toBeChecked();
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(reg => new URL(reg.active!.scriptURL).pathname))).toEqual(["/push-worker.js"]);
   // An older page's cleanup removed the registration. A current page must
   // recover the worker and offer explicit subscription renewal.
@@ -89,13 +96,32 @@ test("device enrollment uses a user gesture and survives workspace navigation an
     localStorage.removeItem("test:subscription");
   });
   await page.reload();
-  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).first().click();
   await expect(dialog.getByRole("button", { name: "Enable notifications", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("saved");
   await dialog.getByRole("button", { name: "Disable on this device" }).click();
   await expect(dialog.getByRole("status")).toContainText("disabled");
   expect(await page.evaluate(() => localStorage.getItem("test:subscription"))).toBeNull();
+});
+
+test("worktrees are listed with their workspace, and named after it", async ({ hub, hubContext }, info) => {
+  const page = await hubContext.newPage();
+  // Two repositories with the same branch, as the Hub reports them.
+  await page.route("**/api/hub/state", async route => {
+    const response = await route.fetch();
+    const state = await response.json() as { workspaces: { id: string; displayName: string }[] };
+    const [alpha, beta] = state.workspaces.filter(workspace => ["alpha", "beta"].includes(workspace.id));
+    const worktree = (parent: typeof alpha, extra: object = {}) => ({ ...parent!, id: `${parent!.id}-tree`, parentId: parent!.id, displayName: "tree", branch: "feature/judge", ...extra });
+    await route.fulfill({ response, json: { ...state, workspaces: [alpha, beta, worktree(beta), worktree(alpha), worktree(alpha, { id: "alpha-loose", detached: true })] } });
+  });
+  await page.goto(`${hub.origin}/settings`);
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).click();
+  const names = page.getByRole("dialog").getByRole("group", { name: "Workspaces on this device" }).locator("label:not(.notification-all)");
+  await expect(names).toHaveText(["alpha", "alpha · feature/judge", "alpha · tree", "beta", "beta · feature/judge"]);
+  await page.getByRole("checkbox", { name: "beta · feature/judge", exact: true }).check();
+  await expect(page.locator(".notification-workspaces input:checked")).toHaveValue("beta-tree");
+  await captureScreenshot(page, info, "notifications-worktrees");
 });
 
 for (const mode of ["desktop", "touch", "narrow-desktop"] as const) {
@@ -174,8 +200,7 @@ test("a saved enrollment's missing worker comes back on pages without enrollment
   const page = await hubContext.newPage();
   await page.goto(`${hub.origin}/settings`);
   const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
-  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
-  await expect(dialog.getByRole("button", { name: "Enable notifications", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Manage notifications", exact: true }).first().click();
   await dialog.getByRole("checkbox", { name: "alpha", exact: true }).check();
   await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("saved");
@@ -189,7 +214,7 @@ test("a saved enrollment's missing worker comes back on pages without enrollment
     });
     expect(await workers()).toEqual([]);
     await page.goto(location);
-    await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Manage notifications", exact: true })).toHaveCount(0);
     await expect.poll(workers, { message: `the worker is restored on ${location}` }).toEqual(["/push-worker.js"]);
   }
 
@@ -224,8 +249,8 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   const page = await hubContext.newPage();
   await page.goto(`${hub.origin}/settings`);
   const openDialog = async () => {
-    await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
-    await expect(dialog.getByRole("button", { name: /Enable notifications|Save preferences/ })).toBeEnabled();
+    await page.getByRole("button", { name: "Manage notifications", exact: true }).first().click();
+    await expect(dialog.getByRole("status")).toContainText(/Choose at least one workspace|Notifications are/);
   };
   const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
   const all = dialog.getByRole("checkbox", { name: "All workspaces, including ones added later" });
@@ -282,7 +307,7 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   for (const pagePath of ["/", "/clone"]) {
     await page.goto(`${hub.origin}${pagePath}`);
     await expect(page.locator(".hub-nav")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Manage notifications", exact: true })).toHaveCount(0);
   }
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(reg => new URL(reg.active!.scriptURL).pathname))).toEqual(["/push-worker.js"]);
 });

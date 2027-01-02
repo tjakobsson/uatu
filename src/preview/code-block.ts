@@ -64,7 +64,7 @@ export function attachLineNumbers(container: HTMLElement) {
 
     // Reserve gutter width for the widest line number (in ch) plus padding.
     const digits = String(lines.length).length;
-    pre.style.setProperty("--uatu-ln-width", `calc(${digits}ch + 1.4rem)`);
+    pre.style.setProperty("--uatu-ln-width", `calc(${digits}ch + var(--uatu-ln-gap, 1.4rem))`);
     pre.classList.add("has-line-numbers");
   });
 }
@@ -79,8 +79,9 @@ export function applySourceWrap(container: HTMLElement, wrap: boolean): void {
   });
 }
 
+// Not on a whole file: the toolbar's Copy copies that.
 export function attachCopyButtons(container: HTMLElement) {
-  const blocks = container.querySelectorAll<HTMLPreElement>("pre");
+  const blocks = container.querySelectorAll<HTMLPreElement>("pre:not(.uatu-source-pre)");
   blocks.forEach(pre => {
     const code = pre.querySelector<HTMLElement>("code");
     if (!code) {
@@ -107,15 +108,29 @@ export function attachCopyButtons(container: HTMLElement) {
       }
     });
 
+    // Whether the first line reaches under the button (styles.css). A tab
+    // counts as its widest, a wide character as the two columns it takes.
+    const firstLine = (code.textContent ?? "").split("\n", 1)[0]!.replace(/\t/g, "        ").replace(/[\u1100-\uffff]/g, "  ");
+    pre.style.setProperty("--first-line-length", String(firstLine.length));
     pre.appendChild(button);
   });
 }
 
-export function flashCopyButton(button: HTMLButtonElement, label: string, modifier: string) {
+function flashCopyButton(button: HTMLButtonElement, label: string, modifier: string) {
   button.textContent = label;
   button.classList.add(modifier);
+  announceCopy(modifier === "is-copied");
   window.setTimeout(() => {
     button.textContent = "Copy";
     button.classList.remove(modifier);
   }, 1500);
+}
+
+/** Says what a Copy button shows for a moment, to a reader who cannot see it. */
+export function announceCopy(copied: boolean): void {
+  const status = document.getElementById("copy-status");
+  if (!status) return;
+  // Emptied first: a second Copy is news too.
+  status.textContent = "";
+  requestAnimationFrame(() => { status.textContent = copied ? "Copied to clipboard" : "Could not copy to clipboard"; });
 }

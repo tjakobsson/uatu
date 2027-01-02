@@ -106,10 +106,19 @@ async function loaded(page: Page, request: APIRequestContext, { workersBeforeFin
   return id;
 }
 
-async function containedControls(page: Page, height: number) {
+/** A turn runs in the seeded conversation, so the composer also holds Stop:
+ *  its fullest row. */
+async function turnRuns(page: Page, request: APIRequestContext) {
+  const conversationId = await page.locator("#chat-conversation-select").inputValue();
+  expect((await request.post("/__e2e/chat", { data: { action: "status", conversationId, status: "running" } })).ok()).toBe(true);
+  await expect(page.locator("#chat-stop")).toBeVisible();
+}
+
+async function containedControls(page: Page, height: number, { idle = false } = {}) {
+  if (idle) await expect(page.locator("#chat-stop")).toBeHidden();
   await expect.poll(() => page.locator(".chat-header").evaluate(element => element.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
   const touch = await page.locator("html").getAttribute("data-ui-mode") === "touch";
-  for (const id of [...(touch ? ["chat-configuration-trigger"] : []), "chat-send", "chat-stop"]) {
+  for (const id of [...(touch ? ["chat-configuration-trigger"] : []), "chat-send", ...(idle ? [] : ["chat-stop"])]) {
     const control = page.locator(`#${id}`);
     await expect(control).toBeVisible();
     await expect.poll(() => control.evaluate(element => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(height);
@@ -573,7 +582,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await saveEvidence(testInfo, `landscape-${engine}-retained-launches.json`, JSON.stringify({ stored, boundaryId, launches, retained, tools, activeItemIds: after.items.map(item => item.id), reversibleHistory: after.reversibleHistory }, null, 2));
     await page.setViewportSize({ width: 844, height: 390 });
     await visualHeight(page, 230);
-    await containedControls(page, 230);
+    await containedControls(page, 230, { idle: true });
     await expect(page.locator("#chat-queue-note")).toBeVisible();
     const batch = page.getByRole("button", { name: "Send 2 paused steers now", exact: true });
     expect((await batch.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -582,7 +591,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await expectWorkControlVisible(page.locator("[data-pending-toggle]"));
     await batch.focus();
     await expectWorkControlVisible(batch);
-    await containedControls(page, 230);
+    await containedControls(page, 230, { idle: true });
     await captureScreenshot(page, testInfo, `mobile-${engine}-landscape-replacement-230`);
   });
 
@@ -609,12 +618,14 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await boot(page, request);
     await page.locator("#chat-input").fill("Hardware keyboard draft");
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
-    expect(await page.locator("#chat-composer").evaluate(element => parseFloat(getComputedStyle(element).paddingBottom))).toBeGreaterThanOrEqual(34);
+    // The whole composer stands above the inset, its border with it.
+    const composer = (await page.locator("#chat-composer").boundingBox())!;
+    expect(composer.y + composer.height).toBeLessThanOrEqual(844 - 34 + 0.5);
     expect((await page.locator("#chat-send").boundingBox())!.y + 44).toBeLessThanOrEqual(844 - 34);
     await captureScreenshot(page, testInfo, `mobile-${engine}-hardware-safe-area`);
     await visualHeight(page, 450);
-    expect(await page.locator("#chat-composer").evaluate(element => parseFloat(getComputedStyle(element).paddingBottom))).toBeLessThan(10);
-    await containedControls(page, 450);
+    expect(await page.locator("#chat-composer").evaluate(element => { const style = getComputedStyle(element); return parseFloat(style.paddingBottom) + parseFloat(style.marginBottom); })).toBeLessThan(10);
+    await containedControls(page, 450, { idle: true });
     await captureScreenshot(page, testInfo, `mobile-${engine}-safe-hardware-to-software`);
   });
 
@@ -665,12 +676,16 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
       await expect(page.locator("[data-pending-toggle]")).toHaveAttribute("aria-expanded", "true");
       await page.locator("[data-pending-toggle]").click();
       await page.locator("#chat-input").fill("Keep the draft and warning");
+      // A short panel folds its chrome first: both cards keep their headers in place.
       await page.setViewportSize({ width: 1280, height: 480 });
       const toggle = page.locator("#chat-work-toggle");
+      await expect(page.locator("#chat-compact-workers > summary")).toBeInViewport({ ratio: 1 });
+      await expect(toggle).toBeHidden();
+      await page.setViewportSize({ width: 1280, height: 400 });
       await expect(toggle).toBeVisible();
       expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       expect(await page.locator("#chat-timeline").evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(168);
-      expect((await page.locator("#chat-composer").boundingBox())!.y + (await page.locator("#chat-composer").boundingBox())!.height).toBeLessThanOrEqual(480);
+      expect((await page.locator("#chat-composer").boundingBox())!.y + (await page.locator("#chat-composer").boundingBox())!.height).toBeLessThanOrEqual(400);
       await expect(page.locator("#chat-action-feedback")).toContainText("automatic backgrounding still unconfirmed");
       await expect(page.locator("#chat-action-feedback")).toContainText("One pending steer");
       await toggle.focus();
@@ -735,6 +750,12 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
           expect(box.y + box.height).toBeLessThanOrEqual(height);
           expect(await control.evaluate(node => { const rect = node.getBoundingClientRect(); const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2); return hit === node || node.contains(hit); })).toBe(true);
         }
+        // A short panel shows them as their one-line headers until asked.
+        if (height === 480) {
+          await expect(page.locator("#chat-compact-workers")).not.toHaveAttribute("open");
+          await openChatWorkers(page);
+          await page.locator("#chat-input").focus();
+        }
         // Expanded desktop balances remaining space (200–420px), yielding
         // only to measured work minima, not a share of the whole viewport.
         await expect.poll(() => page.locator("#chat-surface").evaluate(n => {
@@ -769,7 +790,8 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
         await page.locator("#chat-input").focus();
       }
       await page.locator("#chat-work-dock").evaluate(node => { node.scrollTop = 0; });
-      // At 480px the yielded reading remainder cannot contain an action and
+      await page.setViewportSize({ width: 1280, height: 340 });
+      // At 340px the yielded reading remainder cannot contain an action and
       // its scroll insets. Work must use its explicit sheet, leaving Revert
       // in the parent's real reading band after that sheet has been closed.
       await expect(page.locator("#chat-work-toggle")).toBeVisible();
@@ -1235,16 +1257,18 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     expect(measured.gap, JSON.stringify(measured)).toBeLessThanOrEqual(measured.paddingBottom + 1);
     if (variant !== "keyboard closed") expect(Math.abs(measured.bottom - band), JSON.stringify(measured)).toBeLessThanOrEqual(1);
   });
-  test("hardware-keyboard editing adds the bottom safe-area inset exactly once", async ({ page, request }) => {
+  test("hardware-keyboard editing keeps the tab bar, the composer on its edge", async ({ page, request }) => {
     await safeAreas(page, { top: 47, bottom: 34, left: 0, right: 0 });
     await bootComposer(page, request);
     await page.locator("#chat-input").focus();
     await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
-    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    await expect(page.locator("#touch-tab-bar")).toBeVisible();
     const measured = await composerGap(page);
-    expect(Math.abs(measured.gap - (measured.padding + 34)), JSON.stringify(measured)).toBeLessThanOrEqual(1);
-    expect(Math.abs(measured.bottom - 844), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+    expect(Math.abs(measured.gap - measured.padding), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+    const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+    expect(Math.abs(measured.bottom - bar.y), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+    expect(bar.y + bar.height).toBeCloseTo(844, 0);
   });
 
   for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) test(`an empty draft shows two lines at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
@@ -1319,6 +1343,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await stageImages(page, 2);
     const input = page.locator("#chat-input");
     await input.fill("Draft with images");
+    await turnRuns(page, request);
     await input.focus();
     await visualHeight(page, 450);
     await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
@@ -1473,6 +1498,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await page.setViewportSize({ width: 844, height: 390 });
     await visualHeight(page, 390);
     await stageImages(page, 3);
+    await turnRuns(page, request);
     await page.locator("#chat-input").focus();
     await visualHeight(page, 230);
     await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
@@ -1528,6 +1554,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await visualHeight(page, size.height);
     await stageImages(page, 1);
     const input = page.locator("#chat-input");
+    await turnRuns(page, request);
     await input.fill("A draft that will be refused");
     await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
     const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
@@ -1557,6 +1584,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
     await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await turnRuns(page, request);
     await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-568`);
     await expectComposerControlsInside(page, 320, 568, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
     // The full words stay in the name.
@@ -1576,6 +1604,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await bootComposer(page, request);
     await stageImages(page, 3);
     const input = page.locator("#chat-input");
+    await turnRuns(page, request);
     await input.fill(LONG_DRAFT);
     // A refused send leaves the draft, the images and an error line.
     await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
@@ -1670,6 +1699,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     const input = page.locator("#chat-input");
     await input.fill("First line of a draft\nSecond line of a draft");
     await blurComposer(page);
+    await turnRuns(page, request);
     const pill = await usagePill(page);
     const geometry = await headerUsageGeometry(page);
     await saveEvidence(testInfo, `header-usage-${engine}-${size.width}.json`, JSON.stringify({ pill, geometry, bare }, null, 2));
@@ -1717,6 +1747,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
     await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
     await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await turnRuns(page, request);
     const layout = await composerLayout(page);
     await captureScreenshot(page, testInfo, `header-usage-${engine}-844-row`);
     const row = [layout.attach!, layout.trigger!, layout.usage!, layout.send, layout.stop].sort((a, b) => a.left - b.left);
@@ -1827,6 +1858,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("#chat-plan-readout-standing")).toBeVisible();
     await expect(page.locator("#chat-plan-readout-standing")).toContainText("Resets");
     await summary.tap();
+    await turnRuns(page, request);
     const input = page.locator("#chat-input");
     await input.focus();
     // With the keyboard open the band belongs to the draft: the standing is
@@ -2026,6 +2058,9 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await visualHeight(page, 390);
     await page.locator("#touch-tab-chat").tap();
     await expect(page.locator("#chat-surface")).toBeVisible();
+    // A low screen shows one line of it until the field has focus.
+    await expect.poll(async () => (await composerLayout(page)).input.height).toBe(44);
+    await input.tap();
     await expect.poll(async () => {
       const layout = await composerLayout(page);
       return Math.abs(layout.input.height - Math.max(layout.minHeight, Math.round(layout.visualHeight * 0.4)));
@@ -2144,6 +2179,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
     await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await turnRuns(page, request);
     const layout = await composerLayout(page);
     const strip = await page.locator("#chat-attachments").evaluate(node => ({ height: node.getBoundingClientRect().height, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowX: getComputedStyle(node).overflowX }));
     const surfaceBottom = await page.locator("#chat-surface").evaluate(node => node.getBoundingClientRect().bottom);
@@ -2164,6 +2200,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await stageImages(page, 2);
     const input = page.locator("#chat-input");
     await input.fill(LONG_DRAFT);
+    await turnRuns(page, request);
     await input.focus();
     await visualHeight(page, 380);
     await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");

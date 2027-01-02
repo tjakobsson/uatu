@@ -21,7 +21,7 @@ import type { NormalizedProviderUpdate, TranscriptReadIntent } from "./provider"
 import { createWatchedVisualReader, VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
-import type { AssistantMessageItem, ChatActivity, ChatAvailability, ChatEvent, ConversationItem, ConversationSnapshot, ConversationSummary, MessageDelivery, UsageReadMode } from "./types";
+import type { AssistantMessageItem, ChatActivity, ChatAvailability, ChatEvent, ConversationItem, ConversationSnapshot, ConversationSummary, MessageDelivery, QueueEdit, UsageReadMode } from "./types";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
 import { CLAUDE_CODE_AGENT } from "./claude/descriptor";
 
@@ -2533,6 +2533,7 @@ class StubAgentService implements WorkspaceChatService {
       conversation: summary(id),
     });
   }
+  async editQueued(id: string, messageId: string, _requestId: string, edit: QueueEdit) { return this.record("editQueued", [id, messageId, edit], { messageId }); }
   async removeQueued(id: string, messageId: string) { return this.record("removeQueued", [id, messageId], { removed: true as const }); }
   async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) { return this.record("discardUnconfirmedSteer", [id, messageId, requestId, uncertaintyId], { discarded: true as const, outcomeUnconfirmed: true as const }); }
   async changeDelivery(id: string, messageId: string, _requestId: string, delivery: MessageDelivery) { return this.record("changeDelivery", [id, messageId, delivery], { messageId, delivery }); }

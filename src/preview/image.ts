@@ -7,8 +7,7 @@ import { withRevisionParam } from "../shared/revision-url";
 import type { DocumentMeta } from "../shared/types";
 import {
   clearPreviewType,
-  previewPathElement,
-  previewTitleElement,
+  setFileHeading,
   setPreviewBase,
 } from "./header";
 import { hideViewToggle } from "./view-mode";
@@ -27,8 +26,7 @@ const previewElement: HTMLElement = previewElementMaybe;
 export function renderImagePreview(doc: DocumentMeta): void {
   beginPreviewZoom({ documentId: doc.id, viewMode: "image", layout: "single" });
   setPreviewBase(doc.relativePath);
-  previewTitleElement.textContent = doc.name;
-  previewPathElement.textContent = doc.relativePath;
+  setFileHeading(doc.name, doc.relativePath);
   clearPreviewType();
   hideViewToggle();
   previewElement.classList.remove("empty");

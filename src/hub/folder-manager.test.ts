@@ -1530,7 +1530,7 @@ describe("FolderManager Git worktree dependency guard", () => {
   });
 
   test("an inconclusive verdict fails closed with an actionable explanation", async () => {
-    const { f, source } = await guarded({ kind: "inconclusive", reason: "Uatu could not establish whether moving this folder would break Git worktree links." });
+    const { f, source } = await guarded({ kind: "inconclusive", reason: "UatuCode could not establish whether moving this folder would break Git worktree links." });
     const error = await refusal(f.manager.rename({ path: source, name: "renamed" }));
     expect(error.code).toBe("conflict");
     expect(error.message).toContain("could not establish");

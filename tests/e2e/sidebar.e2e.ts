@@ -122,7 +122,8 @@ test("after a shrink, a resizer drag moves only its boundary, stops at the minim
   await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
   // A taller Change Overview than the short window can give it.
   const resizer = page.locator('[data-pane-resizer="change-overview"]');
-  await (await startDrag(page, resizer, 80)).release();
+  await (await startDrag(page, resizer, 160)).release();
+  expect((await measurePanes(page))["change-overview"]!.height).toBeGreaterThan(250);
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect.poll(sidebarPanesFitVisibleHeight(page)).toBe(true);
   await expect.poll(async () => (await measurePanes(page))["change-overview"]!.height).toBeLessThan(250);
@@ -161,10 +162,14 @@ test("after a shrink, a resizer drag moves only its boundary, stops at the minim
     return Object.keys(stopped).every(id => Math.abs(reloaded[id]!.height - stopped[id]!.height) <= 2);
   }).toBe(true);
 
-  // A window too short for every minimum: the drag moves nothing and
-  // stores nothing.
-  await page.setViewportSize({ width: 1280, height: 640 });
-  await expect.poll(async () => (await measurePanes(page)).files!.height).toBeLessThan(stopped.files!.height - 20);
+  // A window too short for every minimum: each pane keeps exactly its own,
+  // the stack scrolls under the header, and the drag moves nothing and stores nothing.
+  await page.setViewportSize({ width: 1280, height: 450 });
+  await expect.poll(() => page.locator(".sidebar-body").evaluate(body => body.scrollHeight - body.clientHeight)).toBeGreaterThan(20);
+  expect(await page.locator(".sidebar").evaluate(sidebar => sidebar.scrollHeight - sidebar.clientHeight)).toBeLessThanOrEqual(1);
+  await expect.poll(async () => { const { files } = await measurePanes(page); return Math.abs(files!.height - files!.minimum); }).toBeLessThanOrEqual(1);
+  expectMinimums(await measurePanes(page));
+  await resizer.scrollIntoViewIfNeeded();
   const squeezed = await measurePanes(page);
   const storedBefore = await storedPaneHeights(page);
   drag = await startDrag(page, resizer, -40);
@@ -214,7 +219,9 @@ test("the build badge sits under the connection status in the sidebar header", a
   const badge = page.locator("#build-badge");
   await expect(badge).toBeVisible();
   await expect(badge).not.toBeEmpty();
-  const status = (await page.locator("#connection-state").boundingBox())!;
+  // The text's line: the control's own box reaches a few pixels past it.
+  const status = (await page.locator("#connection-state .connection-label").boundingBox())!;
+  const left = (await page.locator("#connection-state").boundingBox())!.x;
   const box = (await badge.boundingBox())!;
   const header = (await page.locator(".sidebar-header").boundingBox())!;
   const body = (await page.locator(".sidebar-body").boundingBox())!;
@@ -222,7 +229,7 @@ test("the build badge sits under the connection status in the sidebar header", a
   // above the pane stack: no footer row of its own.
   expect(box.y).toBeGreaterThanOrEqual(status.y + status.height - 1);
   expect(box.y).toBeLessThanOrEqual(status.y + status.height + 8);
-  expect(Math.abs(box.x - status.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(box.x - left)).toBeLessThanOrEqual(2);
   expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height + 1);
   expect(box.y + box.height).toBeLessThanOrEqual(body.y + 1);
 });
@@ -289,7 +296,7 @@ test("Usage pane: hidden by default, one toggle away in the panels menu, reveale
   await expect(option).toBeVisible();
   await option.check();
   await expect(usagePane).toBeVisible();
-  await expect(usagePane.locator(".pane-empty")).toHaveText("No usage read yet.");
+  await expect(usagePane.locator(".pane-empty")).toHaveText("Shows how much of your plan’s limits you have used, once an agent here reports it.");
   await usagePane.getByRole("button", { name: "Collapse Usage" }).click();
   await expect(usagePane).toHaveClass(/is-collapsed/);
   await usagePane.getByRole("button", { name: "Expand Usage" }).click();

@@ -130,8 +130,8 @@ export async function scrollPageTo(page: Page, top: number | "end"): Promise<voi
  * Read from a screenshot one CSS pixel in size. A PNG's first pixel is stored
  * as it is whichever filter its row uses, so no filter needs undoing.
  */
-export async function paintedColour(page: Page, x: number, y: number): Promise<string> {
-  const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, animations: "disabled", caret: "hide" });
+export async function paintedColour(page: Page, x: number, y: number, animations: "disabled" | "allow" = "disabled"): Promise<string> {
+  const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, animations, caret: "hide" });
   const data: Buffer[] = [];
   let colourType = -1;
   for (let offset = 8; offset < png.length;) {

@@ -16,8 +16,8 @@ describe("KEYBAR_KEYS", () => {
     expect(bySequence.get("↓")).toBe("\x1b[B");
     expect(bySequence.get("→")).toBe("\x1b[C");
     expect(bySequence.get("←")).toBe("\x1b[D");
-    expect(bySequence.get("⇞")).toBe("\x1b[5~");
-    expect(bySequence.get("⇟")).toBe("\x1b[6~");
+    expect(bySequence.get("pgup")).toBe("\x1b[5~");
+    expect(bySequence.get("pgdn")).toBe("\x1b[6~");
     expect(bySequence.get("home")).toBe("\x1b[H");
     expect(bySequence.get("end")).toBe("\x1b[F");
   });
@@ -93,7 +93,7 @@ function mountKeybar(overrides: { readClipboardText?: (() => Promise<string>) | 
         ? undefined
         : overrides.readClipboardText ?? (() => Promise.reject(new Error("denied"))),
   });
-  const buttons = [...container.querySelectorAll("button")];
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>(".terminal-keybar-key")];
   const buttonFor = (label: string) => {
     const button = buttons.find(b => b.textContent === label);
     expect(button).toBeDefined();
@@ -133,7 +133,7 @@ describe("initTerminalKeybar", () => {
     try {
       expect(buttons).toHaveLength(KEYBAR_ITEMS.length);
       press("^C");
-      press("⇟");
+      press("pgdn");
       expect(sent).toEqual(["\x03", "\x1b[6~"]);
     } finally {
       cleanup();

@@ -6,14 +6,15 @@
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import type { RepositorySnapshot, CompareTarget } from "../shared/types";
-import { identityColor, identityHue } from "../shell/identity";
+import { identityColor, identityHue, identityTextColor } from "../shell/identity";
 import { renderSidebar } from "./shell";
+import { showChangedFiles } from "./files-filter";
 import { appState } from "../shell/state";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { refreshServerStateForContext } from "../shell/events";
 import { documentDiffCache, loadDocument } from "../preview/mount";
 import type { FilesPaneFilterMembership, GitStatusForView } from "./tree-view";
-import { baseModeLabel } from "./git-log";
+import { schedulePaneHeightNormalization } from "./panes";
 
 const COMPARE_TARGET_OPTIONS: { target: CompareTarget; label: string }[] = [
   { target: "base", label: "Since base" },
@@ -27,6 +28,18 @@ if (!changeOverviewElementMaybe) {
 }
 
 const changeOverviewElement: HTMLDivElement = changeOverviewElementMaybe;
+
+// The freshness of what the pane shows stands in its header, whose height it
+// cannot change. Data being read again is no news until it takes a while: the
+// server says "stale" only then (server/repository-refresh.ts).
+function syncOverviewStatus(shown: boolean): void {
+  const element = document.querySelector<HTMLElement>("#change-overview-status");
+  if (!element) return;
+  const status = shown ? appState.repositoryFreshness.status : "ready";
+  const text = status === "error" ? "Refresh failed" : status === "ready" ? "" : "Refreshing…";
+  if (element.textContent !== text) element.textContent = text;
+  element.title = status === "error" ? "The repository could not be read again. The last data is shown." : "";
+}
 
 // The compare-target toggle is session-global, so it renders once above the
 // per-repository sections. Returns "" when no repository can be compared
@@ -53,7 +66,7 @@ function renderCompareTargetControl(): string {
     `;
   }).join("");
   const note = collapsed
-    ? `<p class="compare-target-note">No base branch resolved — both show changes vs HEAD.</p>`
+    ? `<p class="compare-target-note">No base branch found. Both show uncommitted changes.</p>`
     : "";
   return `
     <div class="compare-target-control" role="group" aria-label="Compare against"${collapsed ? " data-collapsed=\"true\"" : ""}>
@@ -77,22 +90,56 @@ function renderRepositoryName(repository: RepositorySnapshot): string {
   const tooltip = roots.length > 0 ? roots.map(root => root.id).join("\n") : repository.rootPath;
   return `
     <h3 class="repo-name">
-      <span class="project-marker" style="background-color: ${escapeHtmlAttribute(identityColor(hue))}" title="${escapeHtmlAttribute(tooltip)}">${escapeHtml(repository.label)}</span>
+      <span class="project-marker" style="background-color: ${escapeHtmlAttribute(identityColor(hue))}; color: ${identityTextColor(hue)}" title="${escapeHtmlAttribute(tooltip)}">${escapeHtml(repository.label)}</span>
     </h3>
   `;
 }
 
+// Which base the changes since the base are measured from, in words.
+function baseText({ base }: RepositorySnapshot): string {
+  if (base.mode === "unavailable" || base.mode === "dirty-worktree-only" || !base.ref) return "none found";
+  const origin = base.mode === "remote-default" ? "default branch of the remote" : "no remote default found";
+  return `${base.ref} (${origin})${base.mergeBase ? ` · ${base.mergeBase.slice(0, 7)}` : ""}`;
+}
+
+export function changedFilesText(count: number): string {
+  return count === 0 ? "No changed files" : `${count} changed ${count === 1 ? "file" : "files"}`;
+}
+
+// The count leads to the files it counts.
+function changedFilesHtml(repository: RepositorySnapshot): string {
+  const text = changedFilesText(repository.changedFiles.length);
+  return repository.changedFiles.length === 0 ? `<strong>${text}</strong>`
+    : `<button type="button" class="overview-count" data-show-changed="${escapeHtmlAttribute(repository.id)}" title="Show the changed files in Files">${text}</button>`;
+}
+
+// The repositories whose details are open: each update rewrites the pane.
+const openDetails = new Set<string>();
+
+// Rewritten only when something changed, and with keyboard focus kept on the
+// control that had it.
+function setOverviewHtml(html: string): void {
+  if (changeOverviewElement.innerHTML !== "" && renderedHtml === html) return;
+  renderedHtml = html;
+  const focused = changeOverviewElement.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const selector = focused?.dataset.compareTarget ? `[data-compare-target="${focused.dataset.compareTarget}"]`
+    : focused?.dataset.repositoryDetails ? `[data-repository-details="${CSS.escape(focused.dataset.repositoryDetails)}"]`
+    : focused?.dataset.showChanged ? `[data-show-changed="${CSS.escape(focused.dataset.showChanged)}"]` : null;
+  changeOverviewElement.innerHTML = html;
+  if (selector) changeOverviewElement.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+}
+let renderedHtml = "";
+
 export function renderChangeOverview() {
   const freshness = appState.repositoryFreshness;
-  const pending = freshness.status !== "ready" ? `<div class="pane-empty" role="status">${escapeHtml(
-    freshness.status === "error" ? "Repository refresh failed; showing the last available data."
-      : freshness.status === "stale" ? "Refreshing repository data…" : "Loading repository data…",
-  )}</div>` : "";
+  syncOverviewStatus(appState.repositories.length > 0);
   if (appState.repositories.length === 0) {
-    changeOverviewElement.innerHTML = pending || `<div class="pane-empty">Repository data is unavailable.</div>`;
+    setOverviewHtml(`<div class="pane-empty">${freshness.status === "pending" || freshness.status === "stale"
+      ? "Loading repository data…" : "Repository data is unavailable."}</div>`);
     return;
   }
 
+  const several = appState.repositories.length > 1;
   const sections = appState.repositories
     .map(repository => {
       const meta = repository.metadata;
@@ -100,47 +147,49 @@ export function renderChangeOverview() {
       if (meta.status !== "git" || repository.status !== "available") {
         return `
           <section class="overview-repo">
-            ${renderRepositoryName(repository)}
+            ${several ? renderRepositoryName(repository) : ""}
             ${warnings}
-            <p class="pane-empty">${escapeHtml(meta.message ?? repository.message ?? "No git repository is available.")}</p>
+            <p class="pane-empty">${escapeHtml(meta.message ?? repository.message ?? "The changes of this repository are unavailable.")}</p>
           </section>
         `;
       }
 
-      // Evidence layer: the resolved base ref + mode, plus the merge-base short
-      // SHA when present. `merge-base` is shown ONLY here, never on the toggle
-      // or the compare anchor.
-      const baseLabel =
-        repository.base.ref && repository.base.mode !== "dirty-worktree-only"
-          ? `${repository.base.ref} (${baseModeLabel(repository.base.mode)})${repository.base.mergeBase ? ` · ${repository.base.mergeBase.slice(0, 7)}` : ""}`
-          : baseModeLabel(repository.base.mode);
-      // Readout anchor: the precise, portable ref the changed-files context was
-      // computed against (e.g. `vs origin/main`, `vs HEAD`) so the change set
-      // carries its meaning when read away from the toggle.
-      const compareAnchor = `vs ${repository.base.comparedAgainstRef}`;
+      // The precise, portable ref the changed files were computed against
+      // (e.g. `origin/main`, `HEAD`), so the count carries its meaning when
+      // read away from the toggle. The base's origin and merge-base are
+      // details, shown only there.
+      const compareAnchor = `compared with ${repository.base.comparedAgainstRef}`;
       const hasUntracked = repository.changedFiles.some(file => file.status.startsWith("?"));
       const untrackedIndicator = hasUntracked
         ? `<div class="untracked-indicator" data-untracked-indicator>Includes untracked files</div>`
         : "";
+      const id = escapeHtmlAttribute(repository.id);
+      const open = openDetails.has(repository.id);
 
       return `
         <section class="overview-repo">
-          ${renderRepositoryName(repository)}
-          <dl class="repo-facts">
-            <div><dt>Branch</dt><dd>${escapeHtml(meta.branch ?? `detached ${meta.commitShort ?? ""}`.trim())}</dd></div>
-            <div><dt>Commit</dt><dd>${escapeHtml(meta.commitShort ?? "unknown")}</dd></div>
-            <div><dt>Status</dt><dd>${meta.dirty ? "dirty" : "clean"}</dd></div>
-            <div><dt>Base</dt><dd>${escapeHtml(baseLabel)}</dd></div>
-            <div><dt>Changes</dt><dd class="compare-anchor">${escapeHtml(compareAnchor)}</dd></div>
-          </dl>
-          ${untrackedIndicator}
+          <div class="overview-line">
+            <p class="overview-summary">${several ? `<b>${escapeHtml(repository.label)}:</b> ` : ""}${changedFilesHtml(repository)}
+              <span class="compare-anchor">${escapeHtml(compareAnchor)}</span></p>
+            <button type="button" class="overview-details-toggle" data-repository-details="${id}" aria-expanded="${open}" aria-label="Repository details${several ? `, ${escapeHtmlAttribute(repository.label)}` : ""}" title="Branch, commit and base"></button>
+          </div>
+          <div class="overview-details"${open ? "" : " hidden"}>
+            ${renderRepositoryName(repository)}
+            <dl class="repo-facts">
+              <div><dt>Branch</dt><dd>${escapeHtml(meta.branch ?? `detached ${meta.commitShort ?? ""}`.trim())}</dd></div>
+              <div><dt>Commit</dt><dd>${escapeHtml(meta.commitShort ?? "unknown")}</dd></div>
+              <div><dt>Uncommitted changes</dt><dd>${meta.dirty ? "yes" : "none"}</dd></div>
+              <div><dt>Base</dt><dd>${escapeHtml(baseText(repository))}</dd></div>
+            </dl>
+            ${untrackedIndicator}
+          </div>
           ${warnings}
         </section>
       `;
     })
     .join("");
 
-  changeOverviewElement.innerHTML = pending + renderCompareTargetControl() + sections;
+  setOverviewHtml(sections + renderCompareTargetControl());
 }
 
 export function filterMembershipHasAnyPath(filter: FilesPaneFilterMembership): boolean {
@@ -301,6 +350,17 @@ export function initChangeOverviewClickHandler(): void {
       if (next === "base" || next === "last-commit") {
         void applyCompareTargetChange(next);
       }
+      return;
     }
+    if (target.closest("[data-show-changed]")) {
+      showChangedFiles();
+      return;
+    }
+    const id = target.closest<HTMLElement>("[data-repository-details]")?.dataset.repositoryDetails;
+    if (!id) return;
+    if (!openDetails.delete(id)) openDetails.add(id);
+    renderChangeOverview();
+    // The pane takes the height of what it now shows.
+    schedulePaneHeightNormalization();
   });
 }

@@ -23,7 +23,7 @@ function page(mode: "desktop" | "touch") {
 }
 
 describe("the Preview as the surface in front", () => {
-  test("on desktop it is in front unless the fullscreen terminal or the notification chat covers it, or the page is hidden", () => {
+  test("on desktop it is in front unless the fullscreen terminal or Chat laid over it covers it, or the page is hidden", () => {
     const { doc, html, terminal, hide } = page("desktop");
     expect(previewIsFrontSurface(doc)).toBe(true);
     // The terminal keeps its fullscreen preference while hidden: no cover.
@@ -33,12 +33,12 @@ describe("the Preview as the surface in front", () => {
     expect(previewIsFrontSurface(doc)).toBe(false);
     terminal.setAttribute("data-display", "docked");
     expect(previewIsFrontSurface(doc)).toBe(true);
-    // The chat panel beside it leaves it in front; the notification overlay does not.
+    // The chat panel beside it leaves it in front; Chat laid over it does not.
     html.setAttribute("data-chat-panel", "open");
     expect(previewIsFrontSurface(doc)).toBe(true);
-    html.setAttribute("data-notification-chat", "");
+    html.setAttribute("data-chat-overlay", "");
     expect(previewIsFrontSurface(doc)).toBe(false);
-    html.removeAttribute("data-notification-chat");
+    html.removeAttribute("data-chat-overlay");
     hide(true);
     expect(previewIsFrontSurface(doc)).toBe(false);
   });
@@ -148,10 +148,10 @@ describe("the Preview as the surface in front", () => {
     terminal.setAttribute("data-display", "docked");
     await change;
     change = announced();
-    html.setAttribute("data-notification-chat", "");
+    html.setAttribute("data-chat-overlay", "");
     await change;
     change = announced();
-    html.removeAttribute("data-notification-chat");
+    html.removeAttribute("data-chat-overlay");
     await change;
     expect(seen).toEqual([false, true, false, true]);
     // Not a change of what is in front: settled at once, nothing announced.
@@ -222,7 +222,7 @@ describe("the Preview as the surface in front", () => {
       expect(liveObservers.size).toBe(3);
       expect(visibilityListeners).toBe(1);
       const announced = new Promise<void>(resolve => doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => resolve(), { once: true }));
-      html.setAttribute("data-notification-chat", "");
+      html.setAttribute("data-chat-overlay", "");
       await announced;
       expect(thirdSeen).toEqual([false]);
       stopThird();

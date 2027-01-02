@@ -13,7 +13,9 @@ import { expectStageTransform, readStageScale, readStageTransform } from "./tran
 import { afterAnimationFrames } from "./sync-helpers";
 import { diffNumberColumn } from "./diff-helpers";
 import { centreMiss } from "./touch-target-helpers";
+import { waitForTerminalReady } from "./terminal-helpers";
 import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
+import { chooseView } from "./view-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -110,7 +112,7 @@ test.describe("iPad touch mode", () => {
     });
     await page.goto("/feature.md");
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
-    await page.locator("#view-diff").tap();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
     // Touch mode at 1024px, wider than any phone: still the compact column
@@ -140,9 +142,12 @@ test.describe("iPad touch mode", () => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
     await expect(page.locator("#ui-mode-toggle")).toBeVisible();
 
-    // Rotate to portrait (below the 900px stacking breakpoint): the toggle
-    // MUST stay reachable or the device is stranded in desktop mode.
+    // Rotate to portrait (where the sidebar is a drawer): the toggle MUST stay
+    // reachable or the device is stranded in desktop mode. The rail has it,
+    // and so has the open drawer.
     await page.setViewportSize({ width: 768, height: 1024 });
+    await expect(page.locator("#rail-ui-mode-toggle")).toBeVisible();
+    await page.locator("#sidebar-expand").click();
     await expect(page.locator("#ui-mode-toggle")).toBeVisible();
 
     // Collapsing the sidebar takes the header control with it — the rail
@@ -198,8 +203,9 @@ test.describe("iPad touch mode", () => {
     await expect(gitLog).not.toHaveClass(/is-collapsed/);
 
     // Portrait tablet (narrow desktop, <= 900px): dragging an expanded pane's
-    // header visibly moves the boundary instead of being overridden by CSS.
+    // header moves the boundary in the drawer too.
     await page.setViewportSize({ width: 768, height: 1024 });
+    await page.locator("#sidebar-expand").click();
     await afterAnimationFrames(page);
     const portraitFilesBefore = (await files.boundingBox())!.height;
     const portraitGitLogBefore = (await gitLog.boundingBox())!.height;
@@ -277,6 +283,47 @@ test.describe("desktop guards", () => {
   });
 });
 
+test.describe("touch layout chosen with a mouse", () => {
+  test.use({ viewport: { width: 820, height: 1180 } });
+
+  test("the terminal has its keys and size steps and Preview its text size; the keys leave the terminal the focus", async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    const { token, enabled } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string; enabled: boolean };
+    test.skip(!enabled, "terminal backend unavailable on this platform");
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    const size = page.locator("#preview-text-size");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(size).toBeHidden();
+    await page.locator("#rail-ui-mode-toggle").click();
+    await expect(size).toBeVisible();
+
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    const keys = page.locator("#terminal-keybar");
+    await expect(page.locator("#terminal-font-increase")).toBeVisible();
+    const input = page.locator(".terminal-pane[data-active] textarea");
+    const text = () => page.locator(".terminal-pane[data-active] .xterm-rows").textContent();
+    await input.focus();
+    await page.keyboard.type("echo mouse-one-key");
+    await keys.getByRole("button", { name: "Control C", exact: true }).click();
+    await expect.poll(text).toContain("^C");
+    await expect(input).toBeFocused();
+    await keys.getByRole("button", { name: "Control modifier", exact: true }).click();
+    await expect(input).toBeFocused();
+    await keys.getByRole("button", { name: "Control modifier", exact: true }).click();
+    await page.keyboard.type("echo typed-$((40+2))\n");
+    await expect.poll(text).toContain("typed-42");
+
+    // Back in the desktop layout the mouse has none of them.
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(size).toBeHidden();
+    await expect(keys).toBeHidden();
+    await expect(page.locator("#terminal-font-increase")).toBeHidden();
+  });
+});
+
 test.describe("narrow fine-pointer window", () => {
   // A desktop browser window showing a document, narrowed to a phone's width
   // without switching layout (shell/narrow-layout-offer.ts).
@@ -304,9 +351,7 @@ test.describe("narrow fine-pointer window", () => {
     await resizeTo(page, 390, 844);
     await expect(offer(page)).toBeVisible();
     await expect(offer(page)).toContainText("Narrow window: switch to touch layout?");
-    // The stacked layout puts the sidebar (about 730px here) first; the page
-    // scrolls the preview's top to the viewport's top (no fixed chrome sits
-    // above it here), and the preview ends above the offer bar.
+    // The preview fills the window from its top to the offer bar.
     await expect.poll(() => page.evaluate(() => Math.abs(document.querySelector(".preview-shell")!.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
     const bar = (await offer(page).boundingBox())!;
     const shell = (await page.locator(".preview-shell").boundingBox())!;
@@ -315,6 +360,13 @@ test.describe("narrow fine-pointer window", () => {
     expect(bar.y + bar.height).toBeGreaterThan(844 - 24);
     expect(bar.x).toBeGreaterThanOrEqual(0);
     expect(bar.x + bar.width).toBeLessThanOrEqual(390);
+    // Its text ends before its first button, whatever the text is allowed to overflow.
+    const clear = await offer(page).evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element.querySelector(".layout-offer-text")!);
+      return element.querySelector("[data-layout-offer-switch]")!.getBoundingClientRect().left - range.getBoundingClientRect().right;
+    });
+    expect(clear).toBeGreaterThanOrEqual(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await centreMiss(page.locator("#preview-path"))).toBeNull();
 
@@ -322,6 +374,20 @@ test.describe("narrow fine-pointer window", () => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
     await expect(offer(page)).toHaveCount(0);
+  });
+
+  test("the open sidebar ends above the offer, so the last focused file is not under it", async ({ page }) => {
+    await resizeTo(page, 320, 600);
+    const bar = (await offer(page).boundingBox())!;
+    await page.getByRole("button", { name: "Show files", exact: true }).click();
+    await expect(page.locator("#files-query")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("End");
+    const row = page.locator("#tree [data-type=item]:focus");
+    await expect(row).toHaveCount(1);
+    const box = (await row.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(bar.y + 0.5);
+    expect(await centreMiss(row)).toBeNull();
   });
 
   test("Switch lasts while the window is narrow: nothing is stored, widening returns to desktop, and so does a reload", async ({ page }) => {

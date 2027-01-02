@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 
-import { collectConfigWarnings, collectRepositorySnapshots, collectRepositorySnapshotsByTarget, parseDiffPath, safeGit, setGitMetricsSink } from "./git-data";
+import { collectCommitFiles, collectConfigWarnings, collectRepositorySnapshots, collectRepositorySnapshotsByTarget, commitRootPrefixes, parseCommitFiles, parseDiffPath, safeGit, setGitMetricsSink } from "./git-data";
 import type { WatchEntry } from "../server/roots";
 import type { RepositorySnapshot } from "../shared/types";
 
@@ -49,6 +49,21 @@ describe("repository snapshots", () => {
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]?.metadata.status).toBe("non-git");
     expect(snapshots[0]?.status).toBe("non-git");
+  });
+
+  test("a repository without a commit says so, and is no failure to read", async () => {
+    const repo = await mkdtemp(path.join(os.tmpdir(), "uatu-git-data-unborn-"));
+    tempDirectories.push(repo);
+    await safeGit(repo, ["init", "--initial-branch=trunk"]);
+
+    const [snapshot] = await collectRepositorySnapshots(
+      [{ kind: "dir", absolutePath: repo }],
+      [{ id: repo, label: "root", path: repo, docs: [], hiddenCount: 0 }],
+    );
+
+    expect(snapshot?.metadata.noCommits).toBe(true);
+    expect(snapshot?.metadata.branch).toBe("trunk");
+    expect(snapshot?.metadata.message).toStartWith("No commits yet.");
   });
 
   test("groups multiple watched roots by detected repository", async () => {
@@ -485,3 +500,52 @@ async function createRepoWithBase(): Promise<string> {
   await writeFile(path.join(repo, "README.md"), "# Readme edited\n");
   return repo;
 }
+
+describe("a commit's files", () => {
+  test("the symlink target, not its name, determines the watched directory's Git prefix", async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), "uatu-commit-roots-"));
+    tempDirectories.push(base);
+    const repo = path.join(base, "repo"), docs = path.join(repo, "docs");
+    await mkdir(docs, { recursive: true });
+    const whole = path.join(base, "docs"), part = path.join(base, "alias");
+    await symlink(repo, whole, "dir");
+    await symlink(docs, part, "dir");
+    const file = path.join(part, "guide.md");
+    await writeFile(file, "# Guide");
+    const missing = path.join(repo, "missing");
+    const entries: WatchEntry[] = [
+      { kind: "dir", absolutePath: whole },
+      { kind: "dir", absolutePath: part },
+      { kind: "file", absolutePath: file, parentDir: part },
+      { kind: "dir", absolutePath: missing },
+      { kind: "dir", absolutePath: base },
+      { kind: "dir", absolutePath: docs },
+    ];
+    const repository = { rootPath: repo, watchedRootIds: [whole, part, file, missing, base] };
+    expect(await commitRootPrefixes(repository, entries)).toEqual({ [whole]: "", [part]: "docs/", [file]: "docs/" });
+  });
+
+  test("are its changed files with their lines, a rename by its new name and a binary file without lines", async () => {
+    const repo = await createRepo();
+    const commit = async (message: string) => {
+      await safeGit(repo, ["add", "-A"]);
+      await safeGit(repo, ["-c", "commit.gpgsign=false", "commit", "-m", message]);
+      return (await safeGit(repo, ["rev-parse", "--short", "HEAD"])).stdout.trim();
+    };
+    await writeFile(path.join(repo, "old name.md"), "one\ntwo\nthree\nfour\n");
+    await commit("add");
+    await safeGit(repo, ["mv", "old name.md", "new\tnäme.md"]);
+    await writeFile(path.join(repo, "blob.bin"), new Uint8Array([0, 1, 2, 0]));
+    const sha = await commit("rename");
+    expect(await collectCommitFiles(repo, sha)).toEqual({
+      files: [{ path: "blob.bin", lines: null }, { path: "new\tnäme.md", lines: { added: 0, removed: 0 } }],
+      total: 2,
+    });
+    expect(await collectCommitFiles(repo, "--output=x")).toBeNull();
+  });
+
+  test("are bounded, with the whole number told", () => {
+    const { files, total } = parseCommitFiles(Array.from({ length: 250 }, (_, n) => `1\t0\tf${n}\0`).join(""));
+    expect([files.length, total]).toEqual([200, 250]);
+  });
+});

@@ -1,6 +1,10 @@
 import type { DocumentMeta } from "../shared/types";
-import { fileKey, RecentModel, relativeWriteAge } from "./recent-model";
+import { fileKey, RecentModel, relativeWriteAge, writtenAgo } from "./recent-model";
+import { onAgeTick } from "../shared/age-clock";
 import { mediaKind } from "../shared/media";
+import { appendFileIcons, fileIcon, gitLetter } from "./file-row-look";
+import { matchInSegment, paintFileMatches, showMatch, textRange } from "./file-match";
+import type { GitStatusEntry } from "@pierre/trees";
 
 const OVERSCAN = 4;
 // Row height comes from CSS (`--recent-row-height`: one line per file, taller
@@ -16,9 +20,10 @@ export class RecentView {
   private focusedKey: string | null = null;
   private focusedAction: "open" | "play" = "open";
   private playingKey: string | null = null;
+  private query = "";
   private readonly content = document.createElement("div");
   private readonly observer: ResizeObserver;
-  private readonly timer: ReturnType<typeof setInterval>;
+  private readonly stopAges: () => void;
   private rowHeight(): number {
     return parseFloat(getComputedStyle(this.container).getPropertyValue("--recent-row-height")) || FALLBACK_ROW_HEIGHT;
   }
@@ -34,8 +39,11 @@ export class RecentView {
   };
 
   constructor(private readonly container: HTMLElement, private readonly model: RecentModel,
-    private readonly onSelect: (id: string) => void, private readonly onPlay?: (doc: DocumentMeta) => void) {
+    private readonly onSelect: (id: string) => void, private readonly onPlay?: (doc: DocumentMeta) => void,
+    private readonly onLeaveTop?: () => void,
+    private readonly gitStatus: (doc: DocumentMeta) => GitStatusEntry["status"] | undefined = () => undefined) {
     container.append(this.content);
+    appendFileIcons(container);
     container.setAttribute("role", "list");
     container.setAttribute("aria-label", "Recent files");
     container.tabIndex = 0;
@@ -47,7 +55,7 @@ export class RecentView {
     container.addEventListener("keydown", event => this.keydown(event));
     this.observer = new ResizeObserver(() => { if (!this.pressed) this.render(); });
     this.observer.observe(container);
-    this.timer = setInterval(() => { if (!container.hidden) this.refreshAges(); }, 30_000);
+    this.stopAges = onAgeTick(() => { if (!container.hidden) this.refreshAges(); });
   }
 
   getDocuments(): readonly DocumentMeta[] { return this.entries; }
@@ -85,7 +93,11 @@ export class RecentView {
     play.tabIndex = this.focusedKey ? (this.focusedKey === fileKey(doc) ? 0 : -1) : (this.entries[0] === doc ? 0 : -1);
   }
 
-  update(entries: readonly DocumentMeta[], selectedId: string | null): void {
+  /** Git's answer arrives on its own: the rows on screen take it. */
+  refresh(): void { if (!this.pressed) this.render(); }
+
+  update(entries: readonly DocumentMeta[], selectedId: string | null, query = ""): void {
+    this.query = query;
     // Copy the array because the incremental model mutates its ordering.
     const next = [...entries];
     const reconcile = () => {
@@ -142,13 +154,13 @@ export class RecentView {
         button.tabIndex = this.focusedKey ? (this.focusedKey === fileKey(doc) ? 0 : -1) : (index === 0 ? 0 : -1);
         const age = existing.querySelector<HTMLTimeElement>("time")!;
         age.dataset.mtime = String(doc.mtimeMs); age.dateTime = new Date(doc.mtimeMs).toISOString();
-        age.title = age.dateTime; age.setAttribute("aria-label", `Last written ${age.dateTime}`);
-        age.textContent = relativeWriteAge(doc.mtimeMs);
+        this.paintAge(age, doc.mtimeMs);
         const fullPath = this.model.searchPath(doc);
         button.dataset.path = doc.relativePath;
         existing.querySelector<HTMLElement>(".recent-file-name")!.textContent = doc.name;
         existing.querySelector<HTMLElement>(".recent-file-path")!.textContent = fullPath.includes("/") ? fullPath.slice(0, fullPath.lastIndexOf("/")) : "";
-        button.setAttribute("aria-label", `${fullPath}, last written ${age.dateTime}`);
+        button.dataset.fullPath = fullPath;
+        this.paintGitStatus(button, doc); this.nameButton(button, doc.mtimeMs);
         this.syncRowActions(existing, doc);
         rows.push(existing); continue;
       }
@@ -168,9 +180,8 @@ export class RecentView {
       if (doc.id === this.selectedId) button.setAttribute("aria-current", "true");
       button.tabIndex = this.focusedKey ? (this.focusedKey === fileKey(doc) ? 0 : -1) : (index === 0 ? 0 : -1);
       const icon = document.createElement("span");
-      icon.className = `recent-file-icon is-${doc.kind}`;
-      icon.setAttribute("aria-hidden", "true");
-      icon.textContent = /\.(png|jpe?g|gif|svg|webp)$/i.test(doc.name) ? "▧" : doc.kind === "binary" ? "◇" : "▤";
+      icon.className = "recent-file-icon";
+      icon.append(fileIcon(doc.name));
       const labels = document.createElement("span");
       labels.className = "recent-file-labels";
       const name = document.createElement("span"); name.className = "recent-file-name"; name.textContent = doc.name;
@@ -181,11 +192,11 @@ export class RecentView {
       const age = document.createElement("time");
       age.dataset.mtime = String(doc.mtimeMs);
       age.dateTime = new Date(doc.mtimeMs).toISOString();
-      age.title = age.dateTime;
-      age.setAttribute("aria-label", `Last written ${age.dateTime}`);
-      age.textContent = relativeWriteAge(doc.mtimeMs);
-      button.setAttribute("aria-label", `${fullPath}, last written ${age.dateTime}`);
-      button.append(icon, labels, age);
+      this.paintAge(age, doc.mtimeMs);
+      const status = document.createElement("span"); status.className = "recent-file-status"; status.setAttribute("aria-hidden", "true");
+      button.dataset.fullPath = fullPath;
+      button.append(icon, labels, age, status);
+      this.paintGitStatus(button, doc); this.nameButton(button, doc.mtimeMs);
       button.addEventListener("focus", () => { this.focusedKey = fileKey(doc); this.focusedAction = "open"; });
       button.addEventListener("click", () => {
         // A removed pressed file may still be painted, but cannot navigate.
@@ -196,11 +207,62 @@ export class RecentView {
     const wanted = new Set(rows);
     for (const child of [...this.content.children]) if (!wanted.has(child as HTMLElement)) child.remove();
     for (const [index, row] of rows.entries()) if (this.content.children[index] !== row) this.content.insertBefore(row, this.content.children[index] ?? null);
+    this.markMatches(rows);
     if (hadFocus) this.restoreFocus();
   }
 
+  private markMatches(rows: readonly HTMLElement[]): void {
+    const ranges: Range[] = [];
+    for (const row of rows) {
+      const path = row.querySelector<HTMLElement>(".recent-file-open")!.dataset.fullPath!;
+      const nameStart = path.lastIndexOf("/") + 1;
+      for (const [selector, start, length] of [[".recent-file-name", nameStart, path.length - nameStart], [".recent-file-path", 0, nameStart - 1]] as const) {
+        const label = row.querySelector<HTMLElement>(selector)!;
+        const match = this.query && length > 0 ? matchInSegment(path, start, length, this.query) : null;
+        const range = match && textRange(label, match);
+        showMatch(label, range);
+        if (range) ranges.push(range);
+      }
+    }
+    paintFileMatches("recent", ranges);
+  }
+
+  private paintGitStatus(button: HTMLButtonElement, doc: DocumentMeta): void {
+    const status = this.gitStatus(doc);
+    const letter = gitLetter(status);
+    button.dataset.gitStatus = letter ? status : "";
+    const mark = button.querySelector<HTMLElement>(".recent-file-status")!;
+    if (mark.textContent !== letter) mark.textContent = letter;
+    mark.title = letter ? `Git status: ${status}` : "";
+  }
+
   private refreshAges(): void {
-    for (const age of this.content.querySelectorAll<HTMLTimeElement>("time[data-mtime]")) age.textContent = relativeWriteAge(Number(age.dataset.mtime));
+    for (const age of this.content.querySelectorAll<HTMLTimeElement>("time[data-mtime]")) {
+      const mtime = Number(age.dataset.mtime);
+      this.paintAge(age, mtime);
+      const button = age.closest<HTMLButtonElement>(".recent-file-open");
+      if (button) this.nameButton(button, mtime);
+    }
+  }
+  private paintAge(age: HTMLTimeElement, mtimeMs: number): void {
+    age.textContent = relativeWriteAge(mtimeMs);
+    age.title = `Written ${writtenAgo(mtimeMs)}`;
+    age.setAttribute("aria-label", age.title);
+  }
+  private nameButton(button: HTMLButtonElement, mtimeMs: number): void {
+    button.setAttribute("aria-label", `${button.dataset.fullPath}${button.dataset.gitStatus ? `, ${button.dataset.gitStatus}` : ""}, written ${writtenAgo(mtimeMs)}`);
+  }
+  /** Focus on a file's row, scrolled into view; the first row without that file. */
+  focusFile(id: string | null): void {
+    this.focusIndex(id === null ? 0 : Math.max(0, this.entries.findIndex(doc => doc.id === id)));
+  }
+  private focusIndex(index: number): void {
+    const doc = this.entries[index]; if (!doc) return;
+    this.focusedKey = fileKey(doc); this.focusedAction = "open";
+    const rowHeight = this.rowHeight();
+    if (index * rowHeight < this.container.scrollTop) this.container.scrollTop = index * rowHeight;
+    else if ((index + 1) * rowHeight > this.container.scrollTop + this.container.clientHeight) this.container.scrollTop = (index + 1) * rowHeight - this.container.clientHeight;
+    this.render(); this.restoreFocus();
   }
   private restoreFocus(): void {
     const button = [...this.content.querySelectorAll<HTMLButtonElement>(".recent-file-open")].find(el => el.dataset.fileKey === this.focusedKey);
@@ -210,21 +272,22 @@ export class RecentView {
   }
   private keydown(event: KeyboardEvent): void {
     const current = this.entries.findIndex(doc => fileKey(doc) === this.focusedKey);
+    const page = Math.max(1, Math.floor(this.container.clientHeight / this.rowHeight()) - 1);
     let index: number;
-    if (event.key === "ArrowDown") index = Math.min(this.entries.length - 1, current + 1);
+    if (event.key === "ArrowUp" && current === 0) { event.preventDefault(); this.onLeaveTop?.(); return; }
+    if (event.key === "PageDown") index = Math.min(this.entries.length - 1, current + page);
+    else if (event.key === "PageUp") index = Math.max(0, current - page);
+    else if (event.key === "ArrowDown") index = Math.min(this.entries.length - 1, current + 1);
     else if (event.key === "ArrowUp") index = Math.max(0, current - 1);
     else if (event.key === "Home") index = 0;
     else if (event.key === "End") index = this.entries.length - 1;
     else return;
-    const doc = this.entries[index]; if (!doc) return;
-    event.preventDefault(); this.focusedKey = fileKey(doc);
-    const rowHeight = this.rowHeight();
-    if (index * rowHeight < this.container.scrollTop) this.container.scrollTop = index * rowHeight;
-    else if ((index + 1) * rowHeight > this.container.scrollTop + this.container.clientHeight) this.container.scrollTop = (index + 1) * rowHeight - this.container.clientHeight;
-    this.render(); this.restoreFocus();
+    if (!this.entries[index]) return;
+    event.preventDefault();
+    this.focusIndex(index);
   }
   dispose(): void {
-    clearInterval(this.timer); this.observer.disconnect();
+    this.stopAges(); this.observer.disconnect();
     window.removeEventListener("pointerup", this.release);
     window.removeEventListener("pointercancel", this.release);
     window.removeEventListener("blur", this.release);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { distinguishingTails, matchesSearch, middleTruncate, nextListSelection, switcherBadgeLabel, switcherSpokenName } from "./switcher-model";
+import { distinguishingTails, matchesSearch, middleTruncate, nextListSelection, railNameLines, switcherBadgeLabel, switcherBadgeText, switcherSpokenName } from "./switcher-model";
 
 describe("nextListSelection", () => {
   const rows = ["alpha", "beta", "gamma"];
@@ -24,13 +24,31 @@ describe("the switcher's words", () => {
     expect(middleTruncate("feature/a-very-long-branch-name", 16)).toHaveLength(16);
   });
 
+  test("the rail breaks a name at one of its own separators, never inside a word", () => {
+    expect(railNameLines("payments-api")).toEqual(["payments-", "api"]);
+    expect(railNameLines("atlas")).toEqual(["atlas"]);
+    expect(railNameLines("uatu-fix-ux-ui")).toEqual(["uatu-", "fix-ux-ui"]);
+    expect(railNameLines("documentation")).toEqual(["documentation"]);
+    expect(railNameLines("my notes").join("")).toBe("my notes");
+    expect(railNameLines("-draft-")).toEqual(["-", "draft-"]);
+  });
+
   test("the spoken name says where you work, then the badge", () => {
-    expect(switcherSpokenName({ repository: "uatu", name: "feat/switcher", badge: "1 workspace awaiting your reply" }))
-      .toBe("Switch. Working in uatu, feat/switcher. 1 workspace awaiting your reply.");
+    expect(switcherSpokenName({ repository: "uatu", name: "feat/switcher", badge: "1 other workspace needs your answer" }))
+      .toBe("Switch. Working in uatu, feat/switcher. 1 other workspace needs your answer.");
     expect(switcherSpokenName({ repository: null, name: "notes", badge: "" })).toBe("Switch. Working in notes.");
     expect(switcherSpokenName({ repository: "uatu", name: "main", badge: "", stopped: true })).toBe("Switch. Working in uatu, main, stopped.");
     // A branch that shares the repository's name still follows it.
     expect(switcherSpokenName({ repository: "docs", name: "docs", badge: "" })).toBe("Switch. Working in docs, docs.");
+  });
+
+  test("the badge counts other workspaces and says so; a narrow face keeps the number", () => {
+    expect(switcherBadgeText({ kind: "awaiting", count: 2 })).toBe("2 other waiting");
+    expect(switcherBadgeText({ kind: "finished", count: 1 })).toBe("1 other done");
+    expect(switcherBadgeText({ kind: "working", count: 3 })).toBe("3 other working");
+    expect(switcherBadgeText({ kind: "awaiting", count: 2 }, true)).toBe("2");
+    expect(switcherBadgeText(null)).toBe("");
+    expect(switcherBadgeText(null, true)).toBe("");
   });
 
   test("the search matches any field, ignoring case and outer whitespace", () => {
@@ -57,11 +75,16 @@ describe("distinguishingTails", () => {
 
 describe("switcherBadgeLabel", () => {
   test("the badge is spoken, never colour alone", () => {
-    expect(switcherBadgeLabel({ kind: "awaiting", count: 1 })).toBe("1 workspace awaiting your reply");
-    expect(switcherBadgeLabel({ kind: "awaiting", count: 2 })).toBe("2 workspaces awaiting your reply");
-    expect(switcherBadgeLabel({ kind: "finished", count: 1 })).toBe("Work finished in 1 workspace");
-    expect(switcherBadgeLabel({ kind: "finished", count: 3 })).toBe("Work finished in 3 workspaces");
-    expect(switcherBadgeLabel({ kind: "working", count: 1 })).toBe("Agents working in 1 workspace");
+    expect(switcherBadgeLabel({ kind: "awaiting", count: 1 })).toBe("1 other workspace needs your answer");
+    expect(switcherBadgeLabel({ kind: "awaiting", count: 2 })).toBe("2 other workspaces need your answer");
+    expect(switcherBadgeLabel({ kind: "finished", count: 1 })).toBe("Work finished in 1 other workspace");
+    expect(switcherBadgeLabel({ kind: "finished", count: 3 })).toBe("Work finished in 3 other workspaces");
+    expect(switcherBadgeLabel({ kind: "working", count: 1 })).toBe("Agents working in 1 other workspace");
     expect(switcherBadgeLabel(null)).toBe("");
+  });
+
+  test("it names the workspaces, the first three of a longer list", () => {
+    expect(switcherBadgeLabel({ kind: "awaiting", count: 1 }, ["beta"])).toBe("1 other workspace needs your answer: beta");
+    expect(switcherBadgeLabel({ kind: "working", count: 5 }, ["a", "b", "c", "d", "e"])).toBe("Agents working in 5 other workspaces: a, b, c and 2 more");
   });
 });

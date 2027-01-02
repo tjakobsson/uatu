@@ -1,6 +1,6 @@
 // The Checkouts list view for the workspace switcher (shell/hub-nav.ts):
 // renders checkout rows, repository headings, each row's More actions menu,
-// and the `+ New` worktree menu, keeping row wrappers and links as stable
+// and the `+ New worktree` menu, keeping row wrappers and links as stable
 // DOM nodes across live refreshes and regrouping, and deferring live DOM
 // shifts while a pointer press is in flight so an active press or open menu
 // is never dropped.
@@ -11,6 +11,7 @@
 // sibling), in row order, and is placed over its row's right end: after
 // every render, and whenever the listbox's size changes.
 
+import { attentionNoticeHref } from "./attention-notice";
 import { hubWorkspaceUrl } from "../shared/app-url";
 import {
   checkoutName,
@@ -159,7 +160,7 @@ export type CheckoutsView = {
 };
 
 export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
-  // The menu `+ New` or a row's More actions opened, while it is on screen: a
+  // The menu `+ New worktree` or a row's More actions opened, while it is on screen: a
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
   let closeOpenPopup: ((restore?: boolean) => void) | null = null;
@@ -301,7 +302,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     }
     for (const [id, label, dialog] of [
       ["delete", "Delete worktree", allowed.delete],
-      ["forget", "Remove from Uatu", allowed.forget],
+      ["forget", "Remove from UatuCode", allowed.forget],
     ] as const) {
       if (!api || !dialog) continue;
       // The dialog opens over the switcher, which stays open, and gives
@@ -309,7 +310,8 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       items.push({
         id,
         label,
-        danger: true,
+        // Only deletion removes files; removing from Uatu keeps them.
+        danger: id === "delete",
         choose: button => openWorktreeDialog(
           { api, source: dialogSource(workspace), ...dialog },
           () => restoreFocusForWorkspace(workspace.id, button),
@@ -566,7 +568,8 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
           : "A different checkout occupies this path. Resolve the identity conflict, then choose Retry refresh from its actions.";
         if (link.title !== unavailableTitle) link.title = unavailableTitle;
       } else {
-        const href = hubWorkspaceUrl(workspace.id);
+        // A row that says "Needs your answer" leads to the question, in Chat.
+        const href = state?.tone === "awaiting" ? attentionNoticeHref(workspace.id) : hubWorkspaceUrl(workspace.id);
         if (link.getAttribute("href") !== href) link.setAttribute("href", href);
         link.removeAttribute("aria-disabled");
         if (link.hasAttribute("title")) link.removeAttribute("title");
@@ -634,7 +637,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // row moves to its new place as the same node, so a press on it lands.
     const shownRows = [...container.querySelectorAll(".switcher-row-item")];
     if (!layout.headings) {
-      // One repository: one flat list in status order, no heading.
+      // No heading would say more than its row: one flat list in status order.
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
       reconcileCheckoutEntries(container, next, shownRows);
@@ -671,6 +674,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // (the whole path in its tooltip); in the group's accessible name, all
       // of it.
       const heading = element.querySelector<HTMLElement>(".switcher-repo-heading")!;
+      heading.hidden = !group.heading;
       const headingText = group.shortDetail === null ? group.name : `${group.name} · ${group.shortDetail}`;
       if (heading.textContent !== headingText) {
         const name = document.createElement("span");
@@ -710,7 +714,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     renderCheckoutsNow(container, query);
   };
 
-  // `+ New` in the Checkouts heading: the worktree menu of the current
+  // `+ New worktree` in the list's heading: the worktree menu of the current
   // repository's main checkout. Other repositories' forks stay on the Hub
   // dashboard. Kept by the main checkout's id, and relabelled in place when
   // the repository's name changes, so an open menu keeps a connected anchor
@@ -720,11 +724,13 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     const main = mainCheckout();
     const api = host.worktreeApi();
     if (!api || !main?.createWorktree) return null;
-    const label = `New worktree in ${checkoutName(main)}`;
+    const name = checkoutName(main);
+    const label = `New worktree in ${name}`;
     const relabel = (button: HTMLButtonElement): HTMLButtonElement => {
       if (button.getAttribute("aria-label") !== label) {
         button.setAttribute("aria-label", label);
         button.title = label;
+        button.querySelector(".switcher-new-where")!.textContent = `in ${name}`;
       }
       return button;
     };
@@ -733,7 +739,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     fork.type = "button";
     fork.className = "hub-menu-fork switcher-new";
     fork.dataset.forkFor = main.id;
-    fork.innerHTML = `<span aria-hidden="true">+</span> New`;
+    fork.innerHTML = `<span class="switcher-new-label"><span>+ New worktree</span><span class="switcher-new-where"></span></span>`;
     relabel(fork);
     fork.setAttribute("aria-haspopup", "menu");
     fork.setAttribute("aria-expanded", "false");

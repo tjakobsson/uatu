@@ -239,9 +239,10 @@ test.describe("desktop", () => {
   test("an agent's long four-question form reads whole and its ticks state real choices", ({ page, request }, testInfo) =>
     runRepro(page, request, testInfo, [{ name: "wide", width: 1400, height: 900 }], "desktop"));
 
-  // The never-disabling primary routes through validation on every press: a
-  // required step holds the wizard at itself with the owed-answer message,
-  // an optional empty steps on freely, and the button never greys.
+  // The primary is marked unavailable while its step is owed, yet every press
+  // still routes through validation: a required step holds the wizard at itself
+  // with the owed-answer message, and an optional empty steps on freely. The
+  // forced clicks press a button that Playwright reads as disabled.
   test("a required step gates advancement and an optional empty passes", async ({ page, request }) => {
     await request.post("/__e2e/reset");
     const token = await request.get("/__e2e/terminal-token").then(r => r.json()) as { token: string };
@@ -261,14 +262,19 @@ test.describe("desktop", () => {
     const next = card.locator("[data-question-primary]");
     await expect(next).toHaveText("Next");
 
-    // The button never greys.
-    await expect(next).toBeEnabled();
+    await expect(next).toBeDisabled();
+    await expect(next).toHaveAccessibleDescription("Choose an answer");
     // An empty required step does not advance: the wizard stays, and the
     // surface announcer says what is owed (spoken beside the status line —
     // the card itself also carries the step's tick state, not this message).
-    await next.click();
+    await next.click({ force: true });
     await expect(card.locator('[data-question-panel="1"]')).toBeHidden();
     await expect(page.locator("#chat-state")).toContainText("Still to answer");
+    // The question says so at its options, and focus is there to answer it.
+    const owed = card.locator('[data-question-panel="0"]');
+    await expect(owed.locator("[data-question-missing]")).toBeVisible();
+    await expect(owed).toHaveAccessibleDescription("This question needs an answer.");
+    await expect(owed.locator("input").first()).toBeFocused();
     // Tabbing to the optional step without answering the required one keeps
     // the owed message alive — it names what is still outstanding.
     await card.locator('[data-question-tab="1"]').click();
@@ -285,7 +291,7 @@ test.describe("desktop", () => {
     await expect(next).toHaveText("Answer");
     expect(await next.isDisabled()).toBe(false);
     await next.click();
-    await expect(card.locator(".chat-request-trace")).toHaveText("Answered");
+    await expect(card.locator(".chat-request-trace")).toContainText("Answered: ");
     // A settled form drops the answered options: no residual selection state.
     await expect(card.locator(".chat-question-option input:checked")).toHaveCount(0);
   });
@@ -314,7 +320,7 @@ test.describe("desktop", () => {
     const next = card.locator("[data-question-primary]");
 
     // The empty required step holds the wizard with the owed line naming it.
-    await next.click();
+    await next.click({ force: true });
     await expect(page.locator("#chat-state")).toContainText("Still to answer");
     await expect(page.locator("#chat-state")).toContainText("Q1 — Scope"); // the owed names are the labels the tabs render
     // Tab to the optional empty step: the line stands, naming what is owed.
@@ -337,7 +343,7 @@ test.describe("desktop", () => {
     await next.click();
     await expect(card.locator('[data-question-panel="2"]')).toBeVisible();
     await next.click();
-    await expect(card.locator(".chat-request-trace")).toHaveText("Answered");
+    await expect(card.locator(".chat-request-trace")).toContainText("Answered: ");
   });
 
   // A required validation error leaves the owed line on the status region.
@@ -361,12 +367,12 @@ test.describe("desktop", () => {
     const card = page.locator('[data-chat-item-id="question:q-reject"]');
 
     // The empty required question raises the owed line on the status region.
-    await card.locator("[data-question-primary]").click();
+    await card.locator("[data-question-primary]").click({ force: true });
     await expect(page.locator("#chat-state")).toContainText("Still to answer");
     await expect(page.locator("#chat-state")).toContainText("Q1 — Scope"); // the owed names are the labels the tabs render
     // Rejecting resolves the form; the line must go with it.
     await card.locator("[data-question-reject]").click();
-    await expect(card.locator(".chat-request-trace")).toHaveText("Rejected");
+    await expect(card.locator(".chat-request-trace")).toHaveText("Declined");
     await expect(page.locator("#chat-state")).not.toContainText("Still to answer");
   });
 });

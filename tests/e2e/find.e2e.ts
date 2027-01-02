@@ -5,6 +5,7 @@ import { workspacePath } from "./config";
 import { revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, recordContextDiagnostics } from "./page-diagnostics";
+import { chooseView } from "./view-helpers";
 
 // Real-browser coverage for ⌘F. The matching, offset mapping, and counter
 // wording are unit-tested in `src/find/`; what needs a real engine is the
@@ -149,6 +150,37 @@ test("matches text split across syntax-highlight elements", async ({ page }) => 
   expect((await highlightCounts(page)).current).toBe(1);
 });
 
+test("an open bar covers none of a short document, and moves no text the reader has scrolled to", async ({ page }) => {
+  await treeRow(page, "find-target.md").click();
+  await expect(page.locator("#preview-title")).toHaveText("Find Target");
+  const top = (selector: string) => page.locator(selector).first().evaluate(node => node.getBoundingClientRect().top);
+  const first = await top("#preview h1");
+  await openFind(page);
+  const bar = (await page.locator(".find-bar-inner").boundingBox())!;
+  expect(await top("#preview")).toBeGreaterThanOrEqual(bar.y + bar.height);
+  // Beside the bar the document can still be pressed: the strip takes nothing.
+  expect(await page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.id, [bar.x - 20, bar.y + 10])).not.toBe("preview-find-slot");
+  await page.keyboard.press("Escape");
+  expect(await top("#preview h1")).toBe(first);
+
+  // Scrolled, in one view and in both panes of Both.
+  await page.setViewportSize({ width: 1280, height: 320 });
+  for (const [view, rested] of [["rendered", false], ["both", false], ["rendered", true], ["both", true]] as const) {
+    await page.locator(`#view-${view}`).click();
+    const pane = view === "both" ? "#preview .preview-pane-rendered" : ".preview-shell";
+    await expect(page.locator(pane)).toBeVisible();
+    await page.locator(pane).evaluate(scroller => { scroller.scrollTop = 60; });
+    // In the middle of a scroll, and long after one.
+    if (rested) await page.waitForTimeout(300);
+    const paragraph = view === "both" ? `${pane} p` : "#preview p";
+    const read = await top(paragraph);
+    await openFind(page);
+    expect(Math.abs(await top(paragraph) - read), view).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    expect(Math.abs(await top(paragraph) - read), view).toBeLessThanOrEqual(1);
+  }
+});
+
 test("a query with no matches is distinct from an empty query", async ({ page }) => {
   await treeRow(page, "find-target.md").click();
   await openFind(page);
@@ -171,7 +203,7 @@ test("a link URL is findable in source view but not in rendered view", async ({ 
   // reader can see.
   await expect(page.locator("#find-status")).toHaveText("No results");
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   // Switching views remounts the preview; the query survives and re-matches.
   await expect(page.locator("#find-query")).toHaveValue("hidden-url");
   await expect(page.locator("#find-status")).toHaveText("1 of 1");
@@ -327,7 +359,7 @@ test("finds text inside the Diff view's shadow tree", async ({ page, request }) 
   await treeRow(page, "feature.md").click();
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
   await page.locator("#preview").click({ position: { x: 10, y: 10 } });

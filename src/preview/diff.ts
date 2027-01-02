@@ -4,6 +4,7 @@
 // Extracted from `app.ts` so the preview/ feature folder owns the entire
 // view pipeline (single, split, diff) in one place.
 
+import { languageForName } from "../document/languages";
 import { appUrl } from "../shared/app-url";
 import { contextualAppUrl } from "../shell/watch-context";
 import { findDocumentById } from "../shell/storage";
@@ -14,16 +15,21 @@ import { writeDiffStylePreference, type DiffStyle, type DocumentMeta } from "../
 import { appState, safeLocalStorage } from "../shell/state";
 import {
   clearPreviewType,
-  previewPathElement,
-  previewTitleElement,
+  setFileHeading,
   setPreviewBase,
+  setPreviewType,
 } from "./header";
 import { syncFileFactsStrip } from "./file-facts-strip";
-import { mountLayoutToolbar, syncLayoutChooser } from "./layout";
-import { documentDiffCache, type RenderedDocument } from "./mount";
+import { mountLayoutToolbar, sideBySideFits, syncLayoutChooser } from "./layout";
+import { keepDiffReading } from "../shell/reading-anchor";
+import { documentDiffCache, documentViewCache, type RenderedDocument } from "./mount";
+import { previewBusy } from "./busy";
+import { shownDiff } from "./diff-navigation";
+import { attachRadioKeys, syncRadioTabStop } from "../shared/radio-group";
 import { refreshOutline } from "./outline";
+import { arriveInView, leaveView } from "./reading-place";
 import { setReloadNotice } from "./presented-render";
-import { extensionToLanguage, syncViewToggle } from "./view-mode";
+import { extensionToLanguage, openInsteadOfEmptyDiff, showDocumentInsteadOfDiff, syncViewToggle, wrapsNow } from "./view-mode";
 import { getSelectionGeneration, setPreviewMode } from "../shell/selection";
 
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
@@ -128,6 +134,7 @@ export async function applyDiffForActiveDocument(documentId: string): Promise<vo
   // render exceed the show delay.
   const signal = loadingSignal();
   signal.start();
+  const settled = previewBusy();
   try {
     let payload = documentDiffCache.get(documentId);
     if (!payload) {
@@ -148,8 +155,10 @@ export async function applyDiffForActiveDocument(documentId: string): Promise<vo
       }
       payload = fetched;
     }
+    if (isCurrent() && await openInsteadOfEmptyDiff(documentId, payload)) return;
     await renderDiffIntoPreview(documentId, payload, isCurrent);
   } finally {
+    settled();
     // Generation-gated: only the newest invocation may settle, so a
     // superseded fetch finishing late (rapid file switching while Diff is
     // active) cannot clear the busy state for the request the user is
@@ -208,13 +217,19 @@ export async function renderDiffIntoPreview(
   // Pin previewMode to document so the header chrome (path, title, pin/follow
   // controls) keeps treating this as a document preview.
   setPreviewMode({ kind: "document" });
+  const leftView = leaveView(documentId, "diff");
 
   if (doc) {
-    previewTitleElement.textContent = doc.name;
-    previewPathElement.textContent = doc.relativePath;
+    // The title the other views show, once one of them has loaded.
+    const seen = documentViewCache.get(documentId);
+    setFileHeading((seen?.rendered ?? seen?.source)?.title ?? doc.name, doc.relativePath);
     setPreviewBase(doc.relativePath);
   }
-  clearPreviewType();
+  if (doc && doc.kind !== "binary") {
+    setPreviewType({ kind: doc.kind, view: "diff", language: languageForName(doc.name) ?? null });
+  } else {
+    clearPreviewType();
+  }
   syncFileFactsStrip({
     kind: "diff",
     facts: payload.fileFacts,
@@ -225,12 +240,9 @@ export async function renderDiffIntoPreview(
   previewElement.classList.remove("empty", "is-split", "is-split-h", "is-split-v");
   previewElement.removeAttribute("data-auto-stack");
   releasePreviewZoom();
-  // Diff view brings its own inline toolbar (Unified / Split) from the
-  // document-diff-view module; the markdown/asciidoc layout toolbar must
-  // not bleed across from a previous render of the same document.
+  // Side by side / Stacked is Both's.
   mountLayoutToolbar(false);
-  // The outline + copy-source are Rendered-view affordances; Diff has neither.
-  refreshOutline(null);
+  refreshOutline(doc && doc.kind !== "binary" ? { id: documentId, kind: doc.kind, view: "diff" } : null);
 
   // Wrap the diff host so styles target `.uatu-diff-host` consistently
   // whether or not Pierre's Shadow DOM is in play.
@@ -240,10 +252,9 @@ export async function renderDiffIntoPreview(
   previewElement.appendChild(host);
   await renderDocumentDiff(host, payload, languageHint, {
     diffStyle: appState.diffStyle,
-    wrap: appState.wrap,
-    onDiffStyleChange: next => {
-      void applyDiffStyle(next);
-    },
+    twoColumnsFit: sideBySideFits(),
+    wrap: wrapsNow(),
+    onShowDocument: doc && doc.kind !== "binary" ? showDocumentInsteadOfDiff : undefined,
   });
 
   // The Source / Rendered cache is cleared on every file selection, so
@@ -255,6 +266,7 @@ export async function renderDiffIntoPreview(
   const choicePayload = doc ? renderedDocumentStubFromMeta(doc) : null;
   syncViewToggle(choicePayload);
   syncLayoutChooser(choicePayload);
+  arriveInView(documentId, leftView);
 }
 
 // One paint-cycle yield. Guarded for non-browser (unit test) environments
@@ -284,13 +296,49 @@ export function renderedDocumentStubFromMeta(meta: DocumentMeta): RenderedDocume
   };
 }
 
+// Unified / Side by side among the view options: offered with a diff drawn in rows,
+// where two columns fit.
+const styleControl = document.querySelector<HTMLElement>("#diff-style-control");
+
+export function syncDiffStyleControl(documentShown = true): void {
+  if (!styleControl) return;
+  styleControl.hidden = !documentShown || !shownDiff() || !sideBySideFits();
+  for (const segment of styleControl.querySelectorAll<HTMLElement>("[data-style-value]")) {
+    const chosen = segment.dataset.styleValue === appState.diffStyle;
+    segment.setAttribute("aria-checked", String(chosen));
+    segment.classList.toggle("is-active", chosen);
+  }
+  syncRadioTabStop(styleControl);
+}
+
+export function initDiffStyleControl(): void {
+  if (!styleControl) return;
+  attachRadioKeys(styleControl);
+  for (const segment of styleControl.querySelectorAll<HTMLElement>("[data-style-value]")) {
+    segment.addEventListener("click", () => void applyDiffStyle(segment.dataset.styleValue as DiffStyle));
+  }
+}
+
 export async function applyDiffStyle(next: DiffStyle): Promise<void> {
   if (appState.diffStyle === next) return;
   appState.diffStyle = next;
   writeDiffStylePreference(safeLocalStorage(), next);
-  // Re-render the active diff in place using the cached payload — no
-  // network round-trip, no full document reload, just a Pierre re-mount
-  // with the new layout option.
+  syncDiffStyleControl();
+  await rerenderActiveDiff();
+}
+
+// The preview crossed the width two columns need. A stored split diff changes
+// how it is drawn; a unified one only gains or loses the toggle.
+export function refitDiff(): void {
+  if (!previewElement.querySelector(".uatu-diff-host")) return;
+  syncDiffStyleControl();
+  if (shownDiff() && appState.diffStyle === "split") void rerenderActiveDiff();
+}
+
+// Re-render the active diff in place using the cached payload — no network
+// round-trip, no full document reload, just a Pierre re-mount with the new
+// layout option.
+async function rerenderActiveDiff(): Promise<void> {
   if (
     appState.previewMode.kind !== "document"
     || !appState.selectedId
@@ -298,8 +346,7 @@ export async function applyDiffStyle(next: DiffStyle): Promise<void> {
   ) {
     return;
   }
-  const cached = documentDiffCache.get(appState.selectedId);
-  if (cached) {
-    await renderDiffIntoPreview(appState.selectedId, cached);
-  }
+  const selected = appState.selectedId;
+  const cached = documentDiffCache.get(selected);
+  if (cached) await keepDiffReading(() => renderDiffIntoPreview(selected, cached));
 }

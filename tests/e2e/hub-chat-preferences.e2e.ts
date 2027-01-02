@@ -1,115 +1,87 @@
-import { test, expect, signIn } from "./hub-fixtures";
+import { test, expect, signIn, type HubE2EInfo } from "./hub-fixtures";
 import { chromium, webkit } from "@playwright/test";
 import { captureScreenshot } from "./evidence";
 
-for (const browserName of ["chromium", "webkit"] as const) test.describe(`${browserName} personal preference drafts`, () => {
-test("unsaved personal preference survives refresh and competing saves until explicitly saved", async ({ hub }, info) => {
-  const browser = await ({ chromium, webkit })[browserName].launch();
-  try {
-  const hubContext = await browser.newContext();
-  const a = await hubContext.newPage();
-  await signIn(a, hub);
-  const b = await hubContext.newPage();
-  await Promise.all([a.goto(`${hub.origin}/settings`), b.goto(`${hub.origin}/settings`)]);
-  const toggleA = a.getByRole("switch", { name: "Keep workers running when I steer" });
-  const toggleB = b.getByRole("switch", { name: "Keep workers running when I steer" });
-  const status = a.locator("#personal-chat-preferences-form").getByRole("status");
-  const saveA = a.locator("#personal-chat-preferences-form").getByRole("button", { name: "Save", exact: true });
-  const saveB = b.locator("#personal-chat-preferences-form").getByRole("button", { name: "Save", exact: true });
-  const persisted = async () => (await hubContext.request.get(`${hub.origin}/api/hub/settings/chat-preferences`)).json();
-  await expect(toggleA).toBeEnabled();
-  await expect(toggleB).toBeEnabled();
-  const initial = await persisted();
-  expect(initial).toMatchObject({ version: 1, autoBackgroundOnSteer: true });
-  await toggleA.uncheck();
-  await expect(status).toHaveText("Unsaved changes — Save to apply.");
-  // Two refreshes, each with an effect to wait for: one that fails (the
-  // page says it cannot confirm the setting), then one that succeeds and
-  // must bring the draft back as it was, not the saved value.
-  await a.route(url => url.pathname === "/api/hub/settings/chat-preferences", route => route.fulfill({ status: 503 }), { times: 1 });
-  await a.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(status).toHaveText("Personal chat preferences are unavailable.");
-  await expect(toggleA).toBeDisabled();
-  await a.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(status).toHaveText("Unsaved changes — Save to apply.");
-  await expect(toggleA).toBeEnabled();
-  await expect(a.locator("#personal-chat-preferences-error")).toBeHidden();
-  await expect(toggleA).not.toBeChecked();
-  expect(await persisted()).toEqual(initial);
-  await captureScreenshot(a, info, "personal-chat-unsaved-desktop");
-  await saveA.click();
-  await expect(status).toHaveText("Saved");
-  expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 1, autoBackgroundOnSteer: false });
+const NAME = "Keep workers running when I steer";
+const setting = (hub: HubE2EInfo) => `${hub.origin}/api/hub/settings/chat-preferences`;
 
-  // Keep B intentionally stale. Its own ON selection must survive the conflict.
-  await b.evaluate(() => (document.querySelector("#personal-chat-preferences-form") as HTMLFormElement).requestSubmit());
-  await expect(b.locator("#personal-chat-preferences-error")).toContainText("another device");
-  await expect(toggleB).toBeChecked();
-  await expect(b.locator("#personal-chat-preferences-form").getByRole("status")).toHaveText("Unsaved changes — Save to apply.");
-  expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 1, autoBackgroundOnSteer: false });
-  const conflict = b.locator("#personal-chat-preferences-form").getByRole("alert");
-  await toggleB.uncheck();
-  await expect(b.locator("#personal-chat-preferences-form").getByRole("status")).toHaveText("Saved");
-  await expect(conflict).toContainText("Changed on another device.");
-  await expect(conflict).toContainText("The saved setting is OFF.");
-  await expect(conflict).toContainText("Your choice already matches the saved setting.");
-  await expect(conflict).not.toContainText("unsaved");
-  await expect(conflict).not.toContainText("Save ");
-  await toggleB.check();
-  await expect(b.locator("#personal-chat-preferences-form").getByRole("status")).toHaveText("Unsaved changes — Save to apply.");
-  await expect(conflict).toContainText("The saved setting is OFF.");
-  await expect(conflict).toContainText("Your unsaved choice is kept");
-  await expect(conflict).toContainText("Save");
-  await expect(conflict).not.toContainText("already matches");
-  expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 1, autoBackgroundOnSteer: false });
-  await saveB.click();
-  await expect(b.locator("#personal-chat-preferences-form").getByRole("status")).toHaveText("Saved");
-  expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 2, autoBackgroundOnSteer: true });
-  } finally { await browser.close(); }
-});
-});
+for (const browserName of ["chromium", "webkit"] as const) {
+  test(`${browserName}: the switch saves at once, and never over another device's change`, async ({ hub }, info) => {
+    const browser = await ({ chromium, webkit })[browserName].launch();
+    try {
+      const context = await browser.newContext();
+      const a = await context.newPage();
+      await signIn(a, hub);
+      const b = await context.newPage();
+      const persisted = async () => (await context.request.get(setting(hub))).json();
+      await Promise.all([a.goto(`${hub.origin}/settings`), b.goto(`${hub.origin}/settings`)]);
+      const [toggleA, toggleB] = [a.getByRole("switch", { name: NAME }), b.getByRole("switch", { name: NAME })];
+      await expect(toggleA).toBeEnabled();
+      await expect(toggleB).toBeEnabled();
+      const initial = await persisted();
+      expect(initial).toMatchObject({ version: 1, autoBackgroundOnSteer: true });
+
+      // By keyboard: focus stays on the switch, and the outcome is said.
+      await toggleA.focus();
+      await a.keyboard.press("Space");
+      await expect(a.locator("#personal-chat-preferences-status")).toHaveText("Saved");
+      await expect(toggleA).toBeFocused();
+      expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 1, autoBackgroundOnSteer: false });
+      await captureScreenshot(a, info, "personal-chat-saved-desktop");
+
+      // A third device turns it on again.
+      expect((await context.request.put(setting(hub), { headers: { origin: hub.origin }, data: { version: 1, expectedRevision: initial.revision + 1, autoBackgroundOnSteer: true } })).ok()).toBe(true);
+      // B never refreshed. It asks for OFF from what it knew: refused.
+      await toggleB.click();
+      const conflict = b.locator("#personal-chat-preferences-error");
+      await expect(conflict).toHaveText("Not saved: this setting was changed on another device. It is ON now; switch it again to change it.");
+      await expect(toggleB).toBeChecked();
+      expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 2, autoBackgroundOnSteer: true });
+      await toggleB.click();
+      await expect(b.locator("#personal-chat-preferences-status")).toHaveText("Saved");
+      await expect(conflict).toBeHidden();
+      expect(await persisted()).toEqual({ version: 1, revision: initial.revision + 3, autoBackgroundOnSteer: false });
+      await toggleB.click();
+      await expect(toggleB).toBeChecked();
+      await expect.poll(async () => (await persisted()).autoBackgroundOnSteer).toBe(true);
+    } finally { await browser.close(); }
+  });
+}
 
 test("personal chat preference saves across device pages and refreshes on focus", async ({ hubContext, hub }, testInfo) => {
   const a = await hubContext.newPage();
   const b = await hubContext.newPage();
   await Promise.all([a.goto(`${hub.origin}/settings`), b.goto(`${hub.origin}/settings`)]);
-  const toggleA = a.getByLabel("Keep workers running when I steer");
-  const toggleB = b.getByLabel("Keep workers running when I steer");
+  const [toggleA, toggleB] = [a.getByLabel(NAME), b.getByLabel(NAME)];
   await expect(toggleA).toBeEnabled();
   await expect(toggleB).toBeChecked();
   await toggleA.uncheck();
-  await a.locator("#personal-chat-preferences-form").getByRole("button", { name: "Save", exact: true }).click();
-  await expect(toggleA).toBeEnabled();
   await expect(a.locator("#personal-chat-preferences-status")).toHaveText("Saved");
-  await expect(toggleA).not.toBeChecked();
   await b.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(toggleB).not.toBeChecked();
   await b.reload();
   await expect(toggleB).not.toBeChecked();
-  await expect(b.locator("#personal-chat-preferences-pane")).toContainText("including shell commands");
+  await expect(b.locator("#personal-chat-preferences-help")).toContainText("shell commands");
   await captureScreenshot(b, testInfo, "personal-chat-preferences-off");
 });
 
-test("stale personal save reports current own-account state and unavailable does not claim saved", async ({ hubContext, hub }) => {
-  const a = await hubContext.newPage();
-  const b = await hubContext.newPage();
-  await Promise.all([a.goto(`${hub.origin}/settings`), b.goto(`${hub.origin}/settings`)]);
-  await expect(a.getByLabel("Keep workers running when I steer")).toBeEnabled();
-  await expect(b.getByLabel("Keep workers running when I steer")).toBeEnabled();
-  await a.getByLabel("Keep workers running when I steer").uncheck();
-  await a.locator("#personal-chat-preferences-form").getByRole("button", { name: "Save", exact: true }).click();
-  await expect(a.getByLabel("Keep workers running when I steer")).toBeEnabled();
-  await expect(a.locator("#personal-chat-preferences-status")).toHaveText("Saved");
-  await expect(a.getByLabel("Keep workers running when I steer")).not.toBeChecked();
-  // No focus invalidation: the second device is intentionally stale.
-  await b.evaluate(() => (document.querySelector("#personal-chat-preferences-form") as HTMLFormElement).requestSubmit());
-  await expect(b.locator("#personal-chat-preferences-error")).toContainText("another device");
-  await expect(b.getByLabel("Keep workers running when I steer")).toBeChecked();
-  await expect(b.locator("#personal-chat-preferences-status")).toHaveText("Unsaved changes — Save to apply.");
-  await b.route("**/api/hub/settings/chat-preferences", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
-  await b.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(b.getByLabel("Keep workers running when I steer")).toBeDisabled();
-  await expect(b.locator("#personal-chat-preferences-error")).toContainText("unavailable");
+test("a setting that cannot be read is disabled, and a refused save never reads as saved", async ({ hubContext, hub }) => {
+  const page = await hubContext.newPage();
+  await page.goto(`${hub.origin}/settings`);
+  const toggle = page.getByLabel(NAME);
+  const error = page.locator("#personal-chat-preferences-error");
+  await expect(toggle).toBeEnabled();
+  const before = await toggle.isChecked();
+  await page.route(url => url.pathname === "/api/hub/settings/chat-preferences", route => route.request().method() === "PUT"
+    ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.fallback());
+  await toggle.click();
+  await expect(error).toHaveText(`Could not confirm the change. The saved setting is ${before ? "ON" : "OFF"}; switch it to try again.`);
+  await expect(page.locator("#personal-chat-preferences-status")).toHaveText("");
+  expect(await toggle.isChecked()).toBe(before);
+  await page.route(url => url.pathname === "/api/hub/settings/chat-preferences", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(toggle).toBeDisabled();
+  await expect(error).toContainText("unavailable");
 });
 
 for (const browserName of ["chromium", "webkit"] as const) test.describe(`${browserName} personal chat touch navigation`, () => {
@@ -134,10 +106,11 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`${brow
     const input = page.getByLabel("Keep workers running when I steer");
     await expect(input).toBeEnabled();
     const pane = page.locator("#personal-chat-preferences-pane");
-    const save = pane.getByRole("button", { name: "Save", exact: true });
     await expect(input).toHaveAttribute("role", "switch");
-    await expect(pane.locator("details")).not.toHaveAttribute("open");
-    await expect(pane.locator("#personal-chat-preferences-help")).toHaveText("Applies to your account on this Hub.");
+    await expect(pane.getByRole("button")).toHaveCount(0);
+    await expect(pane.locator("#personal-chat-preferences-help")).toHaveText(/^When you steer OpenCode 2, [^.]+\.$/);
+    const about = pane.getByText("applies to your account on this Hub");
+    await expect(about).toBeHidden();
     expect((await pane.boundingBox())!.height).toBeLessThan(340);
     await expect(input).toBeChecked();
     const initial = await (await context.request.get(`${hub.origin}/api/hub/settings/chat-preferences`)).json();
@@ -146,25 +119,14 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`${brow
       await page.emulateMedia({ colorScheme: theme });
       await captureScreenshot(page, info, `personal-chat-${browserName}-touch-on-${theme}`);
     }
-    for (const control of [input, save]) {
-      const box = (await control.boundingBox())!;
-      expect(box.width).toBeGreaterThanOrEqual(44);
-      expect(box.height).toBeGreaterThanOrEqual(44);
-    }
+    const box = (await input.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
     await input.tap();
-    await expect(page.locator("#personal-chat-preferences-status")).toHaveText("Unsaved changes — Save to apply.");
-    await expect(input).not.toBeChecked();
-    const refreshed = page.waitForResponse(response => response.url().endsWith("/api/hub/settings/chat-preferences") && response.request().method() === "GET");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await refreshed;
-    await expect(input).not.toBeChecked();
-    await expect(page.locator("#personal-chat-preferences-status")).toHaveText("Unsaved changes — Save to apply.");
-    expect(await (await context.request.get(`${hub.origin}/api/hub/settings/chat-preferences`)).json()).toEqual(initial);
-    await captureScreenshot(page, info, `personal-chat-${browserName}-touch-unsaved`);
-    await save.tap();
-    await expect(input).toBeEnabled();
     await expect(page.locator("#personal-chat-preferences-status")).toHaveText("Saved");
     await expect(input).not.toBeChecked();
+    // The confirmation moves nothing.
+    expect(await input.boundingBox()).toEqual(box);
     expect(await (await context.request.get(`${hub.origin}/api/hub/settings/chat-preferences`)).json()).toEqual({ version: 1, revision: initial.revision + 1, autoBackgroundOnSteer: false });
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });

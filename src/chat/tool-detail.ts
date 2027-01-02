@@ -26,7 +26,9 @@ export type ToolDetail =
   // CronDelete, CronList): what was scheduled, when, and with which prompt.
   // The schedule's life is the `scheduled_wakeup` row's; this is the call.
   | { kind: "schedule"; label: string; action: "wakeup" | "end-loop" | "create" | "delete" | "list"; prompt?: string; delaySeconds?: number; reason?: string; cron?: string; recurring?: boolean; durable?: boolean; cronId?: string }
-  | { kind: "generic"; label: string };
+  // A tool with no view of its own: `subject` is what its input names, when it
+  // names something a reader would recognize.
+  | { kind: "generic"; label: string; subject?: string };
 
 // A subject is one line of a row; a shell pipeline is cut there and bounded
 // so the row stays legible and the whole command still lives in the body.
@@ -98,7 +100,7 @@ function parseToolDetail(item: DetailInput): ToolDetail {
     // what it ran. Without this case it fell to the raw-JSON generic view
     // and a run of five commands read "Bash ×5".
     case "bash": {
-      const command = optionalText(input.command);
+      const command = optionalText(input.command) ?? plainInput(item.input);
       if (command === undefined) break;
       const description = optionalText(input.description);
       return {
@@ -120,7 +122,7 @@ function parseToolDetail(item: DetailInput): ToolDetail {
       return { kind: "write", label, path, content: text(input.content) };
     }
     case "read": {
-      const path = pathOf(input);
+      const path = pathOf(input) ?? plainInput(item.input);
       if (path === undefined) break;
       const offset = number(input.offset);
       return { kind: "read", label, path, ...(offset === undefined ? {} : { startLine: offset }) };
@@ -219,7 +221,20 @@ function parseToolDetail(item: DetailInput): ToolDetail {
       };
     }
   }
-  return { kind: "generic", label };
+  const subject = genericSubject(item.input, input);
+  return { kind: "generic", label, ...(subject === undefined ? {} : { subject }) };
+}
+
+// What a call acted on, by the input fields tools use for it, most telling
+// first. An input that is not JSON is the whole argument, so it is the subject.
+const SUBJECT_FIELDS = ["command", "filePath", "file_path", "path", "pattern", "query", "url", "name", "title", "description"];
+function genericSubject(raw: string | undefined, input: Record<string, unknown>): string | undefined {
+  for (const field of SUBJECT_FIELDS) {
+    const value = optionalText(input[field]);
+    if (value?.trim()) return commandSubject(value);
+  }
+  const plain = plainInput(raw);
+  return plain === undefined ? undefined : commandSubject(plain);
 }
 
 /**
@@ -261,6 +276,8 @@ export function toolSubject(detail: ToolDetail): string | undefined {
       return commandSubject(detail.command);
     case "schedule":
       return scheduleSubject(detail);
+    case "generic":
+      return detail.subject;
     default:
       return undefined;
   }
@@ -422,6 +439,12 @@ function parseInput(input: string | undefined): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** An input that is not JSON at all: the bare argument itself. */
+function plainInput(input: string | undefined): string | undefined {
+  const plain = input?.trim();
+  return plain && !/^[[{"]/.test(plain) ? plain : undefined;
 }
 
 function pathOf(input: Record<string, unknown>): string | undefined {

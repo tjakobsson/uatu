@@ -224,45 +224,43 @@ describe("login guidance and agent-named copy", () => {
   // runtime declares it; the stub's runtime reports a name of its own.
   for (const [descriptor, runtimeName] of [[OPENCODE, undefined], [CLAUDE, undefined], [UNMANAGED, "Stub CLI"]] as const) {
     const name = runtimeName ?? descriptor.name;
-    test(`a model list without a default reads "Let ${name} choose"`, async () => {
+    test(`a model list without a default reads "Auto", and the picker "Let ${name} choose"`, async () => {
       const models: ChatModel[] = [{ selection: { providerId: "groq", modelId: "llama" }, provider: "Groq", name: "Llama" }];
       const { document, finish, modelReads } = await boot(descriptor, { hubServed: false, login: "ok", models, ...(runtimeName ? { runtimeName } : {}) });
       try {
         const summary = document.querySelector<HTMLElement>("#chat-configuration-summary")!;
-        await waitUntil(() => modelReads() > 0 && summary.textContent === `Let ${name} choose`, () => `summary ${summary.textContent}`);
-        // The picker, the inline chip and the accessible label name it the same way.
+        await waitUntil(() => modelReads() > 0 && summary.textContent === "Auto", () => `summary ${summary.textContent}`);
+        // The composer is short, since its header names the agent; the picker and the accessible label say who chooses.
         const picker = document.querySelector<HTMLElement>("#chat-configuration-models")!;
         await waitUntil(() => (picker.textContent ?? "").includes(`Let ${name} choose`), () => `picker ${picker.textContent}`);
         if (runtimeName) expect(picker.textContent).not.toContain(descriptor.name);
         expect(document.querySelector("#chat-configuration-trigger")?.getAttribute("aria-label")).toBe(`Chat configuration. Model: chosen by ${name}`);
         const inline = document.querySelector<HTMLElement>("#chat-inline-configuration")!;
-        expect(inline.textContent).toBe(`${name} · Let ${name} choose`);
-        expect(inline.title).toBe(`${name} · ${name} · Let ${name} choose`);
+        expect(inline.textContent).toBe("Auto");
+        expect(inline.title).toBe(`${name} · Auto`);
         // So does the announcement of a new conversation.
         const state = document.querySelector<HTMLElement>("#chat-state")!;
         document.querySelector<HTMLButtonElement>("#chat-new-conversation")!.click();
         await waitUntil(() => (state.textContent ?? "").startsWith("Started new conversation"), () => `state ${state.textContent}`);
-        expect(state.textContent).toBe(`Started new conversation with ${name}. Model: chosen by ${name}.`);
+        expect(state.textContent).toBe(`Started new conversation with ${name}.`);
       } finally { await finish(); }
     });
   }
 
-  // Before its runtime describes itself, only the model summary fallback
-  // (shown in the summary and the inline/touch chip) names the conversation's
-  // registered agent rather than a fixed one. The picker row and the trigger's
-  // accessible label keep the generic "the agent" wording.
-  test(`a runtime that has not described itself yet reads "Let Claude Code choose"`, async () => {
+  // Before its runtime describes itself, the picker row and the trigger's
+  // accessible label say "the agent" rather than name one.
+  test(`a runtime that has not described itself yet reads "Auto"`, async () => {
     const models: ChatModel[] = [{ selection: { providerId: "groq", modelId: "llama" }, provider: "Groq", name: "Llama" }];
     const { document, finish, modelReads } = await boot(CLAUDE, { hubServed: false, login: "ok", undescribed: true, models });
     try {
       const summary = document.querySelector<HTMLElement>("#chat-configuration-summary")!;
-      await waitUntil(() => modelReads() > 0 && summary.textContent === "Let Claude Code choose", () => `summary ${summary.textContent}`);
+      await waitUntil(() => modelReads() > 0 && summary.textContent === "Auto", () => `summary ${summary.textContent}`);
       const picker = document.querySelector<HTMLElement>("#chat-configuration-models")!;
       await waitUntil(() => (picker.textContent ?? "").includes("Let the agent choose"), () => `picker ${picker.textContent}`);
       expect(picker.textContent).not.toContain("Claude Code");
       expect(document.querySelector("#chat-configuration-trigger")?.getAttribute("aria-label")).toBe("Chat configuration. Model: chosen by the agent");
       // The inline/touch chip shows the same summary fallback.
-      expect(document.querySelector<HTMLElement>("#chat-inline-configuration")!.textContent).toBe("Let Claude Code choose");
+      expect(document.querySelector<HTMLElement>("#chat-inline-configuration")!.textContent).toBe("Auto");
     } finally { await finish(); }
   });
 

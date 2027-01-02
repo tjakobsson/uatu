@@ -33,7 +33,7 @@ import { previewOverlayInsets } from "../shell/split";
 import { uiMode } from "../shell/ui-mode";
 import { contextualAppUrl } from "../shell/watch-context";
 import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
-import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
+import { markingHasPlace, markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
 import { quotedPrompt, type QuoteSet } from "./quote";
 import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewQuotes, reviewSections } from "./review-model";
 import { ReviewStore } from "./review-store";
@@ -494,7 +494,9 @@ function updateItem(item: HTMLElement, comment: ReviewComment, shown: boolean): 
 function syncToggle(): void {
   const available = store?.available === true;
   const total = store?.comments.length ?? 0;
-  toggle.hidden = !available || (!on && total === 0 && markingTarget() === null);
+  const nothingToReview = !on && total === 0 && markingTarget() === null;
+  toggle.hidden = !available || (nothingToReview && !markingHasPlace());
+  toggle.disabled = nothingToReview;
   toggle.setAttribute("aria-pressed", String(on));
   count.textContent = total > 0 ? String(total) : "";
   count.hidden = total === 0;
@@ -523,7 +525,9 @@ function place(): void {
   }
   panel.dataset.presentation = "popover";
   const anchor = toggle.hidden ? null : toggle.getBoundingClientRect();
-  const top = Math.round(anchor ? anchor.bottom + 6 : 64);
+  // Below the whole header, whose notices and view options stay in reach.
+  const header = toggle.closest(".preview-header")?.getBoundingClientRect();
+  const top = Math.round(anchor ? Math.max(anchor.bottom, header?.bottom ?? 0) + 6 : 64);
   panel.style.bottom = "";
   panel.style.left = "";
   panel.style.top = `${top}px`;

@@ -6,6 +6,7 @@ import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { showGitLogPane, standardBeforeEach } from "./fixtures";
 import { captureScreenshot } from "./evidence";
 import { diffNumberColumn } from "./diff-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -34,7 +35,7 @@ test("Diff view renders the active file's git diff against the review base", asy
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
   // Activate Diff view.
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   // The diff host should be mounted. Its content can take one of three
@@ -59,7 +60,7 @@ test("Diff line numbers keep Pierre's column on a wide desktop and turn compact 
   await page.reload();
   await revealTreeRow(page, "feature.md");
   await openTreeFile(page, "feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
   // Wide, in desktop mode: Pierre's own sizes (the 13px diff font, 2ch and
@@ -129,7 +130,7 @@ test("Git-status tree rows, a selected one included, and changed line numbers re
   });
   await page.reload();
   await openTreeFile(page, "README.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   const rows: [string, string][] = [["README.md", "modified"], ["feature.md", "added"], ["a-untracked-scratch.md", "untracked"]];
   for (const scheme of ["light", "dark"] as const) {
@@ -187,7 +188,7 @@ test.describe("slow diff fetch", () => {
       await route.continue();
     });
 
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
 
     // Layer 1: the segment goes busy immediately on click.
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-busy", "true");
@@ -225,7 +226,7 @@ test("A large diff renders via Pierre's plaintext tier with the size notice", as
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
 
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(page.locator(".uatu-diff-host .uatu-diff-fallback-notice")).toContainText("syntax highlighting disabled");
@@ -249,7 +250,7 @@ test("A fast diff render leaves no loading bar behind", async ({ page, request }
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
 
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(page.locator("#view-diff")).not.toHaveAttribute("aria-busy", "true");
@@ -263,7 +264,7 @@ test("Diff view shows the 'no git history' card in a non-git workspace", async (
   await openTreeFile(page, "README.md");
   await expect(page.locator("#preview-path")).toHaveText("README.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   // The muted state card should appear and Pierre's Shadow DOM root should
@@ -292,7 +293,7 @@ test("a reset into a Git workspace forgets the no-Git answer an earlier Diff vie
   // reset that follows must not inherit it (a test running within the cache's
   // 30 s lifetime would otherwise see "No git history available.").
   await openTreeFile(page, "README.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host .uatu-diff-state")).toContainText("No git history available");
 
   await request.post("/__e2e/reset", {
@@ -302,12 +303,12 @@ test("a reset into a Git workspace forgets the no-Git answer an earlier Diff vie
   await revealTreeRow(page, "feature.md");
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host diffs-container")).toBeAttached();
   await expect(page.locator(".uatu-diff-host .uatu-diff-state")).toHaveCount(0);
 });
 
-test("Diff view exposes a Unified / Split layout toggle that persists across reload", async ({ page, request }) => {
+test("Diff view exposes a Unified / Side by side layout toggle that persists across reload", async ({ page, request }) => {
   await request.post("/__e2e/reset", {
     data: {
       git: true,
@@ -320,7 +321,7 @@ test("Diff view exposes a Unified / Split layout toggle that persists across rel
   await revealTreeRow(page, "feature.md");
   await expect(treeRow(page, "feature.md")).toBeVisible();
   await openTreeFile(page, "feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
 
   // Toolbar renders inside the diff host with two segments, defaults to Unified.
@@ -331,7 +332,7 @@ test("Diff view exposes a Unified / Split layout toggle that persists across rel
   await expect(unified).toHaveAttribute("aria-checked", "true");
   await expect(split).toHaveAttribute("aria-checked", "false");
 
-  // Click Split — the toolbar updates and the preference persists.
+  // Click Side by side — the toolbar updates and the preference persists.
   await split.click();
   await expect(split).toHaveAttribute("aria-checked", "true");
   await expect(unified).toHaveAttribute("aria-checked", "false");
@@ -339,14 +340,14 @@ test("Diff view exposes a Unified / Split layout toggle that persists across rel
   await page.reload();
   await expect(treeRow(page, "feature.md")).toBeVisible();
   await openTreeFile(page, "feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator('.uatu-diff-toolbar [data-style-value="split"]'))
     .toHaveAttribute("aria-checked", "true");
 });
 
 test("Diff segment stays reachable from split layout on Markdown / AsciiDoc", async ({ page }) => {
   // Activate side-by-side on a markdown document.
-  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  await chooseLayout(page, "split-h");
   await expect(page.locator("#preview.is-split-h")).toBeVisible();
 
   // All three view segments must remain visible so the user can leave
@@ -358,7 +359,7 @@ test("Diff segment stays reachable from split layout on Markdown / AsciiDoc", as
 
   // Clicking Diff transitions away from split into the single-pane Diff
   // view; the layout chooser hides while Diff is active.
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
   await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
@@ -370,7 +371,7 @@ test("Source file under a stored split-layout preference still shows the view ch
   // markdown file in split layout to a source file (where split has no
   // effect — the doc has no separate rendered representation) hid the
   // chooser entirely.
-  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  await chooseLayout(page, "split-h");
   await expect(page.locator(".uatu-layout-toolbar [data-layout-value='split-h']")).toHaveAttribute("aria-checked", "true");
 
   await fs.writeFile(workspacePath("split-source.ts"), "export const value = 1;\n", "utf8");
@@ -393,22 +394,22 @@ test("Diff view keeps the view chooser visible when switching documents", async 
   // diff path never populates it).
   await openTreeFile(page, "README.md");
   await expect(page.locator("#preview-path")).toHaveText("README.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#view-control")).toBeVisible();
 
-  // Switch to a different markdown file. The chooser must stay visible and
-  // continue to highlight Diff.
+  // Switch to a different markdown file. Without Git there is no diff to
+  // carry Diff to, so it opens Rendered, and the chooser stays visible.
   await openTreeFile(page, "diagram.md");
   await expect(page.locator("#preview-path")).toHaveText("diagram.md");
   await expect(page.locator("#view-control")).toBeVisible();
   await expect(page.locator("#view-rendered")).toBeVisible();
   await expect(page.locator("#view-source")).toBeVisible();
   await expect(page.locator("#view-diff")).toBeVisible();
-  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
 
   // Switch to a source file — chooser stays visible with two segments
-  // (Source + Diff), Diff still active.
+  // (Source + Diff), Source active.
   await fs.writeFile(workspacePath("nav-source.ts"), "export const x = 1;\n", "utf8");
   await expect(treeRow(page, "nav-source.ts")).toBeVisible();
   await openTreeFile(page, "nav-source.ts");
@@ -416,7 +417,7 @@ test("Diff view keeps the view chooser visible when switching documents", async 
   await expect(page.locator("#view-rendered")).toBeHidden();
   await expect(page.locator("#view-source")).toBeVisible();
   await expect(page.locator("#view-diff")).toBeVisible();
-  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
 });
 
 test("Diff segment appears alongside Source / Rendered for Markdown and AsciiDoc", async ({ page }) => {
@@ -464,7 +465,7 @@ test.describe("repository updates while Diff is open", () => {
     await page.reload();
     await revealTreeRow(page, "feature.md");
     await openTreeFile(page, "feature.md");
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-host")).toBeVisible();
     const diffRequests: string[] = [];
     page.on("request", candidate => { if (new URL(candidate.url()).pathname.endsWith("/api/document/diff")) diffRequests.push(candidate.url()); });
@@ -480,7 +481,7 @@ test.describe("repository updates while Diff is open", () => {
     await page.reload();
     await revealTreeRow(page, "feature.md");
     await openTreeFile(page, "feature.md");
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator(".uatu-diff-host")).toBeVisible();
     await expect(page.locator("#view-diff")).not.toHaveAttribute("aria-busy", "true");
 
@@ -514,5 +515,211 @@ test.describe("repository updates while Diff is open", () => {
     await expect.poll(() => diffRequests.length).toBe(1);
     await expect(page.locator(".uatu-diff-host")).toBeVisible();
     expect(diffRequests).toHaveLength(1);
+  });
+});
+
+const CHANGED_SOURCE = {
+  git: true,
+  dirty: {
+    "README.md": "# Uatu\n\nA *changed* line with `code` and a [link](guides/setup.md).\n",
+    "feature.md": "# Feature\n\nCommitted branch change.\n\n- An added `item` with **bold** text.\n",
+  },
+};
+
+test("every painted diff token reads at 4.5:1 in both themes, on tinted rows", async ({ page, request }, testInfo) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const token = (name: string) => page.evaluate(property => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = `var(--${property})`;
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, name);
+    for (const [type, name] of [["change-addition", "diff-added-bg"], ["change-deletion", "diff-deleted-bg"]] as const) {
+      const row = page.locator(`[data-line][data-line-type="${type}"]`).first();
+      await expect(row).toBeVisible();
+      // The row is painted with the app's colour, not a dilution of it.
+      const [painted, wanted] = await Promise.all([row.evaluate(element => getComputedStyle(element).backgroundColor), token(name)]);
+      expect(await sameColor(page, painted, wanted), `${scheme} ${type}: ${painted} against ${wanted}`).toBe(true);
+      const spans = page.locator(`[data-line][data-line-type="${type}"] span:not(:has(*))`);
+      const count = await spans.count();
+      expect(count).toBeGreaterThan(0);
+      for (let at = 0; at < count; at += 1) {
+        const ratio = await textContrast(spans.nth(at));
+        expect(ratio, `${scheme} ${type} "${await spans.nth(at).textContent()}": ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    await captureScreenshot(page, testInfo, `diff-tokens-${scheme}`);
+  }
+});
+
+// Whether two CSS colours paint the same pixel, whatever notation each uses.
+async function sameColor(page: import("@playwright/test").Page, a: string, b: string): Promise<boolean> {
+  return page.evaluate(colors => {
+    const pixels = colors.map(color => {
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    });
+    return pixels[0]!.every((value, at) => Math.abs(value - pixels[1]![at]!) <= 1);
+  }, [a, b]);
+}
+
+test("the header names the file's type and counts once while Diff is open", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await expect(page.locator("[data-line]").first()).toBeVisible();
+  await expect(page.locator("#preview-type")).toHaveText("markdown");
+  await expect(page.locator(".file-facts-added")).toHaveCount(1);
+  await expect(page.locator(".file-facts-removed")).toHaveCount(1);
+  await expect(page.locator("[data-additions-count]")).toHaveCount(0);
+});
+
+test("Diff goes with the reader to changed files only", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await expect(page.locator("[data-line]").first()).toBeVisible();
+
+  await openTreeFile(page, "links-demo.md");
+  await expect(page.locator("#preview h1")).toHaveText("Markdown Cross-Document Links");
+  await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+
+  // Asked for on this file, Diff says that there are no changes.
+  await chooseView(page, "diff");
+  await page.locator(".uatu-diff-show-document").click();
+  await expect(page.locator("#preview h1")).toHaveText("Markdown Cross-Document Links");
+  await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+
+  // The next changed file, and a reload of it, are back in Diff.
+  await openTreeFile(page, "README.md");
+  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("[data-line]").first()).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+
+  // Explicitly choosing the fallback on an unchanged file leaves Diff.
+  await openTreeFile(page, "links-demo.md");
+  await expect(page.locator("#preview h1")).toHaveText("Markdown Cross-Document Links");
+  await chooseView(page, "rendered");
+  await openTreeFile(page, "README.md");
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
+});
+
+test("a reload in Diff keeps Source as the view for documents without changes", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "source");
+  await expect(page.locator("pre.uatu-source-pre")).toBeVisible();
+  await chooseView(page, "diff");
+  await expect(page.locator("[data-line]").first()).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+  await openTreeFile(page, "links-demo.md");
+  await expect(page.locator("pre.uatu-source-pre")).toContainText("Markdown Cross-Document Links");
+  await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
+});
+
+test("a side by side diff falls back to Unified without room for two columns and returns with it", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await page.locator('[data-style-value="split"]').click();
+  const pierre = page.locator("[data-diff-type]").first();
+  await expect(pierre).toHaveAttribute("data-diff-type", "split");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(pierre).toHaveAttribute("data-diff-type", "single");
+  await expect(page.locator(".uatu-diff-toolbar")).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(pierre).toHaveAttribute("data-diff-type", "split");
+  await expect(page.locator('[data-style-value="split"]')).toHaveAttribute("aria-checked", "true");
+});
+
+test("a preview without a diff has no diff style to choose", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { ...CHANGED_SOURCE, extras: { "picture.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/></svg>' } } });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await expect(page.locator("#diff-style-control")).toBeVisible();
+  await openTreeFile(page, "picture.svg");
+  await expect(page.locator("#preview .image-preview")).toBeVisible();
+  await expect(page.locator("#diff-style-control")).toBeHidden();
+});
+
+test("arrow keys choose the diff style and the focus stays on the toggle", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: CHANGED_SOURCE });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await chooseView(page, "diff");
+  await expect(page.locator(".uatu-diff-toolbar")).toBeVisible();
+  await page.locator('[data-style-value="unified"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator('[data-style-value="split"]')).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator('[data-style-value="split"]')).toBeFocused();
+  await expect(page.locator('.uatu-diff-toolbar [tabindex="0"]')).toHaveCount(1);
+});
+
+test("changed words are marked only between lines that are versions of each other", async ({ page, request }) => {
+  await request.post("/__e2e/reset", {
+    data: {
+      git: true,
+      extras: { "words.ts": "const limit = loadLimit(4810);\nkeep();\n// request handling step one\n" },
+      dirty: { "words.ts": "const limit = loadLimit(4820);\nkeep();\nexport const DEFAULT = 9;\n" },
+    },
+  });
+  await page.goto("/words.ts");
+  await chooseView(page, "diff");
+  const marks = () => page.locator("diffs-container").evaluate(host => [...host.shadowRoot!.querySelectorAll<HTMLElement>("[data-line][data-line-type^=change]")]
+    .map(row => [row.textContent!.trim(), [...row.querySelectorAll("[data-diff-span]")].some(span => getComputedStyle(span).backgroundColor !== "rgba(0, 0, 0, 0)")]));
+  const expected = [["// request handling step one", false], ["const limit = loadLimit(4810);", true], ["const limit = loadLimit(4820);", true], ["export const DEFAULT = 9;", false]];
+  for (const style of ["unified", "split"]) {
+    await page.locator(`.uatu-diff-toolbar [data-style-value="${style}"]`).click();
+    await expect.poll(async () => (await marks()).sort()).toEqual(expected);
+  }
+});
+
+test.describe("touch", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a followed file's diff that loads behind Chat opens at its top and counts its changes", async ({ page, request }) => {
+    const code = (word: string, changed = false) => Array.from({ length: 300 }, (_, line) => `export const ${word}${line} = ${changed && line % 20 === 10 ? "\"changed\"" : line};`).join("\n") + "\n";
+    await request.post("/__e2e/reset", { data: { extras: { "one.ts": code("one"), "two.ts": code("two") }, git: true } });
+    await page.goto("/one.ts");
+    await page.locator("#touch-tab-files").tap();
+    if (await page.locator("#follow-toggle").getAttribute("aria-pressed") !== "true") await page.locator("#follow-toggle").tap();
+    await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
+    await fs.writeFile(workspacePath("one.ts"), code("one", true));
+    await page.locator("#touch-tab-preview").tap();
+    await expect(page.locator("#preview-path")).toHaveText("one.ts");
+    await chooseView(page, "diff");
+    await expect(page.locator("#diff-change-count")).toHaveText("15 changes");
+    await page.evaluate(() => window.scrollTo(0, 2000));
+    await page.waitForTimeout(400);
+
+    await page.locator("#touch-tab-chat").tap();
+    await expect(page.locator("#preview")).toBeHidden();
+    await fs.writeFile(workspacePath("two.ts"), code("two", true));
+    await expect(page.locator("#preview diffs-container").getByText("two10 ").first()).toBeAttached();
+    // Everything that follows the rows is done too, while Preview is still hidden.
+    await page.waitForTimeout(400);
+    await page.locator("#touch-tab-preview").tap();
+    await expect(page.locator("#preview-path")).toHaveText("two.ts");
+    await expect(page.locator("#diff-change-count")).toHaveText("15 changes");
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
   });
 });

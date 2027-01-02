@@ -35,7 +35,12 @@ export function describeSearchSummary(input: {
   truncated: boolean;
   error: string | null;
   failed?: boolean;
+  /** A remembered query that has not been searched for yet: no verdict to show. */
+  pending?: boolean;
 }): SearchSummary {
+  if (input.pending === true) {
+    return { state: "idle", label: "" };
+  }
   // A request that never completed is not a bad pattern. Saying "Invalid
   // pattern" when the server went away sends the reader to fix a query that
   // was fine.
@@ -142,8 +147,8 @@ export function countMatches(results: readonly SearchFileResult[]): number {
 // the caller to refocus.
 const renderedResultsMarkup = new WeakMap<Element, string>();
 
-function hitIdentity(hit: Element): string {
-  return [hit.getAttribute("data-document-id"), hit.getAttribute("data-line"), hit.getAttribute("data-start")].join("\u0000");
+export function hitIdentity(hit: Element): string {
+  return [hit.getAttribute("data-root-id"), hit.getAttribute("data-document-id"), hit.getAttribute("data-line"), hit.getAttribute("data-start")].join("\u0000");
 }
 
 export function replaceResultsMarkup(container: Element, html: string, focused: Element | null): HTMLElement | null {
@@ -156,4 +161,29 @@ export function replaceResultsMarkup(container: Element, html: string, focused: 
   if (focusedHit === null) return null;
   return Array.from(container.querySelectorAll<HTMLElement>(".search-hit"))
     .find(hit => hitIdentity(hit) === focusedHit) ?? null;
+}
+
+export type SearchToggles = { caseSensitive: boolean; wholeWord: boolean; regex: boolean };
+
+export type RememberedSearch = { query: string; toggles: SearchToggles; allRoots: boolean; openedHit: string | null };
+
+// The search kept for this page session, or null for none that can be read.
+export function parseRememberedSearch(raw: string | null): RememberedSearch | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const { query, toggles, allRoots, openedHit } = value as Record<string, unknown>;
+  if (typeof query !== "string" || query === "") return null;
+  const on = (typeof toggles === "object" && toggles !== null ? toggles : {}) as Record<string, unknown>;
+  return {
+    query,
+    toggles: { caseSensitive: on.caseSensitive === true, wholeWord: on.wholeWord === true, regex: on.regex === true },
+    allRoots: allRoots === true,
+    openedHit: typeof openedHit === "string" ? openedHit : null,
+  };
 }

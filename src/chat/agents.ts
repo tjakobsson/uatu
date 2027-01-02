@@ -8,7 +8,7 @@ import { decodeReplayCursor } from "./replay";
 import type { TranscriptReadIntent } from "./provider";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import { NotificationFeed } from "./notification-feed";
-import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
+import type { ChatActionContext, AutomaticBackgroundFeedback, QueueEdit, QueueEditResult } from "./types";
 import { qualifyNotificationEvent } from "./notifications";
 import type { WorkspaceChatService } from "./service";
 import { ConversationNotFoundError } from "./workspace";
@@ -133,6 +133,7 @@ export interface MultiAgentWorkspaceChatService {
     conversation?: AgentConversationSummary;
   } & AutomaticBackgroundFeedback>;
   removeQueued(id: string, messageId: string, requestId: string): Promise<{ removed: true }>;
+  editQueued(id: string, messageId: string, requestId: string, edit: QueueEdit): Promise<QueueEditResult>;
   discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string): Promise<{ discarded: true; outcomeUnconfirmed: true }>;
   changeDelivery(id: string, messageId: string, requestId: string, delivery: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback>;
   sendNow(id: string, messageId: string, requestId: string, context?: ChatActionContext, operationReceipt?: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback>;
@@ -234,6 +235,9 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
       for (const notification of feed.snapshot()) publish({ type: "notification", notification });
       this.notificationUnsubscribes.push(feed.listen(publish));
     }
+    // A request raised or answered, or a finished turn, changes how the
+    // conversation chooser marks a conversation, so clients list again.
+    this.notificationUnsubscribes.push(this.notificationFeed.listen(() => this.inventoryHub.tick()));
     // The store is workspace state shared across agents — same backing
     // directory the per-agent stacks resolve, one authority for routes.
     this.attachmentStore = options.attachmentStore ?? createAttachmentStore({ workspacePath: options.workspacePath });
@@ -775,6 +779,11 @@ export class MultiAgentChatService implements MultiAgentWorkspaceChatService {
   async removeQueued(id: string, messageId: string, requestId: string) {
     const { agent, conversationId } = this.resolve(id);
     return agent.service.removeQueued(conversationId, messageId, requestId);
+  }
+
+  async editQueued(id: string, messageId: string, requestId: string, edit: QueueEdit) {
+    const { agent, conversationId } = this.resolve(id);
+    return agent.service.editQueued(conversationId, messageId, requestId, edit);
   }
 
   async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) {

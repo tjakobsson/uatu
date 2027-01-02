@@ -95,10 +95,13 @@ describe("chat lifecycle recovery", () => {
     await waitUntil(() => !!inventoryHandlers && statusReads === 2);
     expect(select.value).toBe("");
     expect(snapshotCalls).toEqual([]);
-    // Catalogs were launched concurrently by bootstrap. Their successful
-    // settlement makes the form visible, even before late inventory lands.
+    // Catalogs were launched concurrently by bootstrap. Their settlement, only
+    // promises, is over by the next task. It brings back no message field:
+    // there is no conversation to write in before the late inventory lands.
+    const composer = document.querySelector<HTMLFormElement>("#chat-composer")!;
     catalog.resolve();
-    await waitUntil(() => !document.querySelector<HTMLFormElement>("#chat-composer")!.hidden);
+    await Bun.sleep(0);
+    expect(composer.hidden).toBe(true);
     inventoryHandlers!.invalidation({ type: "conversation.inventory" });
     await waitUntil(() => inventoryReads === 2);
     streamInventory.resolve(inventory);

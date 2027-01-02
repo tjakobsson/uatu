@@ -20,6 +20,9 @@ export type DashboardWorkspace = {
   displayName?: string;
   path?: string;
   running?: boolean;
+  /** An agent there is at work, or waits for the user's answer. */
+  working?: boolean;
+  awaiting?: boolean;
   shells?: { label: string; attached?: boolean }[];
   parentId?: string;
   repositoryId?: string;
@@ -33,7 +36,15 @@ export type DashboardWorkspace = {
 
 export type DashboardHubState = { version?: string; worktreeApi?: string; workspaces: DashboardWorkspace[] };
 
-type RowButton = { label: string; ariaLabel?: string; className?: string; onClick(button: HTMLButtonElement): unknown };
+/** A row's button. One shown in More has `standIn`: the More button, which is
+ *  on screen when the item is not. */
+type RowControl = HTMLButtonElement & { standIn?: HTMLButtonElement };
+
+type RowButton = { label: string; ariaLabel?: string; className?: string; onClick(button: RowControl): unknown };
+
+type RowLink = { text: string; label: string; href: string };
+
+type FocusAnchor = object;
 
 type WorktreeTarget = { api: string; source: { id: string; name: string; authentication?: string; signing?: string } };
 
@@ -49,8 +60,32 @@ export type DashboardPage = {
   /** Whether an action is in flight (the page's `uiBusy`), and its reset. */
   isBusy(): boolean;
   resetBusy(): void;
+  el(tag: "button", className?: string | null, text?: string): RowControl;
   el(tag: string, className?: string | null, text?: string): HTMLElement;
-  row(spec: { title: string; href?: string; path?: string; detail?: string; live?: boolean; buttons?: RowButton[] }): HTMLElement;
+  row(spec: {
+    title: string;
+    href?: string;
+    path?: string;
+    detail?: string;
+    detailLink?: RowLink;
+    activity?: string;
+    owner?: [attribute: string, value: string];
+    live?: boolean;
+    workspace?: DashboardWorkspace;
+    buttons?: RowButton[];
+  }): HTMLElement;
+  hubDialog(options: { title: string; input?: { label: string; value: string; maxLength?: number }; confirm: string }): Promise<string | true | null>;
+  askConfirm(options: { title: string; body?: string[]; confirm: string; danger?: boolean }): Promise<boolean>;
+  stopConsequences(workspace: DashboardWorkspace): string[];
+  copyPathAction(workspace: DashboardWorkspace): RowButton[];
+  hasCredentialAssignments(assignments: DashboardWorkspace["credentialAssignments"]): boolean;
+  assignCredentialsUrl(workspace: DashboardWorkspace): string;
+  /** What a rebuilt list needs to give a control its focus back, and doing so. */
+  focusAnchor(node: Element): FocusAnchor;
+  restoreFocus(anchor: FocusAnchor | null): void;
+  /** Focus for the Start of a workspace that has just stopped. */
+  focusStart(id: string): boolean;
+  announce(text: string): void;
   renderInto(container: HTMLElement, rows: HTMLElement[], emptyText: string): void;
   withBusy(button: HTMLButtonElement, busyLabel: string, action: () => Promise<unknown>): Promise<unknown>;
   api(path: string, body?: unknown): Promise<unknown>;
@@ -61,7 +96,11 @@ export type DashboardPage = {
   startRegisteredWorkspace(workspace: DashboardWorkspace, button: HTMLButtonElement): Promise<unknown>;
   workspaceLabel(workspace: DashboardWorkspace): string;
   workspacePolicyOwner(workspace: DashboardWorkspace): DashboardWorkspace;
-  renderDashboardGroups(workspaces: DashboardWorkspace[], nodes: Map<string, HTMLElement>): void;
+  renderDashboardGroups: {
+    (workspaces: DashboardWorkspace[], nodes: Map<string, HTMLElement>): void;
+    /** Unfolds the group of a worktree that was just added. */
+    reveal(id: string): void;
+  };
   // The inlined worktree dialog module (src/shell/worktree-dialog.ts).
   worktreeRowActions(workspace: DashboardWorkspace, workspaces: DashboardWorkspace[], label: string): { forget?: object; delete?: unknown; refresh?: unknown };
   workspaceIsCheckout(workspace: DashboardWorkspace, workspaces: DashboardWorkspace[]): boolean;
@@ -75,21 +114,26 @@ export type DashboardPage = {
 export function createDashboard(page: DashboardPage) {
   const {
     window, document, readHubState, loadDashboardCredentials, setWorkspaces, isBusy, resetBusy,
-    el, row, renderInto, withBusy, api, actionErrorFor, setLocalError, sessionUrl, openSession,
+    el, row, hubDialog, askConfirm, stopConsequences, copyPathAction, hasCredentialAssignments,
+    assignCredentialsUrl, focusAnchor, restoreFocus, focusStart, announce, renderInto, withBusy, api, actionErrorFor, setLocalError, sessionUrl, openSession,
     startRegisteredWorkspace, workspaceLabel, workspacePolicyOwner, renderDashboardGroups,
     worktreeRowActions, workspaceIsCheckout, retryWorktreeRefresh, worktreeProvenanceLabel,
     worktreeForkIcon, openWorktreeDialog, openWorktreeFork,
   } = page;
 
+  // A workspace's terminals in words, naming what runs in each; nothing when it
+  // has none, or when the Hub could not count them.
   function shellSummary(shells: DashboardWorkspace["shells"]) {
-    if (!shells || shells.length === 0) return "no shells";
-    const labels = shells.map(s => s.label + (s.attached ? "" : " · detached"));
-    return labels.join(", ");
+    const count = (list: { label: string }[], state: string) => list.length
+      ? list.length + (list.length === 1 ? " terminal " : " terminals ") + state + " (" + list.map(shell => shell.label).join(", ") + ")"
+      : "";
+    const all = shells || [];
+    return [count(all.filter(shell => shell.attached), "open"), count(all.filter(shell => !shell.attached), "running in the background")].filter(Boolean).join(" · ");
   }
   function credentialAssignmentSummary(assignments: DashboardWorkspace["credentialAssignments"]) {
     const authentication = assignments?.authentication || [];
     const signing = assignments?.signing || [];
-    const parts = [];
+    const parts: string[] = [];
     if (authentication.length) parts.push("🔑 Auth: " + authentication.join(", "));
     if (signing.length) parts.push("✎ Signing: " + signing.join(", "));
     return parts.join(" · ") || "⊘ No credentials assigned";
@@ -105,10 +149,30 @@ export function createDashboard(page: DashboardPage) {
       + (owner === w ? "" : " · inherited from " + workspaceLabel(owner));
     return w.credentialRestartRequired ? summary + " · Restart required" : summary;
   }
+  // Which workspaces have no credentials is worth a line only on a Hub that
+  // assigns them: elsewhere it would say the same on every row.
+  function showsCredentials(w: DashboardWorkspace, workspaces: DashboardWorkspace[]) {
+    return Boolean(w.credentialRestartRequired) || workspaces.some(entry => hasCredentialAssignments(entry.credentialAssignments));
+  }
+  // Offered on a row that states it has none. A linked worktree has its
+  // parent's, which that row offers.
+  function assignCredentialsLink(w: DashboardWorkspace) {
+    if (w.parentId || hasCredentialAssignments(w.credentialAssignments)) return undefined;
+    return { text: "Assign credentials", label: "Assign credentials to " + workspaceLabel(w), href: assignCredentialsUrl(w) };
+  }
+  // The same from More, whether or not the row has the line.
+  function assignCredentialsAction(w: DashboardWorkspace): RowButton[] {
+    const link = w.availability ? undefined : assignCredentialsLink(w);
+    return link ? [{ label: link.text, ariaLabel: link.label, onClick: () => { window.location.href = link.href; } }] : [];
+  }
   // Rename workspace changes only the mutable display name — safe while the
   // session is running or stopped; the id, URL, and folder are untouched.
   async function renameWorkspace(w: DashboardWorkspace, button: HTMLButtonElement, refreshView: () => Promise<unknown>) {
-    const next = window.prompt('Rename workspace "' + workspaceLabel(w) + '"', workspaceLabel(w));
+    const next = await hubDialog({
+      title: 'Rename workspace "' + workspaceLabel(w) + '"',
+      input: { label: "Workspace name", value: workspaceLabel(w), maxLength: 64 },
+      confirm: "Rename",
+    });
     if (next === null) return;
     const errorTarget = actionErrorFor(button);
     setLocalError(errorTarget, "");
@@ -189,22 +253,20 @@ export function createDashboard(page: DashboardPage) {
 
   async function refresh(force?: boolean) {
     if (!force && isBusy()) return;
-    if (!force && document.querySelector('dialog[open], [role="menu"][aria-label="Create worktree"]')) return;
+    if (!force && document.querySelector('dialog[open], [role="menu"]')) return;
     let state;
     try {
       state = await readHubState();
     } catch { return; }
     if (!state) return;
+    // A dialog or menu may have opened while the request was out; a repaint would pull
+    // the row out from under it.
+    if (!force && (isBusy() || document.querySelector('dialog[open], [role="menu"]'))) return;
 
     // Capture at render time, not before the request: the user may have moved
     // focus while it was in flight. Rebuilt rows are matched by owner + action.
     const focused = document.activeElement;
-    const dashboardFocus = focused instanceof window.HTMLElement && focused.closest('#sessions, #workspaces');
-    const focusOwner = dashboardFocus && focused.closest('[data-workspace], [data-disclosure], [data-repository]');
-    const ownerAttribute = focusOwner && ['data-workspace', 'data-disclosure', 'data-repository'].find(key => focusOwner.hasAttribute(key));
-    const ownerValue = ownerAttribute && focusOwner.getAttribute(ownerAttribute);
-    const focusLabel = dashboardFocus && (focused.getAttribute('aria-label') || focused.textContent);
-    const focusTag = dashboardFocus && focused.tagName;
+    const anchor = focused instanceof window.HTMLElement && focused.closest('#sessions, #workspaces') ? focusAnchor(focused) : null;
 
     const versionLine = document.getElementById("hub-version")!;
     const builtAt = new Date(versionLine.dataset.built || "");
@@ -213,6 +275,9 @@ export function createDashboard(page: DashboardPage) {
     const workspaces = state.workspaces || [];
     setWorkspaces(workspaces);
 
+    // Without the grouped rows there is no More, so every row keeps the line.
+    const grouped = Boolean(state.worktreeApi);
+    const credentials = (w: DashboardWorkspace) => !grouped || showsCredentials(w, workspaces) ? { detail: workspaceCredentialSummary(w), detailLink: assignCredentialsLink(w) } : {};
     const running = state.workspaces.filter(w => w.running);
     renderInto(
       document.getElementById("sessions")!,
@@ -220,30 +285,43 @@ export function createDashboard(page: DashboardPage) {
         title: workspaceLabel(w),
         href: sessionUrl(w.id),
         path: w.path,
-        detail: workspaceCredentialSummary(w) + " · " + shellSummary(w.shells),
+        ...credentials(w),
+        activity: shellSummary(w.shells),
+        owner: ["data-workspace", w.id],
         live: true,
+        workspace: w,
         buttons: [
           {
-            label: "Rename workspace",
-            ariaLabel: "Rename workspace " + workspaceLabel(w),
-            onClick: button => renameWorkspace(w, button, () => refresh(true)),
+            label: "Open",
+            ariaLabel: "Open " + workspaceLabel(w),
+            className: "primary",
+            onClick: () => openSession(w.id),
           },
           {
             label: "Stop",
+            ariaLabel: "Stop " + workspaceLabel(w),
             className: "danger",
-            onClick: async button => {
-              if (!window.confirm('Stop session "' + workspaceLabel(w) + '"? Its shells will be terminated.')) return;
+            onClick: async pressed => {
+              const button = pressed.standIn || pressed;
+              if (!(await askConfirm({ title: 'Stop workspace "' + workspaceLabel(w) + '"?', body: stopConsequences(w), confirm: "Stop workspace", danger: true }))) return;
               const errorTarget = actionErrorFor(button);
               setLocalError(errorTarget, "");
               await withBusy(button, "Stopping…", async () => {
-                try { await api("/api/hub/sessions/" + encodeURIComponent(w.id) + "/stop"); await refresh(true); }
+                try { await api("/api/hub/sessions/" + encodeURIComponent(w.id) + "/stop"); await refresh(true); focusStart(w.id); announce(workspaceLabel(w) + " stopped"); }
                 catch (error) { setLocalError(errorTarget, (error as Error).message); }
               });
             },
           },
+          {
+            label: "Rename workspace",
+            ariaLabel: "Rename workspace " + workspaceLabel(w),
+            onClick: button => renameWorkspace(w, button.standIn || button, () => refresh(true)),
+          },
+          ...copyPathAction(w),
+          ...(grouped ? assignCredentialsAction(w) : []),
         ],
       })),
-      "No sessions running — start a workspace below.",
+      "No workspaces running. Start one below.",
     );
 
     const stopped = state.workspaces.filter(w => !w.running);
@@ -251,40 +329,45 @@ export function createDashboard(page: DashboardPage) {
       ...stopped.map(w => row({
         title: workspaceLabel(w),
         path: w.path,
-        detail: workspaceCredentialSummary(w),
+        ...credentials(w),
+        owner: ["data-workspace", w.id],
         live: false,
+        workspace: w,
         buttons: [
           {
-            label: "Start",
-            ariaLabel: "Start " + workspaceLabel(w),
+            label: "Start and open",
+            ariaLabel: "Start and open " + workspaceLabel(w),
+            className: "primary",
             onClick: button => startRegisteredWorkspace(w, button),
           },
           {
             label: "Rename workspace",
             ariaLabel: "Rename workspace " + workspaceLabel(w),
-            onClick: button => renameWorkspace(w, button, () => refresh(true)),
+            onClick: button => renameWorkspace(w, button.standIn || button, () => refresh(true)),
           },
           {
-            // Remove from Hub unregisters only; the folder stays on disk.
-            label: "Remove from Hub",
-            ariaLabel: "Remove " + workspaceLabel(w) + " from Hub",
-            className: "danger",
+            // Unregisters only; the folder stays on disk.
+            label: "Remove from UatuCode",
+            ariaLabel: "Remove " + workspaceLabel(w) + " from UatuCode",
             onClick: async button => {
-              const errorTarget = actionErrorFor(button);
+              const errorTarget = actionErrorFor(button.standIn || button);
               setLocalError(errorTarget, "");
               try {
                 await api("/api/hub/workspaces/" + encodeURIComponent(w.id) + "/forget");
                 await refresh();
+                announce(workspaceLabel(w) + " removed from UatuCode. Its folder is unchanged.");
               } catch (error) { setLocalError(errorTarget, (error as Error).message); }
             },
           },
+          ...copyPathAction(w),
+          ...(grouped ? assignCredentialsAction(w) : []),
         ],
       })),
     ];
     renderInto(
       document.getElementById("workspaces")!,
       rows,
-      "No stopped workspaces — use Add workspace to configure one.",
+      "No stopped workspaces. Use Add workspace to add one.",
     );
     if (state.worktreeApi) {
       const worktreeApi = state.worktreeApi;
@@ -293,7 +376,7 @@ export function createDashboard(page: DashboardPage) {
         const rendered = document.getElementById(container)!.querySelectorAll<HTMLElement>(".row");
         entries.forEach((w, index) => {
           const node = rendered[index]; if (!node) return;
-          nodes.set(w.id, node); node.dataset.workspace = w.id;
+          nodes.set(w.id, node); node.setAttribute("data-workspace", w.id);
           // The JSON family's presence AND value: state.worktreeApi is both
           // the capability signal and the family's base path. Every worktree
           // view is rendered here by the same client module the in-workspace
@@ -309,38 +392,26 @@ export function createDashboard(page: DashboardPage) {
             },
           };
           const actions = node.querySelector<HTMLElement>(".row-actions")!;
-          // Bug 2: a running workspace (main checkout or worktree child) must
-          // offer Open — the same openSession() path the folder browser's
-          // running rows use — not just an implicit title-link click.
-          // dashboard-groups.ts also stopped destroying the main row's own
-          // title link (which carried this same navigation), but the
-          // explicit button is what the spec (hub-dashboard spec: 'a running
-          // workspace SHALL offer Open') and the folder browser's own
-          // precedent both call for, and it is unambiguous for touch and
-          // keyboard users.
-          if (w.running) {
-            const open = el("button", null, "Open");
-            open.setAttribute("aria-label", "Open " + workspaceLabel(w));
-            open.onclick = () => openSession(w.id);
-            actions.prepend(open);
-          }
-          if (!w.parentId && w.branch) node.querySelector(".row-title")!.append(el("span", "chip", w.branch));
           const action = (label: string, view: string) => {
             const button = el("button", null, label);
-            button.onclick = () => openWorktreeDialog({ ...target, view, id: w.id }, button);
+            if (view === "delete") button.className = "danger";
+            button.onclick = () => openWorktreeDialog({ ...target, view, id: w.id }, button.standIn || button);
             actions.append(button); return button;
           };
           // F9: no per-repository Configure button. It only ever navigated to
           // the Hub's own Settings page, which the site navigation already
           // reaches; parent credentials and shared policy are managed there,
           // for every repository, as they always were.
-          let forget = actions.querySelector<HTMLElement>('[aria-label^="Remove "]');
+          let forget = actions.querySelector<RowControl>('[aria-label^="Remove "]');
           // A workspace still running when its folder was deleted (its child
           // can outlive an unlinked cwd) is a running row, which has no Remove
           // button of its own. It is offered one: the forget route stops the
-          // workspace before unregistering it, as its dialog says.
-          if (!forget && w.availability) {
-            forget = el("button", "danger", "Remove from Uatu");
+          // workspace before unregistering it, as its dialog says. On any other
+          // running row the action is listed in More with what it waits for.
+          if (!forget) {
+            forget = el("button", null, "Remove from UatuCode");
+            forget.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from UatuCode");
+            if (!w.availability) forget.dataset.unavailable = "Stop the workspace first";
             actions.append(forget);
           }
           // Capability is Hub-wide, not proof that this row is a repository.
@@ -355,16 +426,16 @@ export function createDashboard(page: DashboardPage) {
           const checkout = workspaceIsCheckout(w, workspaces);
           if (forget && allowed.forget) {
             const removal = forget;
-            removal.textContent = "Remove from Uatu";
-            removal.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from Uatu");
-            removal.onclick = () => openWorktreeDialog({ ...target, ...allowed.forget }, removal);
+            removal.textContent = "Remove from UatuCode";
+            removal.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from UatuCode");
+            removal.onclick = () => openWorktreeDialog({ ...target, ...allowed.forget }, removal.standIn || removal);
           }
           if (w.availability) {
             // A top-level row with no worktree and no .git left may have been
             // a plain docs folder; it is not called a checkout.
             const noun = checkout ? "checkout" : "folder";
             const state = w.availability === "missing" ? "Missing " + noun : "Identity conflict — path replaced";
-            const warning = el("p", "action-error", state + ". Restore the original " + noun + " externally, then retry, or remove it from Uatu. Nothing will be recreated.");
+            const warning = el("p", "action-error", state + ". Restore the original " + noun + " externally, then retry, or remove it from UatuCode. Nothing will be recreated.");
             warning.setAttribute("role", "alert");
             // W3: appended to .row directly, the warning took width as a flex
             // item in .row's row-direction flexbox and squeezed .row-main
@@ -393,8 +464,8 @@ export function createDashboard(page: DashboardPage) {
             // a tree Uatu did not create reads "External worktree", never
             // "origin unknown".
             const provenance = el("span", "worktree-provenance", worktreeProvenanceLabel(w));
-            provenance.style.cssText = "font-size:11px;font-weight:400;color:var(--text-subtle);overflow-wrap:anywhere";
-            node.querySelector(".row-title")!.append(provenance);
+            provenance.style.cssText = "font-size:0.6875rem;font-weight:400;color:var(--text-subtle);overflow-wrap:anywhere";
+            (node.querySelector(".row-place") || node.querySelector(".row-title"))!.prepend(provenance);
             // F8: no inset. The Active-groups repository heading and the
             // main checkout's own row already place a child, exactly as
             // the switcher's repository headings do, so every row in a
@@ -403,19 +474,16 @@ export function createDashboard(page: DashboardPage) {
             const rename = actions.querySelector('[aria-label^="Rename workspace"]'); if (rename) rename.remove();
             if (allowed.delete) action("Delete worktree", "delete");
           } else if (w.createWorktree === true) {
-            const fork = el("button"); fork.setAttribute("aria-label", "Add worktree to " + workspaceLabel(w)); fork.setAttribute("aria-haspopup", "menu");
-            fork.innerHTML = worktreeForkIcon;
-            fork.onclick = () => openWorktreeFork(target, fork); actions.append(fork);
+            const fork = el("button"); fork.setAttribute("aria-label", "New worktree in " + workspaceLabel(w)); fork.setAttribute("aria-haspopup", "menu");
+            fork.innerHTML = worktreeForkIcon + "<span>New worktree</span>";
+            fork.className = "add-worktree";
+            fork.onclick = () => openWorktreeFork(target, fork.standIn || fork); actions.append(fork);
           }
         });
       }
       renderDashboardGroups(workspaces, nodes);
     }
-    if (ownerAttribute && !focused!.isConnected && document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) {
-      const owner = Array.from(document.querySelectorAll('[' + ownerAttribute + ']')).find(node => node.getAttribute(ownerAttribute) === ownerValue);
-      const replacement = owner && Array.from(owner.querySelectorAll<HTMLElement>('button, a, summary')).find(node => node.tagName === focusTag && (focusTag === 'SUMMARY' || (node.getAttribute('aria-label') || node.textContent) === focusLabel));
-      if (replacement) replacement.focus({ preventScroll: true });
-    }
+    restoreFocus(anchor);
   }
 
   function start() {
@@ -428,7 +496,11 @@ export function createDashboard(page: DashboardPage) {
     });
     loadDashboardCredentials().catch(() => {});
     refresh();
-    window.addEventListener("uatu:worktrees-changed", () => refresh(true));
+    window.addEventListener("uatu:worktrees-changed", event => {
+      const created = (event as CustomEvent<{ createdId?: string } | null>).detail?.createdId;
+      if (created) renderDashboardGroups.reveal(created);
+      refresh(true);
+    });
     window.setInterval(refresh, 5000);
   }
 

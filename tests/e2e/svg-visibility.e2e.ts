@@ -3,6 +3,7 @@ import { test, expect, standardBeforeEach } from "./fixtures";
 import { workspacePath } from "./config";
 import { openTreeFile } from "./tree-helpers";
 import { afterAnimationFrames, flushPageRequests, naturalWidth, recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 const animatedSvg = (width = 80) => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="80"><rect width="${width}" height="80" fill="red"><animate attributeName="fill" values="red;blue;red" dur="1s" repeatCount="indefinite"/></rect></svg>`;
 
@@ -57,7 +58,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(browser
     await page.goto("/");
     await openTreeFile(page, "images.md");
     if (layout === "split") {
-      await page.locator('.uatu-layout-toolbar [data-layout-value="split-h"]').click();
+      await chooseLayout(page, "split-h");
       await expect(page.locator("#preview .preview-pane-rendered")).toBeVisible();
     }
     const top = page.locator('#preview img[alt="top"]');
@@ -88,7 +89,7 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(browser
     } } });
     await page.goto("/");
     await openTreeFile(page, "README.md");
-    await page.locator("#view-source").click();
+    await chooseView(page, "source");
     const requests: string[] = [];
     page.on("request", request => {
       if (new URL(request.url()).pathname === "/hero.svg") requests.push(request.url());

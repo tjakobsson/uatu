@@ -9,6 +9,12 @@ import "../media/browsing.css";
 
 export let filesMediaType: FilesMediaType = "all";
 
+/** Reset the control and its model before the Files list is rendered. */
+export function clearFilesMediaType(): void {
+  filesMediaType = "all";
+  document.querySelector<HTMLSelectElement>("#files-media-type")!.value = filesMediaType;
+}
+
 export function auditionFromFiles(doc: DocumentMeta): void {
   const current = documentIndex.find(doc.id, doc.rootId);
   const source = current && mediaSource(current, documentIndex.epoch);

@@ -6,7 +6,7 @@ visual-viewport resize/scroll and window resize events into animation frames.
 The scalar viewport observer is shared with the touch terminal through
 `shared/visual-viewport.ts`.
 
-Wide desktop browser layouts fit one fixed shell to that rectangle. Sidebar,
+Desktop browser layouts fit one fixed shell to that rectangle at every width. Sidebar,
 preview, chat, and docked/fullscreen terminal therefore share the available
 height, including small hardware-keyboard accessory bars. Safe-area padding
 lives on that outer shell, so the desktop composer does not reserve the bottom
@@ -14,10 +14,8 @@ inset again. A bottom-docked terminal is temporarily capped while the viewport
 is occluded, without changing its persisted size. Xterm refits through its
 existing host ResizeObserver.
 
-The narrow desktop layout remains a scrolling stack with a safe-area-aware
-sticky preview header. A desktop-layout window resized to phone width while a preview
-is open keeps the preview's top in view and offers touch layout with one small,
-non-blocking bar (`src/shell/narrow-layout-offer.ts`); a stored desktop choice
+A desktop-layout window resized to phone width while a preview is open offers
+touch layout with one small, non-blocking bar (`src/shell/narrow-layout-offer.ts`); a stored desktop choice
 suppresses it. Taking the offer switches to touch for the page without storing a
 choice (`setUiMode(mode, { persist: false })`), so widening the window, or a
 reload, returns to desktop. Native macOS hosting retains its existing titlebar and

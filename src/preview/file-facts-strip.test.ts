@@ -110,6 +110,14 @@ describe("renderFileFactsStripHtml — document variant", () => {
     expect(html).not.toContain("uncommitted");
   });
 
+  test("a Git read in progress is marked as waiting; a failed one shows at once", () => {
+    const strip = (gitState: FileFacts["gitState"]) => renderFileFactsStripHtml({ kind: "document", facts: { ...gitFacts(), gitState } }, NOW);
+    expect(strip("pending")).toContain('file-facts-git-status is-waiting">Reading Git…');
+    expect(strip("stale")).toContain('file-facts-git-status is-waiting">Refreshing Git…');
+    expect(strip("unavailable")).toContain('file-facts-git-status">Git unavailable');
+    expect(strip("ready")).not.toContain("file-facts-git-status");
+  });
+
   test("missing facts render nothing", () => {
     expect(renderFileFactsStripHtml({ kind: "document", facts: undefined }, NOW)).toBe("");
   });

@@ -5,7 +5,7 @@
 
 import { releasePreviewZoom } from "./media-zoom";
 import type { DocumentMeta } from "../shared/types";
-import { clearPreviewType, previewPathElement, previewTitleElement } from "./header";
+import { clearPreviewType, setFileHeading } from "./header";
 import { hideViewToggle } from "./view-mode";
 
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
@@ -18,8 +18,7 @@ const previewElement: HTMLElement = previewElementMaybe;
 
 export function renderBinaryUnavailable(doc: DocumentMeta): void {
   releasePreviewZoom();
-  previewTitleElement.textContent = doc.name;
-  previewPathElement.textContent = doc.relativePath;
+  setFileHeading(doc.name, doc.relativePath);
   clearPreviewType();
   hideViewToggle();
   previewElement.classList.add("empty");

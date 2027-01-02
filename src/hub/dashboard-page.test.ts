@@ -46,7 +46,17 @@ function dashboardHarness(entries: unknown[], overrides: Partial<DashboardPage> 
     setWorkspaces: workspaces => { published = workspaces; },
     isBusy: () => false,
     resetBusy: () => {},
-    el, row,
+    el: el as DashboardPage["el"], row,
+    hubDialog: async () => null,
+    askConfirm: async () => true,
+    stopConsequences: () => [],
+    copyPathAction: () => [],
+    hasCredentialAssignments: assignments => Boolean(assignments?.authentication?.length || assignments?.signing?.length),
+    assignCredentialsUrl: w => "/settings?assign=" + w.id,
+    focusAnchor: node => node,
+    restoreFocus: () => {},
+    focusStart: () => false,
+    announce: () => {},
     renderInto: (container, rows) => container.replaceChildren(...rows),
     withBusy: async (_button, _label, action) => action(),
     api: async () => {},
@@ -57,7 +67,7 @@ function dashboardHarness(entries: unknown[], overrides: Partial<DashboardPage> 
     startRegisteredWorkspace: async () => {},
     workspaceLabel: w => (w.parentId && w.branch) || w.displayName || w.id,
     workspacePolicyOwner: w => published.find(entry => entry.id === (w.parentId || w.id)) || w,
-    renderDashboardGroups: () => {},
+    renderDashboardGroups: Object.assign(() => {}, { reveal: () => {} }),
     worktreeRowActions: worktreeRowActions as DashboardPage["worktreeRowActions"],
     workspaceIsCheckout: workspaceIsCheckout as DashboardPage["workspaceIsCheckout"],
     retryWorktreeRefresh: retryWorktreeRefresh as DashboardPage["retryWorktreeRefresh"],
@@ -98,18 +108,18 @@ test("the dashboard's version line says when the build was made, and nothing for
   expect(line.textContent).toBe("main@6fa9c10");
 });
 
-test("dashboard rows offer Start, Rename workspace and Remove from Hub, and rename changes only the display name", async () => {
+test("dashboard rows offer Start, Rename workspace and Remove from UatuCode, and rename changes only the display name", async () => {
   const calls: unknown[] = [];
   const started: string[] = [];
-  const { document, window, refresh } = dashboardHarness([{ id: "docs", displayName: "Docs" }], {
+  const { document, refresh } = dashboardHarness([{ id: "docs", displayName: "Docs" }], {
     api: async (url, body) => calls.push([url, body]),
     startRegisteredWorkspace: async w => started.push(w.id),
+    hubDialog: async () => "Handbook",
   });
-  Object.assign(window, { prompt: () => "Handbook" });
   await refresh();
   expect(document.querySelector('[data-workspace="docs"] .row-title')!.textContent).toBe("Docs");
-  expect(actionsOf(document, "docs")).toEqual(["Start Docs", "Rename workspace Docs", "Remove Docs from Hub"]);
-  await (document.querySelector('[aria-label="Start Docs"]') as any).onclick();
+  expect(actionsOf(document, "docs")).toEqual(["Start and open Docs", "Rename workspace Docs", "Remove Docs from UatuCode", "Assign credentials to Docs"]);
+  await (document.querySelector('[aria-label="Start and open Docs"]') as any).onclick();
   expect(started).toEqual(["docs"]);
   await (document.querySelector('[aria-label="Rename workspace Docs"]') as any).onclick();
   expect(calls).toEqual([["/api/hub/workspaces/docs/display-name", { displayName: "Handbook" }]]);
@@ -151,21 +161,21 @@ describe("#504 a top-level row whose folder is missing", () => {
     await refresh();
     const main = document.querySelector('[data-workspace="atlas"]')!;
     expect(main.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing checkout. Restore the original checkout externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "atlas")).toEqual(["Rename workspace Atlas", "Remove Atlas from Uatu", "Retry refresh"]);
-    await (main.querySelector('[aria-label="Remove Atlas from Uatu"]') as any).onclick();
+      .toBe("Missing checkout. Restore the original checkout externally, then retry, or remove it from UatuCode. Nothing will be recreated.");
+    expect(actionsOf(document, "atlas")).toEqual(["Rename workspace Atlas", "Remove Atlas from UatuCode", "Retry refresh"]);
+    await (main.querySelector('[aria-label="Remove Atlas from UatuCode"]') as any).onclick();
     expect(calls).toEqual([]);
     expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "atlas", label: "Atlas", availability: "missing", dependents: 1, checkout: true })]);
   });
 
-  test("with nothing under it, it is still removed from Uatu through the confirmation, never unregistered on one click", async () => {
+  test("with nothing under it, it is still removed from UatuCode through the confirmation, never unregistered on one click", async () => {
     const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs", availability: "missing" }]);
     await refresh();
     const row = document.querySelector('[data-workspace="docs"]')!;
     expect(row.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "docs")).toEqual(["Rename workspace Docs", "Remove Docs from Uatu", "Retry refresh"]);
-    await (row.querySelector('[aria-label="Remove Docs from Uatu"]') as any).onclick();
+      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from UatuCode. Nothing will be recreated.");
+    expect(actionsOf(document, "docs")).toEqual(["Rename workspace Docs", "Remove Docs from UatuCode", "Retry refresh"]);
+    await (row.querySelector('[aria-label="Remove Docs from UatuCode"]') as any).onclick();
     expect(calls).toEqual([]);
     expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "docs", label: "Docs", availability: "missing", dependents: 0, checkout: false })]);
   });
@@ -174,16 +184,17 @@ describe("#504 a top-level row whose folder is missing", () => {
   // (the child keeps an unlinked cwd) is a running row. Running rows had no
   // Remove button to relabel, so the warning promised a removal the row did
   // not offer. The forget route stops the workspace itself (stop: true).
-  test("still running, it offers Remove from Uatu beside Stop, through the same confirmation", async () => {
+  test("still running, it offers Remove from UatuCode beside Stop, through the same confirmation", async () => {
     const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs", running: true, availability: "missing" }]);
     await refresh();
     const row = document.querySelector('#sessions [data-workspace="docs"]')!;
     expect(row.querySelector('[role="alert"]')!.textContent)
-      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from Uatu. Nothing will be recreated.");
-    expect(actionsOf(document, "docs")).toEqual(["Rename workspace Docs", "Stop", "Remove Docs from Uatu", "Retry refresh"]);
-    const remove = row.querySelector('[aria-label="Remove Docs from Uatu"]') as any;
-    expect(remove.textContent).toBe("Remove from Uatu");
-    expect(remove.className).toBe("danger");
+      .toBe("Missing folder. Restore the original folder externally, then retry, or remove it from UatuCode. Nothing will be recreated.");
+    expect(actionsOf(document, "docs")).toEqual(["Stop Docs", "Rename workspace Docs", "Remove Docs from UatuCode", "Retry refresh"]);
+    const remove = row.querySelector('[aria-label="Remove Docs from UatuCode"]') as any;
+    expect(remove.textContent).toBe("Remove from UatuCode");
+    // It keeps every file, so it is not coloured as destructive.
+    expect(remove.className).not.toContain("danger");
     await remove.onclick();
     expect(calls).toEqual([]);
     expect(opened).toEqual([expect.objectContaining({ view: "forget", id: "docs", label: "Docs", availability: "missing", dependents: 0, checkout: false })]);
@@ -195,10 +206,10 @@ describe("#504 a top-level row whose folder is missing", () => {
       { id: "atlas-a", parentId: "atlas", repositoryId: "r", branch: "feature/a", running: true, availability: "missing" },
     ]);
     await refresh();
-    expect(actionsOf(document, "atlas")).toEqual(["Rename workspace Atlas", "Stop", "Remove Atlas from Uatu", "Retry refresh"]);
-    expect(actionsOf(document, "atlas-a")).toEqual(["Stop", "Remove feature/a from Uatu", "Retry refresh"]);
-    await (document.querySelector('[aria-label="Remove Atlas from Uatu"]') as any).onclick();
-    await (document.querySelector('[aria-label="Remove feature/a from Uatu"]') as any).onclick();
+    expect(actionsOf(document, "atlas")).toEqual(["Stop Atlas", "Rename workspace Atlas", "Remove Atlas from UatuCode", "Retry refresh"]);
+    expect(actionsOf(document, "atlas-a")).toEqual(["Stop feature/a", "Remove feature/a from UatuCode", "Retry refresh"]);
+    await (document.querySelector('[aria-label="Remove Atlas from UatuCode"]') as any).onclick();
+    await (document.querySelector('[aria-label="Remove feature/a from UatuCode"]') as any).onclick();
     expect(opened).toEqual([
       expect.objectContaining({ view: "forget", id: "atlas", availability: "missing", dependents: 1, checkout: true }),
       expect.objectContaining({ view: "forget", id: "atlas-a", availability: "missing", checkout: true }),
@@ -206,17 +217,20 @@ describe("#504 a top-level row whose folder is missing", () => {
     expect(opened[1].dependents).toBeUndefined();
   });
 
-  test("a running row whose folder is present offers no removal", async () => {
+  test("a running row whose folder is present lists its removal as waiting for Stop", async () => {
     const { document, refresh } = harness([{ id: "docs", displayName: "Docs", running: true }]);
     await refresh();
-    expect(actionsOf(document, "docs")).toEqual(["Open Docs", "Rename workspace Docs", "Stop"]);
+    expect(actionsOf(document, "docs")).toEqual(["Open Docs", "Stop Docs", "Rename workspace Docs", "Assign credentials to Docs", "Remove Docs from UatuCode"]);
+    const remove = document.querySelector<HTMLElement>('[aria-label="Remove Docs from UatuCode"]')!;
+    expect(remove.dataset.unavailable).toBe("Stop the workspace first");
+    expect((remove as any).onclick ?? null).toBeNull();
   });
 
-  test("a present ordinary folder keeps its one-step Remove from Hub", async () => {
+  test("a present ordinary folder keeps its one-step Remove from UatuCode", async () => {
     const { document, refresh, opened, calls } = harness([{ id: "docs", displayName: "Docs" }]);
     await refresh();
-    expect(actionsOf(document, "docs")).toEqual(["Start Docs", "Rename workspace Docs", "Remove Docs from Hub"]);
-    await (document.querySelector('[aria-label="Remove Docs from Hub"]') as any).onclick();
+    expect(actionsOf(document, "docs")).toEqual(["Start and open Docs", "Rename workspace Docs", "Remove Docs from UatuCode", "Assign credentials to Docs"]);
+    await (document.querySelector('[aria-label="Remove Docs from UatuCode"]') as any).onclick();
     expect(calls).toEqual(["/api/hub/workspaces/docs/forget"]);
     expect(opened).toEqual([]);
   });
@@ -235,13 +249,27 @@ test("dashboard rows disclose a linked worktree's inherited parent credentials",
   await refresh();
   const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
   expect(details).toEqual({
-    "Repo": "🔑 Auth: key-a · ✎ Signing: gpg-b · no shells",
+    "Repo": "🔑 Auth: key-a · ✎ Signing: gpg-b",
     "feature/x": "🔑 Auth: key-a · ✎ Signing: gpg-b · inherited from Repo",
-    "feature/live": "🔑 Auth: key-a · ✎ Signing: gpg-b · inherited from Repo · no shells",
+    "feature/live": "🔑 Auth: key-a · ✎ Signing: gpg-b · inherited from Repo",
     "Bare": "⊘ No credentials assigned",
     "feature/y": "⊘ No credentials assigned · inherited from Bare",
     "plain": "⊘ No credentials assigned",
   });
+});
+
+test("the grouped dashboard states credentials only on a Hub that assigns them, and offers them in More all the same", async () => {
+  const none = { authentication: [], signing: [] };
+  const rows = [{ id: "bare", displayName: "Bare", running: true, shells: [], credentialAssignments: none }, { id: "plain", credentialAssignments: none }];
+  const shown = async (entries: unknown[]) => {
+    const page = dashboardHarness(entries);
+    await page.refresh();
+    return [...page.document.querySelectorAll(".row")].map(node => [node.querySelector(".row-detail")!.textContent, node.querySelector('[aria-label^="Assign credentials"]') !== null]);
+  };
+  expect(await shown(rows)).toEqual([["", true], ["", true]]);
+  expect(await shown([...rows, { id: "repo", credentialAssignments: { authentication: ["key-a"], signing: [] } }])).toEqual([
+    ["⊘ No credentials assigned", true], ["⊘ No credentials assigned", true], ["🔑 Auth: key-a", false],
+  ]);
 });
 
 test("dashboard marks a running session whose credentials changed after it started as Restart required", async () => {
@@ -254,9 +282,9 @@ test("dashboard marks a running session whose credentials changed after it start
   await refresh();
   const details = Object.fromEntries([...document.querySelectorAll(".row")].map(node => [node.querySelector(".row-title")!.textContent, node.querySelector(".row-detail")!.textContent]));
   expect(details).toEqual({
-    "Repo": "🔑 Auth: key-b · Restart required · no shells",
-    "feature/live": "🔑 Auth: key-b · inherited from Repo · Restart required · no shells",
-    "Steady": "⊘ No credentials assigned · no shells",
+    "Repo": "🔑 Auth: key-b · Restart required",
+    "feature/live": "🔑 Auth: key-b · inherited from Repo · Restart required",
+    "Steady": "⊘ No credentials assigned",
   });
 });
 
@@ -302,11 +330,11 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
       { id: "atlas", displayName: "Atlas", createWorktree: true, credentialAssignments: { authentication: ["key-a"], signing: [] } },
     ], { worktreeForkIcon: "<b>fork</b>", openWorktreeFork: (target, opener) => forks.push([target, opener.getAttribute("aria-label")]) });
     await refresh();
-    const fork = document.querySelector('[aria-label="Add worktree to Atlas"]') as any;
+    const fork = document.querySelector('[aria-label="New worktree in Atlas"]') as any;
     expect(fork.getAttribute("aria-haspopup")).toBe("menu");
-    expect(fork.innerHTML).toBe("<b>fork</b>");
+    expect(fork.innerHTML).toBe("<b>fork</b><span>New worktree</span>");
     await fork.onclick();
-    expect(forks).toEqual([[{ api: "/api/hub/worktrees", source: { id: "atlas", name: "Atlas", authentication: "key-a", signing: undefined } }, "Add worktree to Atlas"]]);
+    expect(forks).toEqual([[{ api: "/api/hub/worktrees", source: { id: "atlas", name: "Atlas", authentication: "key-a", signing: undefined } }, "New worktree in Atlas"]]);
   });
 
   // Item A and F8: a child row takes its muted provenance label from the
@@ -329,7 +357,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
     const grouped: [DashboardWorkspace[], string[]][] = [];
     const entries = [{ id: "atlas" }, { id: "atlas-a", parentId: "atlas" }];
     const { refresh } = dashboardHarness(entries, {
-      renderDashboardGroups: (workspaces, nodes) => grouped.push([workspaces, [...nodes.keys()]]),
+      renderDashboardGroups: Object.assign((workspaces: DashboardWorkspace[], nodes: Map<string, HTMLElement>) => { grouped.push([workspaces, [...nodes.keys()]]); }, { reveal: () => {} }),
     });
     await refresh();
     expect(grouped).toEqual([[entries, ["atlas", "atlas-a"]]]);

@@ -272,7 +272,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(row(page, ignored).locator(".recent-file-open")).toHaveClass(/is-ignored/);
       await expect(row(page, ignored).locator(".recent-file-open")).toHaveAttribute("aria-current", "true");
       await expect(row(page, ignored).getByRole("img", { name: "Playing" })).toBeVisible();
-      await expect(row(page, ignored).locator("time")).toHaveAttribute("aria-label", /Last written/);
+      await expect(row(page, ignored).locator("time")).toHaveAttribute("aria-label", /^Written /);
       await expect(play(page, ignored)).toHaveCSS("outline-style", "solid");
       await page.locator("#files-pane-filter-all").click();
       const item = treeRow(page, ignored);

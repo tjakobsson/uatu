@@ -4,6 +4,8 @@
 // owns the closure that mutates panel state — every UI handler funnels
 // through its named methods so persistence and refit happen consistently.
 
+import { CHAT_PREVIEW_MIN_WIDTH, chatPanelFixedHeight, chatPanelComfortableHeight, chatPanelMinimumHeight, onChatPanelMinimumChange, rootFontSize, setWorkCover } from "../chat/surface";
+import { initSeparator } from "../shared/separator";
 import { appUrl } from "../shared/app-url";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { mountTerminalPanel, persistTerminalToken, type TerminalPanelHandle } from "./client";
@@ -13,7 +15,7 @@ import { pasteToActiveTerminal } from "./panel-paste";
 import { refreshFindTarget } from "../find/find-bar";
 import { registerTerminalFind } from "../find/shortcut";
 import { createTerminalEngine, type TerminalSearchTarget } from "../find/terminal-engine";
-import type { Osc52Notice } from "./clipboard";
+import { detectIsMac, type Osc52Notice } from "./clipboard";
 import {
   buildSwitcherRows,
   formatSessionAge,
@@ -26,6 +28,7 @@ import {
 } from "./picker";
 import type { TerminalSessionInfo } from "./server";
 import {
+  TERMINAL_HEIGHT_MIN,
   TERMINAL_MAX_PANES,
   TERMINAL_RIGHT_DOCK_VIEWPORT_MIN,
   clampTerminalFontSize,
@@ -65,8 +68,13 @@ import {
   tabBarBottomInset,
   tabBarRestingInset,
 } from "../shell/tab-bar";
+import { closeSidebarDrawer, sidebarDrawerOpen } from "../shell/sidebar-visibility";
 
 const TERMINAL_TOKEN_KEY_LOCAL = "uatu:terminal-token";
+
+// A bin, not the × that elsewhere only puts something away: it ends a shell.
+// index.html draws the same one in the panel's header.
+const END_ICON = `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="M2.5 4h11M6 4V2.5h4V4M4 4l.6 9.5h6.8L12 4M6.6 6.75v4M9.4 6.75v4"/></svg>`;
 
 // Row subtitles in the touch switcher. "on screen" rather than "attached" for
 // the visible pane: the user is looking at it, and the distinction that
@@ -78,6 +86,9 @@ const SWITCHER_STATE_COPY: Record<SwitcherRowState, string> = {
   "attached-elsewhere": "attached elsewhere",
 };
 
+// Set while this workspace has no terminal, so the next load keeps no place for
+// its buttons (index.html's stamp).
+export const TERMINAL_ABSENT_KEY = "uatu:terminal-absent";
 let terminalSetupRan = false;
 
 const sessionStorageRef: StorageLike = presentationSessionStorage() ?? window.sessionStorage;
@@ -91,12 +102,55 @@ function writeTerminalVisiblePreference(visible: boolean): void {
   writeTerminalVisiblePreferenceShared(sessionStorageRef, visible);
 }
 
+// The room the surfaces beside the panel leave it: Chat keeps its composer
+// and part of its transcript above a bottom dock, and one readable column
+// stays beside a right dock. The line itself takes a few pixels.
+const RESIZER_THICKNESS = 4;
+// Preview's title and a few lines under it: below this and the terminal's own
+// least height, the window shows one of the two.
+const PREVIEW_MIN_HEIGHT = 200;
+// What Preview keeps while the terminal can give it: its header,
+// which grows with the text, and a piece of the document one can read in.
+const PREVIEW_USEFUL_DOCUMENT_HEIGHT = 180;
+const PREVIEW_HEADER_REM = 5.5;
+// The minimized header strip leaves Chat its header, its composer and a line
+// of the transcript with the jump button over it.
+const CHAT_LINE_HEIGHT = 48;
+
+function bottomDockRoom(work: number): number {
+  const stack = document.querySelector<HTMLElement>(".main-stack");
+  if (!stack || !(stack.clientHeight > 0)) return Infinity;
+  return stack.clientHeight - RESIZER_THICKNESS - Math.max(PREVIEW_MIN_HEIGHT, work);
+}
+
+function previewUsefulHeight(): number {
+  return PREVIEW_USEFUL_DOCUMENT_HEIGHT + PREVIEW_HEADER_REM * rootFontSize();
+}
+
+// The terminal ends where Preview still has a document and Chat a transcript to
+// read. A window short of that takes the terminal down to its smallest height first.
 function clampTerminalHeight(value: number): number {
-  return clampTerminalHeightShared(value, window.innerHeight);
+  return clampTerminalHeightShared(value, window.innerHeight, bottomDockRoom(Math.max(previewUsefulHeight(), chatPanelComfortableHeight())));
 }
 
 function clampTerminalWidth(value: number): number {
-  return clampTerminalWidthShared(value, window.innerWidth);
+  const stack = document.querySelector<HTMLElement>(".main-stack");
+  const room = stack && stack.clientWidth > 0 ? stack.clientWidth - RESIZER_THICKNESS - CHAT_PREVIEW_MIN_WIDTH : Infinity;
+  return clampTerminalWidthShared(value, window.innerWidth, room);
+}
+
+// index.html names the panel's shortcuts as Linux and Windows write them.
+function showMacShortcuts(): void {
+  const badge = document.querySelector(".terminal-toggle-kbd");
+  if (badge) badge.textContent = "⌃`";
+  for (const button of document.querySelectorAll<HTMLElement>("#terminal-toggle, #rail-terminal-toggle, #terminal-split")) {
+    button.title = button.title.replace("Ctrl+Shift+`", "⌃⇧`").replace("Ctrl+`", "⌃`");
+  }
+  // Not ⌃⇧↑, which macOS keeps for Mission Control.
+  const leaveKey = document.querySelector("#terminal-leave-hint kbd");
+  if (leaveKey) leaveKey.textContent = "⇧⌘↑";
+  const leaveHint = document.querySelector<HTMLElement>("#terminal-leave-hint");
+  if (leaveHint) leaveHint.title = "⇧⌘↑ leaves the terminal";
 }
 
 // Touch-mode terminal surface: the panel renders fullscreen whenever the
@@ -230,7 +284,17 @@ export function setupTerminalPanel(
   // Backend-off sessions have no terminal surface: the touch Terminal tab
   // hides and an active Terminal tab falls back to Preview.
   setTerminalTabAvailable(enabled);
-  if (!enabled) return;
+  document.documentElement.removeAttribute("data-terminal-pending");
+  try {
+    if (enabled) presentationLocalStorage()?.removeItem(TERMINAL_ABSENT_KEY);
+    else presentationLocalStorage()?.setItem(TERMINAL_ABSENT_KEY, "1");
+  } catch {
+    // Ignore storage failures (private mode, quota, etc.).
+  }
+  if (!enabled) {
+    for (const entry of document.querySelectorAll<HTMLElement>(".sidebar-terminal-row, #rail-terminal-toggle")) entry.hidden = true;
+    return;
+  }
 
   const panel = document.getElementById("terminal-panel");
   const panesContainer = document.getElementById("terminal-panes");
@@ -273,6 +337,7 @@ export function setupTerminalPanel(
   sidebarRow.removeAttribute("hidden");
   const railTerminalToggle = document.getElementById("rail-terminal-toggle");
   railTerminalToggle?.removeAttribute("hidden");
+  if (detectIsMac()) showMacShortcuts();
 
   const panes = new Map<string, TerminalPaneEntry>();
   let lastPtyId = initialLastPtyId;
@@ -280,6 +345,9 @@ export function setupTerminalPanel(
   // A user-initiated panel show that found no pane yet (fresh spawn path):
   // the next pane added takes focus once its terminal opens.
   let focusPaneWhenReady = false;
+  // What had keyboard focus before the terminal took it, and the text selected
+  // in the page then: hiding the terminal gives both back.
+  let focusOrigin: { element: HTMLElement | null; range: Range | null } | null = null;
   // Suppresses per-pane activation, focus and refit while a planned batch
   // attaches; the batch performs each once when it finishes.
   let batchingAttach = false;
@@ -315,7 +383,7 @@ export function setupTerminalPanel(
   // pane's input path (composes the next keystroke, then releases).
   const stickyCtrl = createStickyCtrl();
 
-  // Touch keybar (visible on coarse pointers only, CSS-gated): control
+  // Touch keybar (touch mode, or a coarse pointer; CSS-gated): control
   // sequences software keyboards can't type, sent to the focused pane.
   const keybarContainer = document.getElementById("terminal-keybar");
   if (keybarContainer) {
@@ -406,15 +474,26 @@ export function setupTerminalPanel(
   // Runtime font size: per-device override (touch stepper) → built-in 13.
   // The override is cleared when stepping back onto the default.
   let fontOverride = readTerminalFontSizeOverride(localStorageRef);
-  let currentFontSize = resolveTerminalFontSize(fontOverride);
+  const restScale = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1;
+  let currentFontSize = resolveTerminalFontSize(fontOverride, restScale());
 
   function stepFontSize(delta: number): void {
     const next = clampTerminalFontSize(currentFontSize + delta);
     if (next === currentFontSize) return;
-    currentFontSize = next;
-    const defaultSize = resolveTerminalFontSize(null);
+    const defaultSize = resolveTerminalFontSize(null, restScale());
     fontOverride = next === defaultSize ? null : next;
     writeTerminalFontSizeOverride(localStorageRef, fontOverride);
+    applyFontSize(next);
+  }
+
+  // The device may report its resting scale only after the first script ran.
+  function syncDefaultFontSize(): void {
+    const next = resolveTerminalFontSize(fontOverride, restScale());
+    if (next !== currentFontSize) applyFontSize(next);
+  }
+
+  function applyFontSize(next: number): void {
+    currentFontSize = next;
     for (const entry of panes.values()) {
       try {
         entry.handle.setFontSize(next);
@@ -428,17 +507,102 @@ export function setupTerminalPanel(
   // geometry, never server PTY references.
   const bootRecords = resolveBootPaneRecords(sessionStorageRef, state);
   state = { ...state, panes: bootRecords.panes };
+  // What this window had selected goes before what any window selected last.
+  lastPtyId = bootRecords.activeSessionId ?? lastPtyId;
 
-  // Height/width restore: write the persisted value to the CSS var so the
-  // first paint matches the user's last layout.
-  document.documentElement.style.setProperty(
-    "--terminal-panel-height",
-    `${clampTerminalHeight(state.bottomHeight)}px`,
-  );
-  document.documentElement.style.setProperty(
-    "--terminal-panel-width",
-    `${clampTerminalWidth(state.rightWidth)}px`,
-  );
+  // The size shown: the stored one within what the window and the surfaces
+  // beside the panel leave it. The stored one is untouched, so the user's size
+  // comes back with the room. Written only when it changes.
+  const shownSize: Record<string, string> = {};
+  function writePanelSize(): boolean {
+    const style = document.documentElement.style;
+    let changed = false;
+    for (const [name, value] of [
+      ["--terminal-panel-height", `${clampTerminalHeight(state.bottomHeight)}px`],
+      ["--terminal-panel-width", `${clampTerminalWidth(state.rightWidth)}px`],
+    ] as const) {
+      if (shownSize[name] === value) continue;
+      shownSize[name] = value;
+      style.setProperty(name, value);
+      changed = true;
+    }
+    return changed;
+  }
+  writePanelSize();
+
+  // Where even the smallest bottom dock would hide Chat's composer, the window
+  // shows one of the two: the one the user worked in when the room ran out,
+  // then the one asked for with the terminal's own controls.
+  let crowdedFront: "terminal" | "work" | null = null;
+  function syncCrowded(): void {
+    const crowded = !touchModeNow() && !panel!.hasAttribute("hidden") && effectiveDock() === "bottom"
+      && chatPanelMinimumHeight() > 0 && bottomDockRoom(chatPanelMinimumHeight()) < TERMINAL_HEIGHT_MIN;
+    if (!crowded) crowdedFront = null;
+    else crowdedFront ??= panel!.contains(document.activeElement) ? "terminal" : "work";
+  }
+
+  // Filling the work area, the terminal covers Preview and Chat: their own
+  // controls bring them back, at the normal size or above the header row.
+  function showWork(): void {
+    syncCrowded();
+    if (crowdedFront) crowdedFront = "work";
+    if (state.displayMode === "fullscreen") {
+      state = { ...state, displayMode: "normal" };
+      persistState();
+    }
+    applyDisplayModeToDom();
+    if (effectiveDisplayMode() === "minimized") dismissSwitcher();
+    requestAnimationFrame(() => fitAll());
+  }
+  function syncWorkCover(): void {
+    const covers = !touchModeNow() && !panel!.hasAttribute("hidden") && effectiveDisplayMode() === "fullscreen";
+    setWorkCover(covers ? showWork : null, state.displayMode === "fullscreen");
+  }
+
+  // The minimized header strip leaves the window when Chat's header and
+  // composer need its row. Its height is the one it last had.
+  let stripHeight = 0;
+  function syncStripRoom(): void {
+    const chat = chatPanelFixedHeight();
+    document.getElementById("chat-surface")?.style.setProperty("--chat-fixed-height", `${chat}px`);
+    const strip = !touchModeNow() && !panel!.hasAttribute("hidden") && effectiveDock() === "bottom" && effectiveDisplayMode() === "minimized";
+    const stack = document.querySelector<HTMLElement>(".main-stack")?.clientHeight ?? 0;
+    if (strip && !panel!.hasAttribute("data-gives-way")) stripHeight = panel!.offsetHeight;
+    const givesWay = strip && chat > 0 && stack > 0 && stack - RESIZER_THICKNESS - stripHeight < chat + CHAT_LINE_HEIGHT;
+    if (givesWay === panel!.hasAttribute("data-gives-way")) return;
+    const hadFocus = panel!.contains(document.activeElement);
+    panel!.toggleAttribute("data-gives-way", givesWay);
+    resizer!.toggleAttribute("data-gives-way", givesWay);
+    syncToggles();
+    if (givesWay && hadFocus) restoreFocusOrigin();
+  }
+
+  // Pressed only while the terminal itself shows. Minimized it runs on out of
+  // view, which the buttons say with a dot and in their tooltip.
+  function syncToggles(): void {
+    const mounted = !panel!.hasAttribute("hidden");
+    const minimized = mounted && effectiveDisplayMode() === "minimized";
+    for (const button of [toggle!, railTerminalToggle]) {
+      if (!button) continue;
+      button.setAttribute("aria-pressed", String(mounted && !minimized));
+      button.toggleAttribute("data-running", minimized);
+      const shortcut = button.title.slice(button.title.lastIndexOf("("));
+      button.title = `${minimized ? "Restore the running terminal" : button === toggle ? "Toggle terminal panel" : "Toggle terminal"} ${shortcut}`;
+    }
+  }
+
+  function syncPanelLayout(): void {
+    syncStripRoom();
+    if (panel!.hasAttribute("hidden") || touchModeNow()) return;
+    const resized = writePanelSize();
+    const front = crowdedFront;
+    syncCrowded();
+    if (front !== crowdedFront) {
+      applyDisplayModeToDom();
+      if (effectiveDisplayMode() === "minimized") dismissSwitcher();
+    }
+    if (resized || front !== crowdedFront) requestAnimationFrame(() => fitAll());
+  }
 
   function persistState() {
     state = {
@@ -446,7 +610,8 @@ export function setupTerminalPanel(
       panes: Array.from(panes.values()).map(entry => entry.record),
     };
     // This window's records always go to its own store.
-    writeOwnPaneRecords(sessionStorageRef, { panes: state.panes });
+    const activeSessionId = activePaneId ? panes.get(activePaneId)?.record.sessionId : undefined;
+    writeOwnPaneRecords(sessionStorageRef, { panes: state.panes, activeSessionId });
     writeTerminalPanelState(localStorageRef, state);
   }
 
@@ -495,7 +660,7 @@ export function setupTerminalPanel(
   // preference survives for desktop mode — same pattern as the right-dock
   // fallback in effectiveDock().
   function effectiveDisplayMode(): TerminalDisplayMode {
-    return resolveEffectiveDisplayMode(state.displayMode, touchTerminalActive());
+    return resolveEffectiveDisplayMode(state.displayMode, touchTerminalActive(), crowdedFront);
   }
 
   // Visible-viewport sizing: while touch-fullscreen the panel tracks
@@ -574,12 +739,18 @@ export function setupTerminalPanel(
     }
     if (display === "fullscreen") {
       fullscreenButton!.setAttribute("aria-label", "Exit fullscreen");
-      fullscreenButton!.setAttribute("title", "Exit fullscreen");
+      // Filling a window too small for more, it leaves Escape to the shell.
+      fullscreenButton!.setAttribute("title", state.displayMode === "fullscreen" ? "Exit fullscreen (Esc)" : "Exit fullscreen");
     } else {
       fullscreenButton!.setAttribute("aria-label", "Enter fullscreen");
       fullscreenButton!.setAttribute("title", "Enter fullscreen");
     }
+    // Only the normal size has a boundary to move.
+    resizer!.tabIndex = display === "normal" ? 0 : -1;
     syncViewportSizer();
+    syncToggles();
+    syncStripRoom();
+    syncWorkCover();
   }
 
   function fitAll() {
@@ -617,6 +788,7 @@ export function setupTerminalPanel(
       lastPtyId = activeSessionId;
       persistPersonalWorkspaceState({ lastPtyId: activeSessionId });
     }
+    if (activeSessionId && paneChanged) persistState();
     let activeEntry: TerminalPaneEntry | null = null;
     for (const entry of panes.values()) {
       if (entry.record.id === id) {
@@ -626,6 +798,7 @@ export function setupTerminalPanel(
         entry.element.removeAttribute("data-active");
       }
     }
+    syncPanelTitle();
     // With terminal find open, the engine is bound to the pane that was
     // active — switching panes must rebind it now, or the old pane stays
     // highlighted and the counter keeps describing it until the query is
@@ -671,16 +844,21 @@ export function setupTerminalPanel(
     const close = document.createElement("button");
     close.type = "button";
     close.className = "terminal-pane-close";
-    close.setAttribute("aria-label", "Close pane");
-    close.setAttribute("title", "Close pane");
-    close.textContent = "×";
+    close.setAttribute("aria-label", "End this terminal");
+    close.setAttribute("title", "End this terminal");
+    close.innerHTML = END_ICON;
 
     element.append(host, close);
+    // xterm adds its text field to the host when it opens, and the key that
+    // leaves the terminal is part of what a screen reader says about it.
+    host.addEventListener("focusin", event => {
+      if (event.target instanceof HTMLTextAreaElement) event.target.setAttribute("aria-describedby", "terminal-leave-hint");
+    });
 
-    // Click anywhere in the pane (other than the close button) makes it
+    // Click anywhere in the pane (other than its End button) makes it
     // active so a subsequent split / keyboard input goes to the right place.
     element.addEventListener("pointerdown", event => {
-      if (event.target === close) return;
+      if (close.contains(event.target as Node)) return;
       setActivePane(record.id);
     });
 
@@ -732,12 +910,29 @@ export function setupTerminalPanel(
     return entry;
   }
 
+  function orderedPanes(): TerminalPaneEntry[] {
+    return Array.from(panes.values()).sort(
+      (a, b) => a.record.createdAt - b.record.createdAt,
+    );
+  }
+
+  // Touch mode shows one pane at a time: the header says which of how many.
+  function syncPanelTitle(): void {
+    const title = panel!.querySelector(".terminal-panel-title");
+    if (!title) return;
+    const position = orderedPanes().findIndex(entry => entry.record.id === activePaneId) + 1;
+    title.textContent = touchModeNow() && panes.size > 1 && position > 0 ? `Terminal ${position} of ${panes.size}` : "Terminal";
+    // Beside the buttons that only put the panel away, this one says what it ends.
+    const end = panes.size > 1 ? "End all terminals" : "End terminal";
+    closeButton!.setAttribute("aria-label", end);
+    closeButton!.title = end;
+  }
+
   function rebuildPanesContainer() {
     // Render order: by record.createdAt ascending. Inserts the inter-pane
     // resizer between siblings so the user can adjust the split ratio.
-    const ordered = Array.from(panes.values()).sort(
-      (a, b) => a.record.createdAt - b.record.createdAt,
-    );
+    const ordered = orderedPanes();
+    syncPanelTitle();
     panesContainer!.replaceChildren();
     ordered.forEach((entry, index) => {
       panesContainer!.appendChild(entry.element);
@@ -773,11 +968,16 @@ export function setupTerminalPanel(
     first: HTMLElement,
     second: HTMLElement,
   ) {
-    handle.addEventListener("pointerdown", event => {
-      event.preventDefault();
-      handle.setPointerCapture(event.pointerId);
-      const horizontal = panesContainer!.getAttribute("data-orientation") !== "vertical";
-      const start = horizontal ? event.clientX : event.clientY;
+    const minPx = 80;
+    const isHorizontal = () => panesContainer!.getAttribute("data-orientation") !== "vertical";
+    const sizeOf = (pane: HTMLElement) => {
+      const rect = pane.getBoundingClientRect();
+      return isHorizontal() ? rect.width : rect.height;
+    };
+
+    // One resize of the pair, by pointer or keyboard: the returned step moves
+    // the boundary by `delta` pixels from where it was when the resize began.
+    function startResize(): (delta: number) => void {
       // Snapshot every pane's current size and freeze the ones NOT being
       // dragged. Without this freeze, panes that still have the default
       // `flex: 1 1 0` participate in flexbox redistribution and shrink/grow
@@ -791,19 +991,12 @@ export function setupTerminalPanel(
       const absorber = allPanes[allPanes.length - 1] ?? null;
       for (const pane of allPanes) {
         if (pane === first || pane === second || pane === absorber) continue;
-        const rect = pane.getBoundingClientRect();
-        const size = horizontal ? rect.width : rect.height;
-        pane.style.flex = `0 1 ${size}px`;
+        pane.style.flex = `0 1 ${sizeOf(pane)}px`;
       }
-      // Re-measure on pointerdown so we always work from current sizes,
+      // Re-measure at the start so we always work from current sizes,
       // even if a sibling resizer already locked some panes.
-      const firstRect = first.getBoundingClientRect();
-      const secondRect = second.getBoundingClientRect();
-      const startFirst = horizontal ? firstRect.width : firstRect.height;
-      const startSecond = horizontal ? secondRect.width : secondRect.height;
-      const total = startFirst + startSecond;
-      const minPx = 80;
-      document.body.classList.add("is-resizing-terminal");
+      const startFirst = sizeOf(first);
+      const total = startFirst + sizeOf(second);
 
       function applySizes(nextFirst: number, nextSecond: number) {
         first.style.flex = `0 1 ${nextFirst}px`;
@@ -819,13 +1012,22 @@ export function setupTerminalPanel(
         }
       }
 
-      function onMove(ev: PointerEvent) {
-        const now = horizontal ? ev.clientX : ev.clientY;
-        const delta = now - start;
+      return delta => {
         const nextFirst = Math.max(minPx, Math.min(total - minPx, startFirst + delta));
-        const nextSecond = total - nextFirst;
-        applySizes(nextFirst, nextSecond);
+        applySizes(nextFirst, total - nextFirst);
         fitAll();
+      };
+    }
+
+    handle.addEventListener("pointerdown", event => {
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const horizontal = isHorizontal();
+      const start = horizontal ? event.clientX : event.clientY;
+      const resizeBy = startResize();
+      document.body.classList.add("is-resizing-terminal");
+      function onMove(ev: PointerEvent) {
+        resizeBy((horizontal ? ev.clientX : ev.clientY) - start);
       }
       function onUp(ev: PointerEvent) {
         try {
@@ -839,6 +1041,17 @@ export function setupTerminalPanel(
       }
       document.addEventListener("pointermove", onMove);
       document.addEventListener("pointerup", onUp);
+    });
+
+    initSeparator(handle, {
+      panel: first,
+      orientation: () => (isHorizontal() ? "vertical" : "horizontal"),
+      grows: () => 1,
+      range: () => {
+        const now = sizeOf(first);
+        return { now, min: Math.min(now, minPx), max: Math.max(now, now + sizeOf(second) - minPx) };
+      },
+      resizeTo: value => startResize()(value - sizeOf(first)),
     });
   }
 
@@ -1083,8 +1296,17 @@ export function setupTerminalPanel(
     } finally {
       batchingAttach = false;
     }
+    activateBatch(landed, savedLastPtyId, options);
+  }
+
+  // The one activation of a batch: the terminal selected last, else the newest.
+  function activateBatch(
+    landed: Pick<TerminalSessionInfo, "id" | "createdAt">[],
+    selected: string | undefined,
+    options: { focus?: boolean },
+  ): void {
     if (landed.length === 0) return;
-    const activeSessionId = resolveActiveSessionId(landed, savedLastPtyId);
+    const activeSessionId = resolveActiveSessionId(landed, selected);
     const ordered = Array.from(panes.values());
     const activeEntry =
       ordered.find(entry => entry.record.sessionId === activeSessionId) ?? ordered.at(-1);
@@ -1099,6 +1321,19 @@ export function setupTerminalPanel(
       }
     }
     requestAnimationFrame(() => fitAll());
+  }
+
+  // The panes saved by this window come back together, with the one selected
+  // when it was left. Saved records need no server round trip, so `addPane`
+  // has added each before it returns.
+  function restoreSavedPanes(records: TerminalPaneRecord[]): void {
+    batchingAttach = true;
+    try {
+      for (const record of records) void addPane(record, { focus: false });
+    } finally {
+      batchingAttach = false;
+    }
+    activateBatch(records.map(record => ({ id: record.sessionId, createdAt: record.createdAt })), lastPtyId, { focus: false });
   }
 
   function renderSessionPicker(candidates: TerminalSessionInfo[]) {
@@ -1328,7 +1563,7 @@ export function setupTerminalPanel(
       ? panes.get(activePaneId)?.record.sessionId
       : undefined;
     const rows = buildSwitcherRows(
-      Array.from(panes.values(), entry => ({
+      orderedPanes().map(entry => ({
         sessionId: entry.record.sessionId,
         attached: entry.handle.isAttached(),
       })),
@@ -1351,6 +1586,7 @@ export function setupTerminalPanel(
 
     const heading = document.createElement("p");
     heading.className = "terminal-switcher-heading";
+    heading.tabIndex = -1;
     heading.textContent = "Terminals";
 
     const list = document.createElement("div");
@@ -1392,7 +1628,7 @@ export function setupTerminalPanel(
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
       const active = sheet.ownerDocument.activeElement;
-      if (event.shiftKey && active === first) {
+      if (event.shiftKey && (active === first || active === heading)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {
@@ -1402,10 +1638,12 @@ export function setupTerminalPanel(
     });
     switcherEl.append(backdrop, sheet);
     // The sheet takes focus deliberately — it is a context switch, and the
-    // software keyboard going away is the point.
+    // software keyboard going away is the point. It starts on a terminal to
+    // switch to, never on Kill, which the row on screen alone would offer.
     requestAnimationFrame(() => {
-      const first = sheet.querySelector<HTMLButtonElement>("button:not(:disabled)");
-      (first ?? fresh).focus();
+      const start = sheet.querySelector<HTMLButtonElement>(".terminal-switcher-select:not(:disabled)")
+        ?? (fresh.disabled ? heading : fresh);
+      start.focus();
     });
   }
 
@@ -1533,6 +1771,9 @@ export function setupTerminalPanel(
     } catch {
       // Already detached.
     }
+    // The pane takes its focused control with it. The panel holds focus for the
+    // successor, or for the hide that gives it back.
+    if (panes.size === 1 && entry.element.contains(document.activeElement)) closeButton!.focus({ preventScroll: true });
     panes.delete(id);
     rebuildPanesContainer();
     if (activePaneId === id) {
@@ -1556,12 +1797,14 @@ export function setupTerminalPanel(
   // whole panel.
   const MODAL_COPY = {
     pane: {
-      title: "Close pane?",
-      body: "You'll lose this terminal session and any running processes.",
+      title: "End this terminal?",
+      body: "You'll lose its shell session and any running processes.",
+      accept: "End terminal",
     },
     panel: {
-      title: "Close terminal?",
+      title: "End all terminals?",
       body: "You'll lose every shell session in this panel and any running processes.",
+      accept: "End all terminals",
     },
   } as const;
 
@@ -1569,6 +1812,7 @@ export function setupTerminalPanel(
     const copy = MODAL_COPY[scope];
     if (modalTitleEl) modalTitleEl.textContent = copy.title;
     if (modalBodyEl) modalBodyEl.textContent = copy.body;
+    modalAccept!.textContent = copy.accept;
     modalPreviousFocus = (document.activeElement as HTMLElement) ?? null;
     modalAcceptHandler = onAccept;
     modal!.removeAttribute("hidden");
@@ -1702,21 +1946,26 @@ export function setupTerminalPanel(
   // panes this show creates or attaches do not take it either.
   function setVisible(visible: boolean, persist = true, focusOnShow = false, holdFocus = false) {
     if (visible) {
+      syncDefaultFontSize();
+      if (focusOnShow) {
+        rememberFocusOrigin();
+        // An open drawer lies over the terminal, and holds it inert.
+        closeSidebarDrawer();
+      }
       panel!.removeAttribute("hidden");
       resizer!.removeAttribute("hidden");
-      toggle!.setAttribute("aria-pressed", "true");
-      railTerminalToggle?.setAttribute("aria-pressed", "true");
       // Restore display mode and dock from persisted state on each show.
       applyDockToDom();
+      writePanelSize();
+      syncCrowded();
+      if (crowdedFront && focusOnShow) crowdedFront = "terminal";
       applyDisplayModeToDom();
       // First show with no panes: spawn one. If the persisted pane list has
       // entries (reload / browser-restart restore path), reuse those
       // sessionIds so the server can hand back the still-live PTYs.
       if (panes.size === 0) {
         if (state.panes.length > 0) {
-          for (const record of state.panes.slice(0, TERMINAL_MAX_PANES)) {
-            void addPane(record, { focus: false });
-          }
+          restoreSavedPanes(state.panes.slice(0, TERMINAL_MAX_PANES));
         } else {
           // Nothing to restore: offer existing sessions (orphans, other
           // windows' shells) before minting a fresh one.
@@ -1734,19 +1983,17 @@ export function setupTerminalPanel(
       if (holdFocus) {
         focusPaneWhenReady = false;
       } else if (focusOnShow) {
-        const entry = activePaneId ? panes.get(activePaneId) : undefined;
-        if (entry) {
-          entry.handle.focus();
-        } else {
-          focusPaneWhenReady = true;
-        }
+        focusActivePane();
       }
     } else {
+      const hadFocus = panel!.contains(document.activeElement);
+      focusPaneWhenReady = false;
       panel!.setAttribute("hidden", "");
       resizer!.setAttribute("hidden", "");
-      toggle!.setAttribute("aria-pressed", "false");
-      railTerminalToggle?.setAttribute("aria-pressed", "false");
+      crowdedFront = null;
+      syncToggles();
       syncViewportSizer();
+      syncWorkCover();
       // Detach every pane on hide. The PTYs keep running server-side, so a
       // re-show reattaches to the same sessions — hiding is never destructive.
       for (const entry of panes.values()) {
@@ -1766,9 +2013,57 @@ export function setupTerminalPanel(
       // is a no-op on pane state.
       if (touchTerminalActive()) {
         setActiveTab("preview");
+      } else if (hadFocus) {
+        restoreFocusOrigin();
       }
+      focusOrigin = null;
     }
     if (persist) writeTerminalVisiblePreference(visible);
+  }
+
+  function rememberFocusOrigin(from?: EventTarget): void {
+    let origin = from ?? document.activeElement;
+    // The file tree focuses its rows inside a shadow root.
+    while (!from && origin instanceof Element && origin.shadowRoot?.activeElement) origin = origin.shadowRoot.activeElement;
+    if (origin instanceof Node && (panel!.contains(origin) || modal!.contains(origin))) return;
+    const element = origin instanceof HTMLElement && origin !== document.body ? origin : null;
+    const selection = document.getSelection();
+    const range = selection && selection.rangeCount > 0 && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+    focusOrigin = { element, range: range ?? (focusOrigin && focusOrigin.element === element ? focusOrigin.range : null) };
+  }
+
+  // A text field keeps its own selection. The page's is put back by hand,
+  // since taking focus cleared it.
+  function restoreFocusOrigin(): void {
+    const shown = (element: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0;
+    const target = [focusOrigin?.element ?? null, toggle, railTerminalToggle].find(shown);
+    target?.focus({ preventScroll: true });
+    const range = focusOrigin?.range;
+    if (!range || !range.startContainer.isConnected || !range.endContainer.isConnected) return;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  // The way out for the keyboard: Tab and Escape belong to the shell, so a key
+  // of its own moves to the panel's controls, from where Tab goes on. Where
+  // touch layout has no controls in the header, the keybar is next.
+  function focusPanelControls(): void {
+    for (const button of panel!.querySelectorAll<HTMLButtonElement>(".terminal-panel-controls button, .terminal-keybar button")) {
+      if (button.disabled || button.getClientRects().length === 0) continue;
+      button.focus({ preventScroll: true });
+      return;
+    }
+  }
+
+  function focusActivePane() {
+    const entry = activePaneId ? panes.get(activePaneId) : undefined;
+    if (entry) entry.handle.focus();
+    else focusPaneWhenReady = true;
+    // Until the shell can take it, the panel holds focus: what is typed or
+    // tabbed meanwhile starts here, not at the control that opened it.
+    if (!touchModeNow() && !panel!.contains(document.activeElement)) panel!.focus({ preventScroll: true });
   }
 
   function toggleVisible() {
@@ -1779,6 +2074,19 @@ export function setupTerminalPanel(
       return;
     }
     const visible = !panel!.hasAttribute("hidden");
+    // A minimized terminal is not in view: the toggle brings it back, with
+    // the cursor in it, instead of taking its strip away too.
+    if (effectiveDisplayMode() === "minimized") {
+      if (visible) {
+        setDisplayMode("normal");
+        closeSidebarDrawer();
+        focusActivePane();
+        return;
+      }
+      // Hidden, the panel has no panes to store: showing it reads the ones
+      // stored for this window, then stores the mode with them.
+      state = { ...state, displayMode: "normal" };
+    }
     setVisible(!visible, true, true);
   }
 
@@ -1786,6 +2094,7 @@ export function setupTerminalPanel(
     state = { ...state, dock: next };
     persistState();
     applyDockToDom();
+    syncPanelLayout();
     // Reset any per-pane flex inline style from a previous split so panes
     // share equally after re-orientation — pixel widths set against the
     // horizontal axis don't translate to the vertical axis (and vice
@@ -1798,10 +2107,17 @@ export function setupTerminalPanel(
   }
 
   function setDisplayMode(next: TerminalDisplayMode) {
+    // Asked for the normal size where it does not fit: restoring the header
+    // shows the terminal, leaving fullscreen shows the work again. A stored
+    // normal size stays, for a window with room for both.
+    if (crowdedFront) {
+      crowdedFront = effectiveDisplayMode() === "minimized" ? "terminal" : "work";
+      if (state.displayMode === "normal") next = "normal";
+    }
     state = { ...state, displayMode: next };
     persistState();
     applyDisplayModeToDom();
-    if (next === "minimized") {
+    if (effectiveDisplayMode() === "minimized") {
       // Minimized is a header strip; the sheet has no surface left to cover.
       // CSS hides it, but the state has to follow or Escape would keep
       // consuming keys on behalf of a sheet nobody can see.
@@ -1850,7 +2166,14 @@ export function setupTerminalPanel(
   panel.addEventListener("focusout", () => {
     if (viewportSizer.isAttached()) requestAnimationFrame(() => fitAll());
   });
+  // The way into the terminal by a press or by Tab. A show remembers its own
+  // before any focus moves.
+  document.addEventListener("focusout", event => {
+    if (event.relatedTarget instanceof Node && panel!.contains(event.relatedTarget)) rememberFocusOrigin(event.composedPath()[0]);
+  }, true);
   closeButton.addEventListener("click", () => {
+    // Safari does not focus a pressed button, and closing gives focus back.
+    closeButton.focus({ preventScroll: true });
     if (panes.size === 0) {
       setVisible(false);
       return;
@@ -1862,7 +2185,7 @@ export function setupTerminalPanel(
       closeAllPanes();
       return;
     }
-    openConfirmModal("panel", () => closeAllPanes());
+    openConfirmModal(panes.size > 1 ? "panel" : "pane", () => closeAllPanes());
   });
 
   splitButton.addEventListener("click", () => splitActive());
@@ -1887,7 +2210,7 @@ export function setupTerminalPanel(
     }
   });
 
-  // Font-size stepper (coarse-pointer only, CSS-gated like the keybar).
+  // Font-size stepper (CSS-gated like the keybar).
   const fontDecreaseButton = document.getElementById("terminal-font-decrease");
   const fontIncreaseButton = document.getElementById("terminal-font-increase");
   fontDecreaseButton?.addEventListener("click", () => stepFontSize(-1));
@@ -1913,6 +2236,13 @@ export function setupTerminalPanel(
       // (toggle, touch tab switch, split, Escape) reach the surfaces behind
       // it; the switcher handles its own Escape.
       if (shortcutsHeld()) return;
+      if (event.key === "ArrowUp" && event.shiftKey && (event.ctrlKey || event.metaKey)
+        && event.target instanceof Node && panesContainer!.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        focusPanelControls();
+        return;
+      }
       if (event.key === "`" || event.key === "´") {
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
@@ -1950,6 +2280,8 @@ export function setupTerminalPanel(
       if (event.key === "Escape") {
         // Yield to an earlier capture handler that already consumed Escape.
         if (event.defaultPrevented) return;
+        // An open drawer lies over the terminal: the key closes the drawer.
+        if (sidebarDrawerOpen()) return;
         // Beside Preview in a split, an Escape typed in Preview's pane or its
         // outline is Preview's: the find bar or the outline closes on it, and
         // the Terminal tab stays.
@@ -1959,6 +2291,8 @@ export function setupTerminalPanel(
           switcherOpen: isSwitcherOpen(),
           selectionSheetOpen: activeEntry?.handle.isSelectionSheetOpen() ?? false,
           confirmModalOpen: !modal!.hasAttribute("hidden"),
+          // Filling the work area for want of room is no choice to leave: the
+          // key stays the shell's.
           storedDisplayMode: state.displayMode,
           touchMode: touchModeNow(),
           terminalTabActive: activeTab() === "terminal",
@@ -2012,17 +2346,17 @@ export function setupTerminalPanel(
     const rect = panel!.getBoundingClientRect();
     const startHeight = rect.height;
     const startWidth = rect.width;
+    const before = state;
 
     function onMove(ev: PointerEvent) {
       if (dock === "bottom") {
         const delta = startY - ev.clientY;
-        const next = clampTerminalHeight(startHeight + delta);
-        document.documentElement.style.setProperty("--terminal-panel-height", `${next}px`);
+        state = { ...state, bottomHeight: Math.round(clampTerminalHeight(startHeight + delta)) };
       } else {
         const delta = startX - ev.clientX;
-        const next = clampTerminalWidth(startWidth + delta);
-        document.documentElement.style.setProperty("--terminal-panel-width", `${next}px`);
+        state = { ...state, rightWidth: Math.round(clampTerminalWidth(startWidth + delta)) };
       }
+      writePanelSize();
       fitAll();
     }
 
@@ -2035,25 +2369,50 @@ export function setupTerminalPanel(
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
       document.body.classList.remove("is-resizing-terminal");
-      const finalRect = panel!.getBoundingClientRect();
-      if (dock === "bottom") {
-        state = { ...state, bottomHeight: Math.round(finalRect.height) };
-      } else {
-        state = { ...state, rightWidth: Math.round(finalRect.width) };
-      }
-      persistState();
+      // A press without a move keeps the stored size, which may be larger than
+      // this window has room for.
+      const { bottomHeight, rightWidth } = state;
+      if (bottomHeight !== before.bottomHeight || rightWidth !== before.rightWidth) persistState();
     }
 
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
   });
 
+  const syncResizer = initSeparator(resizer, {
+    panel,
+    orientation: () => (effectiveDock() === "bottom" ? "horizontal" : "vertical"),
+    // The panel is below or right of the line: moving the line up or left
+    // makes it larger.
+    grows: () => -1,
+    range: () => {
+      if (panel!.hasAttribute("hidden") || effectiveDisplayMode() !== "normal") return null;
+      const rect = panel!.getBoundingClientRect();
+      return effectiveDock() === "bottom"
+        ? { now: rect.height, min: clampTerminalHeight(0), max: clampTerminalHeight(Infinity) }
+        : { now: rect.width, min: clampTerminalWidth(0), max: clampTerminalWidth(Infinity) };
+    },
+    resizeTo: value => {
+      if (effectiveDock() === "bottom") {
+        state = { ...state, bottomHeight: clampTerminalHeight(value) };
+      } else {
+        state = { ...state, rightWidth: clampTerminalWidth(value) };
+      }
+      writePanelSize();
+      persistState();
+      fitAll();
+    },
+  });
+
   // Re-evaluate the right-dock fallback on viewport changes (rotation
   // crosses the width breakpoint), so users who resize mid-session don't
   // get stuck with an unusable layout.
   window.addEventListener("resize", () => {
+    syncDefaultFontSize();
     applyDockToDom();
+    syncPanelLayout();
     applyDisplayModeToDom();
+    syncResizer();
     // The split announces a resize from inside the viewport's own event when
     // a keyboard closes, and it hears that event before this panel's sizer
     // does: the height written is still the one under the keyboard. Fitted
@@ -2061,6 +2420,14 @@ export function setupTerminalPanel(
     viewportSizer.measure();
     fitAll();
   });
+
+  // The room also changes with no window event: Chat opening or its composer
+  // growing, the sidebar taking its column, a keyboard over a desktop layout.
+  const stopChatMinimum = onChatPanelMinimumChange(() => { syncPanelLayout(); syncResizer(); });
+  const stack = document.querySelector<HTMLElement>(".main-stack");
+  const stackObserver = stack && typeof ResizeObserver === "function"
+    ? new ResizeObserver(() => { syncPanelLayout(); syncResizer(); }) : null;
+  if (stack) stackObserver?.observe(stack);
 
   // Touch tab switching (touch-tab-navigation). The PTY-preserving contract
   // lives in terminalActionForTabChange (unit-pinned): leaving the Terminal
@@ -2121,7 +2488,10 @@ export function setupTerminalPanel(
     // Left open, the stale sheet would reappear unbidden on the way back to
     // the Terminal tab.
     if (!terminalSurfaceShowing(panel!)) dismissSwitcher();
+    syncPanelTitle();
     applyDockToDom();
+    if (!touchModeNow()) writePanelSize();
+    syncCrowded();
     applyDisplayModeToDom();
     requestAnimationFrame(() => fitAll());
   });
@@ -2174,9 +2544,12 @@ export function setupTerminalPanel(
 
   return () => {
     document.removeEventListener(MEDIA_LAYOUT_EVENT, mediaLayoutChanged);
+    stopChatMinimum();
+    stackObserver?.disconnect();
     stopTabChanges();
     stopModeChanges();
     registerTerminalFind(null);
+    setWorkCover(null);
     lifecycle?.dispose();
     terminalSetupRan = false;
   };

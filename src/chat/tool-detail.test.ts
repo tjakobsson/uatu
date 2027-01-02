@@ -66,12 +66,22 @@ describe("describeToolDetail", () => {
     expect(toolSubject(long)!.length).toBeLessThanOrEqual(160);
     expect(toolSubject(long)!.endsWith("…")).toBe(true);
     // No command, no bash detail.
-    expect(describeToolDetail({ name: "Bash", input: JSON.stringify({ description: "nothing" }) })).toEqual({ kind: "generic", label: "Bash" });
+    expect(describeToolDetail({ name: "Bash", input: JSON.stringify({ description: "nothing" }) })).toEqual({ kind: "generic", label: "Bash", subject: "nothing" });
+    // An agent that reports the command as plain text still names it.
+    expect(describeToolDetail({ name: "Bash", input: "bun test" })).toEqual({ kind: "bash", label: "Bash", command: "bun test", background: false });
+  });
+
+  test("a tool without a view of its own names what it acted on", () => {
+    const subject = (input: unknown) => toolSubject(describeToolDetail({ name: "mcp__server__thing", input: JSON.stringify(input) }));
+    expect(subject({ query: "retry limit", limit: 5 })).toBe("retry limit");
+    expect(subject({ description: "Look it up", path: "src/a.ts" })).toBe("src/a.ts");
+    expect(subject({ limit: 5 })).toBeUndefined();
+    expect(subject({ query: "  " })).toBeUndefined();
   });
 
   test("falls back to generic for unknown tools and malformed input", () => {
     expect(describeToolDetail({ name: "mcp__server__thing", input: "{}" })).toEqual({ kind: "generic", label: "mcp__server__thing" });
-    expect(describeToolDetail({ name: "edit", input: "not json" })).toEqual({ kind: "generic", label: "Edit" });
+    expect(describeToolDetail({ name: "edit", input: "not json" })).toEqual({ kind: "generic", label: "Edit", subject: "not json" });
     expect(describeToolDetail({ name: "edit" })).toEqual({ kind: "generic", label: "Edit" });
   });
 });

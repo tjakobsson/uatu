@@ -9,7 +9,9 @@ open browser or change the current preview or Follow.
 The filename/path filter searches file metadata, independently of project
 content search. It shares one slim toolbar row with the views; in touch mode it
 folds behind a search button until opened or holding a query. Its query stays in
-place when switching views. The quiet count
+place when switching views; ArrowDown moves into the matches and Enter opens the
+first. Under **Changed**, an empty result offers to search all files, and the
+open file, listed though unchanged, is not counted. The quiet count
 reports all matching file entries, including those in collapsed folders or
 outside the visible list. Indexing and retry status remain separate.
 

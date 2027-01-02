@@ -462,7 +462,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`canonical w
       for (const height of [844, 600, 480]) {
         await desktop.setViewportSize({ width: 1280, height });
         await expect(desktop.locator("#chat-send")).toBeVisible();
-        await expect.poll(async () => (await desktop.locator("#chat-stop").boundingBox())!.y).toBeLessThan(height);
+        await expect.poll(async () => (await desktop.locator("#chat-send").boundingBox())!.y).toBeLessThan(height);
         await captureScreenshot(desktop, info, `workers-${engine}-${theme}-desktop-${height}`);
       }
     } finally { await desktop.close(); }

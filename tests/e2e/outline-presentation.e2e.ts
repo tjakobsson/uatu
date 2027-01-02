@@ -15,7 +15,7 @@
 import fs from "node:fs/promises";
 
 import { expect, test } from "./fixtures";
-import { clickFollowChip, waitForPreviewToSettle } from "./fixtures";
+import { waitForPreviewToSettle } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { workspacePath } from "./config";
 
@@ -119,8 +119,10 @@ async function settleScroll(page: Page): Promise<void> {
 // full preview surface and reserves NO gutter; a rail is a fraction of that
 // width and reserves one. Neither set of assertions can pass while the other
 // presentation is showing.
-async function expectPresentation(page: Page, expected: "rail" | "sheet"): Promise<void> {
+async function expectPresentation(page: Page, expected: "rail" | "popover" | "sheet"): Promise<void> {
   const panel = page.locator(".uatu-outline");
+  // Closed, the panel still has the presentation it had.
+  await expect(panel).toBeVisible();
   await expect(panel).toHaveAttribute("data-presentation", expected);
   const observed = await page.evaluate(() => {
     const element = document.querySelector<HTMLElement>(".uatu-outline")!;
@@ -129,10 +131,16 @@ async function expectPresentation(page: Page, expected: "rail" | "sheet"): Promi
       panelWidth: element.getBoundingClientRect().width,
       surfaceWidth: shell.getBoundingClientRect().width,
       docked: shell.classList.contains("is-outline-docked"),
+      belowHeader: element.getBoundingClientRect().top - document.querySelector(".preview-header")!.getBoundingClientRect().bottom,
     };
   });
   if (expected === "sheet") {
     expect(Math.abs(observed.panelWidth - observed.surfaceWidth)).toBeLessThanOrEqual(2);
+    expect(observed.docked).toBe(false);
+  } else if (expected === "popover") {
+    // Over the text at its right, and the header and the text at its left stay.
+    expect(observed.panelWidth).toBeLessThanOrEqual(observed.surfaceWidth - 200);
+    expect(observed.belowHeader).toBeGreaterThanOrEqual(0);
     expect(observed.docked).toBe(false);
   } else {
     expect(observed.panelWidth).toBeLessThanOrEqual(observed.surfaceWidth - 200);
@@ -488,13 +496,13 @@ test.describe("tablet width keeps the rail", () => {
   });
 });
 
-test.describe("desktop stacking against the sheet", () => {
-  // Desktop, fine pointer. Right-docking the terminal narrows the preview from
-  // 954px to 590px, which resolves to the sheet — the case where the sheet has
-  // desktop chrome to coexist with rather than a tab bar.
-  test.use({ viewport: { width: 1280, height: 720 } });
+// Desktop, fine pointer. Right-docking the terminal narrows the preview, where
+// the outline then lies over the document with desktop chrome to coexist with
+// rather than a tab bar.
+for (const [presentation, windowWidth] of [["popover", 1280], ["sheet", 1080]] as const) test.describe(`desktop stacking against the ${presentation}`, () => {
+  test.use({ viewport: { width: windowWidth, height: 720 } });
 
-  test("a fullscreen terminal comes up over the sheet", async ({ page, request }) => {
+  test(`a fullscreen terminal comes up over the ${presentation}`, async ({ page, request }) => {
     await boot(page, request);
     await openTreeFile(page, "outline-doc.md");
     await expect(page.locator("#preview-title")).toHaveText("Outline Fixture");
@@ -505,7 +513,7 @@ test.describe("desktop stacking against the sheet", () => {
     await expect(page.locator("#terminal-panel")).toHaveAttribute("data-dock", "right");
 
     await page.locator("#outline-toggle").click();
-    await expectPresentation(page, "sheet");
+    await expectPresentation(page, presentation);
 
     // The terminal's fullscreen layer is z-index 5. While the sheet sat at 35
     // it stayed underneath, so entering fullscreen looked like it did nothing.
@@ -525,7 +533,7 @@ test.describe("desktop stacking against the sheet", () => {
 test.describe("crossing the threshold", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("an open panel swaps presentation on resize and stays open", async ({ page, request }) => {
+  test("more room docks an open outline, and less closes it into its button until the room is back", async ({ page, request }) => {
     await boot(page, request);
     await openFixtureDoc(page);
 
@@ -537,10 +545,19 @@ test.describe("crossing the threshold", () => {
     await expect(page.locator("#outline-toggle")).toHaveAttribute("aria-pressed", "true");
     await expectPresentation(page, "rail");
 
-    // ...and back. The panel survives both crossings rather than closing.
+    // ...and back. Nobody asked for a sheet over the document here.
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("#outline-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".uatu-outline")).toBeHidden();
+    await page.setViewportSize({ width: 900, height: 1000 });
     await expect(page.locator("#outline-toggle")).toHaveAttribute("aria-pressed", "true");
-    await expectPresentation(page, "sheet");
+    await expectPresentation(page, "rail");
+
+    // Closed by the reader, it stays closed whatever the room.
+    await page.locator("#outline-toggle").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 900, height: 1000 });
+    await expect(page.locator("#outline-toggle")).toHaveAttribute("aria-pressed", "false");
   });
 
   test("a document change while Preview is hidden is judged on current width, not stale state", async ({
@@ -566,7 +583,7 @@ test.describe("crossing the threshold", () => {
     await page.locator("#touch-tab-files").click();
     const follow = page.locator("#follow-toggle");
     if ((await follow.getAttribute("aria-pressed")) !== "true") {
-      await clickFollowChip(page);
+      await page.locator("#follow-toggle").click();
     }
     await expect(follow).toHaveAttribute("aria-pressed", "true");
 
@@ -617,6 +634,8 @@ test.describe("crossing the threshold", () => {
 
     // Into the sheet, where the stored width has no meaning, and back out.
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(".uatu-outline")).toBeHidden();
+    await page.locator("#outline-toggle").click();
     await expectPresentation(page, "sheet");
     await page.setViewportSize({ width: 900, height: 1000 });
     await expectPresentation(page, "rail");
@@ -625,5 +644,42 @@ test.describe("crossing the threshold", () => {
       .locator(".uatu-outline")
       .evaluate(element => Math.round(element.getBoundingClientRect().width));
     expect(Math.abs(restored - resized)).toBeLessThanOrEqual(2);
+  });
+});
+
+test.describe("panels beside a docked outline", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("Chat closes a docked outline into its button, and it is back when Chat goes", async ({ page, request }) => {
+    await boot(page, request);
+    await openTreeFile(page, "outline-doc.md");
+    await expect(page.locator("#preview-title")).toHaveText("Outline Fixture");
+    await page.locator("#outline-toggle").click();
+    await expectPresentation(page, "rail");
+
+    await page.locator("#chat-expand").click();
+    await expect(page.locator(".uatu-outline")).toBeHidden();
+    await expect(page.locator("#outline-toggle")).toHaveAttribute("aria-pressed", "false");
+    // Nothing lies over the header or the text.
+    expect(await page.evaluate(() => {
+      const shell = document.querySelector(".preview-shell")!;
+      const { left, right, top, bottom } = shell.getBoundingClientRect();
+      return [[left + 20, top + 20], [right - 60, top + 20], [(left + right) / 2, (top + bottom) / 2]]
+        .every(([x, y]) => shell.contains(document.elementFromPoint(x!, y!)));
+    })).toBe(true);
+
+    await page.locator("#chat-collapse").click();
+    await expectPresentation(page, "rail");
+    // It came back by itself, so it took no focus.
+    expect(await page.evaluate(() => document.querySelector(".uatu-outline")!.contains(document.activeElement))).toBe(false);
+
+    // Opened by the reader beside Chat it is a popover, which goes once an entry is chosen.
+    await page.locator("#outline-toggle").click();
+    await page.locator("#chat-expand").click();
+    await page.locator("#outline-toggle").click();
+    await expectPresentation(page, "popover");
+    await expectPinnedToViewport(page);
+    await page.locator(".uatu-outline-link").nth(2).click();
+    await expect(page.locator(".uatu-outline")).toBeHidden();
   });
 });

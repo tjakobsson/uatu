@@ -12,6 +12,7 @@ export class CompactWorkersView {
   private readonly list = document.createElement("ul");
   private readonly rows = new Map<string, HTMLLIElement>();
   private readonly dismiss = document.createElement("button");
+  private painted = "";
 
   constructor(private readonly host: HTMLElement, onDismiss?: () => void) {
     this.list.setAttribute("aria-label", "Workers, active first");
@@ -41,6 +42,11 @@ export class CompactWorkersView {
   }
 
   paint(conversation: string | null, workers: readonly CompactWorker[], stopping: ReadonlySet<string>, canStop: boolean): void {
+    // A streaming turn paints many times a second with the same workers. The
+    // clocks tick on the surface's own timer, so there is nothing to rewrite.
+    const signature = JSON.stringify([conversation, workers, [...stopping], canStop]);
+    if (signature === this.painted) return;
+    this.painted = signature;
     const focused = document.activeElement;
     const focusedRow = focused instanceof Element && this.host.contains(focused) ? focused.closest<HTMLLIElement>("[data-worker-id]") : null;
     const ids = new Set(workers.map(worker => worker.id));
@@ -125,20 +131,21 @@ export class CompactWorkersView {
       const model = inspect.querySelector<HTMLElement>(".chat-worker-model")!;
       const modelName = document.createElement("span");
       modelName.className = "chat-worker-model-name";
-      modelName.textContent = worker.model ?? "—";
+      // A value the agent did not report leaves its cell empty; the title says so.
+      modelName.textContent = worker.model ?? "";
       const effort = document.createElement("span");
       effort.className = "chat-worker-effort";
-      effort.textContent = worker.effort ?? "—";
+      effort.textContent = worker.effort ?? "";
       effort.title = effortLabel;
       effort.setAttribute("aria-label", effortLabel);
       model.replaceChildren(modelName);
-      if (worker.kind === "agent") model.append(" · ", effort);
+      if (worker.kind === "agent") model.append(worker.model && worker.effort ? " · " : "", effort);
       model.title = [worker.model ?? "Model not reported", worker.kind === "agent" ? effortLabel : undefined].filter(Boolean).join(" · ");
       const tokens = inspect.querySelector<HTMLElement>(".chat-worker-tokens")!;
-      tokens.textContent = worker.tokens === undefined ? "—" : `Σ ${formatTokens(worker.tokens)}`;
+      tokens.textContent = worker.tokens === undefined ? "" : `Σ ${formatTokens(worker.tokens)}`;
       tokens.title = worker.tokens === undefined ? "Cumulative usage not reported" : `${worker.tokens.toLocaleString()} cumulative tokens, not context occupancy`;
       const cost = inspect.querySelector<HTMLElement>(".chat-worker-cost")!;
-      cost.textContent = worker.kind === "agent" ? formatWorkerCost(worker.costUsd, worker.costEstimated) : "—";
+      cost.textContent = worker.kind === "agent" && worker.costUsd != null ? formatWorkerCost(worker.costUsd, worker.costEstimated) : "";
       cost.title = worker.kind === "agent" ? costLabel : "Session cost not applicable to shell tasks";
       cost.setAttribute("aria-label", cost.title);
       inspect.dataset.kind = worker.kind;

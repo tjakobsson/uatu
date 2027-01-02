@@ -64,7 +64,9 @@ seams, with no new route or wire contract.
 
 Draft outcomes remain operation-specific: a refused ordinary send restores its
 captured text ahead of newer edits; uncertain admission does not restore a
-resendable draft; pending Edit transfers input only after confirmed removal;
+resendable draft; Edit holds the pending entry at its place in the queue and sets
+another draft aside (`readKept`/`writeKept`, one per conversation) until the edit
+is saved or cancelled;
 successful history restoration replaces that conversation's draft and attachments.
 Uploaded server bytes are not deleted when browser previews are released.
 `pagehide` flushes draft storage but does not dispose Composer or replay work.
@@ -150,7 +152,9 @@ delivery defaults are ignored without deleting browser settings.
 Submission controls have at least 44px targets and 8px gaps. The compact composer
 keeps its inline controls and distinct Send/Stop actions across turn changes.
 Raw-touch hit checking suppresses gap taps that a mobile browser might snap
-onto a nearby action. Stop remains disabled in place while idle.
+onto a nearby action. Stop stands before Send while a turn is live and is absent
+otherwise, so Send keeps its place; it appears and goes only while no pointer is
+down on the row.
 
 Send's accessible name identifies busy delivery and describes hold-to-queue.
 Its dedicated fill token keeps white text above 4.5:1 contrast in both themes.
@@ -260,15 +264,18 @@ One dock-header `Send N paused steers now` action calls `interrupt({resume:true}
 to wake every paused steer. Sending a held message now on a steering agent also
 wakes paused steers, explicitly named and confirmed in-app; the rest of a
 dormant held queue stays dormant. Claude's `send-now` dispatches the selected
-held entry under its frozen configuration while nothing runs. Withdrawing a
+held entry under its frozen configuration while nothing runs. An edit is a hold on
+the entry (`editId`, `POST .../queue/:messageId/edit`): the entry stays in the queue,
+delivery stops at it, and a save or cancel with a superseded `editId` is refused. A
+steer under edit is withdrawn into the held queue and steered again afterwards. Withdrawing a
 steer waits for cancellation settlement because native missing/delivered cancel
 also answers 204; delivered produces `steer-already-delivered`/409 and a neutral
 notice. A bounded silent timeout resolves through inbox/history evidence.
 
 The dock has sticky delivery counts, leading delivery/Paused badges, plain
 timing labels, and an overflow-only bottom fade within a roughly 40%-height
-scroll budget. Touch pending-message actions use the approved 32px minimum
-height with 8px gaps; batch Send and worker Stop retain 44px minimum heights.
+scroll budget. Touch pending-message actions are at least 36 points high
+(48px on a page that rests at 0.75) with 12px gaps; batch Send and worker Stop retain 44px minimum heights.
 Fine-pointer desktop uses 32px pending and batch actions and 28px worker Stop.
 Active/unknown worker Inspect has a 44px minimum height (28px in the wide
 fine-pointer desktop layout); settled rows retain compact inspection density
@@ -286,10 +293,13 @@ Touch work tracks share `#chat-work-dock`, bounded by `--chat-visual-height`
 independent Workers/Pending content scrollers separate from the transcript.
 Desktop queue height uses 40% of the measured panel height, not a fixed rem
 estimate of the viewport.
-Expanded fine-pointer desktop cards instead share the measured remaining space:
+Expanded cards in desktop mode, with any pointer, instead share the measured remaining space:
 the transcript prefers half, bounded to 200–420px. Measured work/action floors
-and short-window emergency behavior still take precedence. Comfortable/touch
-allocation is unchanged; cards retain independent scrolling and visible headers.
+and short-window emergency behavior still take precedence. Touch mode keeps
+its smaller allocation; cards retain independent scrolling and visible headers.
+Low, wide screens (`data-chat-low`) keep the composer to one row until its field
+has focus (`data-chat-composer-row`) and fold the workspace line into the
+chooser's row (`chat/viewport.ts`).
 Short visual bands compact the header/composer; keyboard/short-landscape mode
 keeps both cards available with compact chrome. The outer surface normally
 cannot scroll; only physically insufficient bands allow native scrolling to
@@ -299,8 +309,11 @@ Hardware-keyboard editing retains the bottom safe inset without doubling it
 under a software keyboard. Touch Stop parent with worker records confirms its
 scope; detached workers remain running. Expanded work tracks hide the prompt rail so
 it cannot cover Stop targets. Transcript anchoring remains with its coordinated
-scroll owner; sending a prompt and remote dock growth preserve a paused reader's
-anchor rather than requesting latest. Deliberate downward arrival within 48 CSS
+scroll owner; remote dock growth preserves a paused reader's anchor rather than
+requesting latest. A position the browser clamps because something around the
+transcript changed its height (the composer after a send, the keyboard, a
+notice) is layout, not the reader: `layoutChanged()` tells the owner, and
+following goes on. Deliberate downward arrival within 48 CSS
 pixels of the bottom (including the boundary), or the latest-content control,
 resumes timeline following. Upward input still pauses immediately; restoration,
 layout clamps and unchanged scroll echoes do not impersonate reader arrival.

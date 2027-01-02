@@ -1,4 +1,5 @@
 import { appUrl } from "../shared/app-url";
+import { setPageOpenName } from "../shell/identity";
 
 // Preview header chrome — title chip, path label, type chip, and the
 // per-document `<base href>` that anchors relative URLs inside rendered
@@ -34,9 +35,54 @@ const previewBaseElement: HTMLBaseElement = previewBaseElementMaybe;
 const outlineToggleButton: HTMLButtonElement = outlineToggleButtonMaybe;
 const copySourceButton: HTMLButtonElement = copySourceButtonMaybe;
 
-// Re-exports so other preview/ modules that already query `#preview-*` don't
-// have to redo the throw-if-null dance. Used by `preview/mount.ts` etc.
-export { previewTitleElement, previewPathElement, previewTypeElement, previewBaseElement };
+// Re-exported so other preview/ modules don't have to redo the throw-if-null
+// dance.
+export { previewBaseElement };
+
+// The heading of a file: its title, its path and the page's title. The path is
+// two boxes so a narrow header shortens the folders and keeps the file's name;
+// their text together is the whole path.
+export function setFileHeading(title: string, relativePath: string): void {
+  previewTitleElement.textContent = title;
+  setFilePath(relativePath);
+}
+
+// Keep the real heading (including its anchor, links and outline entry) in
+// the document. Compact touch layouts can omit the duplicate in the chrome.
+export function markDocumentTitle(content: DocumentFragment, title: string): void {
+  const first = content.querySelector("h1, h2, h3, h4, h5, h6");
+  if (!first || first.parentNode !== content || first.tagName !== "H1") return;
+  const plain = (value: string) => value.replace(/\s+/g, " ").trim();
+  first.toggleAttribute("data-document-title", !!title && plain(first.textContent ?? "") === plain(title));
+}
+
+export function setFilePath(relativePath: string): void {
+  const nameAt = relativePath.lastIndexOf("/") + 1;
+  const name = relativePath.slice(nameAt);
+  const nameElement = document.createElement("span");
+  nameElement.className = "preview-path-name";
+  nameElement.textContent = name;
+  const parts: HTMLElement[] = [nameElement];
+  if (nameAt > 0) {
+    const folders = document.createElement("span");
+    folders.className = "preview-path-folders";
+    folders.textContent = relativePath.slice(0, nameAt);
+    parts.unshift(folders);
+  }
+  previewPathElement.classList.add("is-file");
+  previewPathElement.title = relativePath;
+  previewPathElement.replaceChildren(...parts);
+  setPageOpenName(name);
+}
+
+// The heading of anything else: a commit, or the empty state's message.
+export function setPreviewHeading(title: string, detail: string, openName: string | null = null): void {
+  previewTitleElement.textContent = title;
+  previewPathElement.classList.remove("is-file");
+  previewPathElement.removeAttribute("title");
+  previewPathElement.textContent = detail;
+  setPageOpenName(openName);
+}
 
 // The preview action-icon bar buttons. `outline.ts` owns their behaviour and
 // per-render visibility (it knows the rendered DOM's heading count); header

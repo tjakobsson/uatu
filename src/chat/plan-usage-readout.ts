@@ -188,14 +188,33 @@ export function createPlanUsageReadout(context: PlanUsageContext): { sync(): voi
   // action row instead (and a standing in the composer summary).
   const usageHome = composerChips ? { parent: composerChips.parentElement, next: composerChips.nextSibling } : null;
   const identityLine = document.querySelector<HTMLElement>(".chat-header .chat-identity");
+  // What waits stands on that line too, so that the picker's row is the
+  // title's, and in a short desktop panel so does context use.
+  const contextUsage = document.querySelector<HTMLElement>("#chat-context-usage");
+  const unseenButton = document.querySelector<HTMLElement>("#chat-conversation-unseen-count");
+  const waitingButton = document.querySelector<HTMLElement>("#chat-conversation-waiting");
+  const place = (element: HTMLElement | null, away: boolean) => {
+    if (!element || !identityLine) return;
+    const home = homes.get(element) ?? { parent: element.parentElement!, next: element.nextElementSibling };
+    homes.set(element, home);
+    if (away ? element.parentElement === identityLine : element.parentElement === home.parent) return;
+    if (away) identityLine.append(element);
+    else home.parent.insertBefore(element, home.next?.parentElement === home.parent ? home.next : null);
+  };
+  const homes = new Map<HTMLElement, { parent: HTMLElement; next: Element | null }>();
   const placeUsageIndicator = () => {
     if (!composerChips || !usageHome?.parent || !identityLine) return;
     const root = document.documentElement;
-    const header = root.dataset.uiMode === "touch" && !root.hasAttribute("data-chat-short");
+    const touch = root.dataset.uiMode === "touch";
+    const header = touch && !root.hasAttribute("data-chat-short");
+    place(contextUsage, !touch && root.hasAttribute("data-chat-tight"));
+    // Back in reverse: each goes before the one that followed it.
+    const out = header && !root.hasAttribute("data-chat-low");
+    for (const badge of out ? [unseenButton, waitingButton] : [waitingButton, unseenButton]) place(badge, out);
     if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
     else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
   };
-  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short"] });
+  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short", "data-chat-low", "data-chat-tight"] });
   placeUsageIndicator();
   // The accessible name follows the layout the reader sees.
   const applyPlanUsageLabel = () => {

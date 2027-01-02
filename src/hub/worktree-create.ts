@@ -112,7 +112,7 @@ export async function planWorktreeCreation(input: WorktreeCreationInput): Promis
     refuse("ref-unavailable", "The selected branch is no longer available. Choose another branch; no ref was substituted.", { retry: "refresh" });
   }
   if (request.mode !== "existing-local" && refs.local.includes(branch)) {
-    refuse("branch-exists", "That branch name already exists. Choose another name or use Existing branch; no branch was reset.");
+    refuse("branch-exists", "That branch name already exists. Choose another name or choose From an existing branch; no branch was reset.");
   }
   // Occupancy is per repository identity: the same branch name in another
   // repository is not a conflict.
@@ -131,7 +131,7 @@ export async function planWorktreeCreation(input: WorktreeCreationInput): Promis
     destination = fallback;
     disambiguated = true;
     if (await input.occupied(fallback)) {
-      refuse("destination-occupied", "The destination folder already exists. Existing content was preserved; resolve the collision outside Uatu.");
+      refuse("destination-occupied", "The destination folder already exists. Existing content was preserved; resolve the collision outside UatuCode.");
     }
   }
   assertGitArgumentSafe(destination, "destination");
@@ -203,7 +203,7 @@ export function classifyWorktreeAddFailure(stderr: string, plan: WorktreeCreatio
     return WorktreeOperationError.of("branch-in-use", "That branch is already checked out. Open its existing checkout instead; it cannot be forced into another tree.", { retry: "open-existing" });
   }
   if (/already exists/.test(text) && /branch/.test(text)) {
-    return WorktreeOperationError.of("branch-exists", "That branch name already exists. Choose another name or use Existing branch; no branch was reset.");
+    return WorktreeOperationError.of("branch-exists", "That branch name already exists. Choose another name or choose From an existing branch; no branch was reset.");
   }
   if (/not a valid object name|invalid reference|unknown revision|no such ref/.test(text)) {
     return WorktreeOperationError.of("ref-unavailable", "The selected branch is no longer available. Choose another branch; no ref was substituted.", { retry: "refresh" });
@@ -212,7 +212,7 @@ export function classifyWorktreeAddFailure(stderr: string, plan: WorktreeCreatio
     return WorktreeOperationError.of("permission-denied", `The checkout could not be created: ${stderr}`);
   }
   if (/already exists/.test(text)) {
-    return WorktreeOperationError.of("destination-occupied", "The destination folder already exists. Existing content was preserved; resolve the collision outside Uatu.");
+    return WorktreeOperationError.of("destination-occupied", "The destination folder already exists. Existing content was preserved; resolve the collision outside UatuCode.");
   }
   return WorktreeOperationError.of("conflict", `Git refused to create the worktree: ${stderr}`, { phase: "creating" });
 }
@@ -244,7 +244,7 @@ export async function runWorktreeAdd(
 // documented unsupported set).
 export function mainCheckoutPathFor(commonDirectory: string): string {
   if (path.basename(commonDirectory) !== ".git") {
-    refuse("git-unsupported", "This repository layout cannot host Uatu worktree destinations.");
+    refuse("git-unsupported", "This repository layout cannot host UatuCode worktree destinations.");
   }
   return path.dirname(commonDirectory);
 }

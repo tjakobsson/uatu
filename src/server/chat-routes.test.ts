@@ -8,9 +8,9 @@ import { ConversationReplay, encodeReplayCursor } from "../chat/replay";
 import { AttachmentStoreError, sniffImageMime, type StoredAttachment } from "../chat/attachment-store";
 import { ConversationInventoryBroadcaster } from "../chat/inventory-broadcaster";
 import type { WorkspaceChatService } from "../chat/service";
-import { isLiveConversationStatus, type ChatAccountChange, type AgentUsageReport, type BackgroundTaskOutput, type UsageReadMode, type UsageReadResult, type ChatActivity, type ChatAvailability, type ConversationItem, type ConversationSnapshot, type ConversationStatus, type ConversationSummary, type MessageAttachment, type MessageDelivery, type ModelSelection, type PermissionOutcome, type QuestionOutcome, type ReversibleHistoryResult } from "../chat/types";
+import { isLiveConversationStatus, type ChatAccountChange, type AgentUsageReport, type BackgroundTaskOutput, type UsageReadMode, type UsageReadResult, type ChatActivity, type ChatAvailability, type ConversationItem, type ConversationSnapshot, type ConversationStatus, type ConversationSummary, type MessageAttachment, type MessageDelivery, type ModelSelection, type PermissionOutcome, type QuestionOutcome, type QueueEdit, type ReversibleHistoryResult } from "../chat/types";
 import { ConversationNotFoundError } from "../chat/workspace";
-import { CommandSteeringError, ConversationRenameUnsupportedError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerWithdrawalUnconfirmedError } from "../chat/adapter/errors";
+import { CommandSteeringError, ConversationRenameUnsupportedError, QueuedMessageEditEndedError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerWithdrawalUnconfirmedError } from "../chat/adapter/errors";
 import { OperationOutcomeUnknownError, ReversibleHistoryTargetError, InvalidQuestionAnswerError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../chat/provider";
 import { MetricsRegistry } from "../debug/metrics";
 import { activeGauge, closedCounter, openedCounter, reconnectedCounter } from "../debug/stream-metrics";
@@ -60,6 +60,7 @@ class FakeChatService implements WorkspaceChatService {
   released: string[] = [];
   cancelledWakeups: string[] = [];
   removals: string[] = [];
+  edits: QueueEdit[] = [];
   discards: Array<{ id: string; messageId: string; requestId: string; uncertaintyId: string }> = [];
   async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) {
     this.require(id);
@@ -124,6 +125,13 @@ class FakeChatService implements WorkspaceChatService {
   uploads = 0;
   promptAttachments: MessageAttachment[] | undefined;
   readonly storedAttachments = new Map<string, StoredAttachment>();
+  async editQueued(id: string, messageId: string, _requestId: string, edit: QueueEdit) {
+    this.require(id);
+    if (messageId === "delivered") throw new QueuedMessageNotHeldError();
+    if (edit.action !== "begin" && edit.editId !== "edit-1") throw new QueuedMessageEditEndedError();
+    this.edits.push(edit);
+    return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Original" } : { messageId };
+  }
   async removeQueued(id: string, messageId: string, _requestId: string) {
     this.require(id);
     if (messageId === "delivered") throw new QueuedMessageNotHeldError();
@@ -1151,6 +1159,25 @@ describe("workspace chat routes", () => {
       method: "PATCH", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json" }, body: JSON.stringify({ requestId: "switch-4", delivery: "steer" }),
     }, { conversationId: "other", messageId: "held-1" }) as never);
     expect((await foreign).status).toBe(404);
+  });
+
+  test("edits a queued message in place: origin-guarded, one step at a time, refused once the edit is over", async () => {
+    const service = new FakeChatService();
+    const handler = routes(service)["/api/chat/conversations/:conversationId/queue/:messageId/edit"] as { POST(request: Request & { params: Record<string, string> }): Promise<Response> };
+    const step = (messageId: string, body: Record<string, unknown>, origin = "http://127.0.0.1:4711") => handler.POST(request(`/api/chat/conversations/opencode:local/queue/${messageId}/edit`, {
+      method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ requestId: "edit", ...body }),
+    }, { conversationId: "opencode:local", messageId }) as never);
+    expect((await step("held-1", { action: "begin" }, "https://attacker.example")).status).toBe(403);
+    for (const body of [{}, { action: "open" }, { action: "begin", text: "x" }, { action: "save", text: "x" }, { action: "save", editId: "edit-1", text: " " }, { action: "save", editId: "edit-1" }, { action: "cancel" }, { action: "cancel", editId: "edit-1", text: "x" }]) {
+      expect((await step("held-1", body)).status).toBe(400);
+    }
+    expect((await step("held-1", { action: "save", editId: "edit-1", text: "x".repeat(65 * 1024) })).status).toBe(413);
+    expect(service.edits).toEqual([]);
+    expect(await (await step("held-1", { action: "begin" })).json()).toEqual({ messageId: "held-1", editId: "edit-1", text: "Original" });
+    expect((await step("held-1", { action: "save", editId: "edit-1", text: "Better" })).status).toBe(200);
+    expect(service.edits).toEqual([{ action: "begin" }, { action: "save", editId: "edit-1", text: "Better" }]);
+    expect((await step("held-1", { action: "cancel", editId: "gone" })).status).toBe(409);
+    expect((await step("delivered", { action: "begin" })).status).toBe(409);
   });
 
   test("sends a pending message now: origin-guarded, idempotent, refused while a turn runs or without the capability", async () => {

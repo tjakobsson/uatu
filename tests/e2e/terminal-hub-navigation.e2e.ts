@@ -518,7 +518,8 @@ test.describe("terminal survives workspace navigation through the hub", () => {
     // Closing it is a real loss (the shell is alive somewhere), so it is
     // confirmed — and the confirmation kills the PTY even though this pane
     // holds no connection the server would act on.
-    await page.locator(".terminal-pane-close").click();
+    // A lone pane is closed by the panel's own control.
+    await page.locator("#terminal-close").click();
     await expect(page.locator("#terminal-confirm")).toBeVisible();
     await page.locator("#terminal-confirm-accept").click();
     await expect(page.locator(".terminal-pane")).toHaveCount(0);

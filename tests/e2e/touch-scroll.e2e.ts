@@ -87,6 +87,7 @@ async function openTallDoc(page: import("@playwright/test").Page): Promise<void>
   await waitForPreviewToSettle(page);
 }
 
+const shellScrollTop = (page: import("@playwright/test").Page) => page.evaluate(() => document.querySelector(".preview-shell")!.scrollTop);
 const pageScrollY = (page: import("@playwright/test").Page) => page.evaluate(() => window.scrollY);
 
 // `scrollIntoView({ behavior: "smooth" })` animates, and mid-animation the
@@ -96,7 +97,7 @@ async function settleScroll(page: import("@playwright/test").Page): Promise<void
   await page.waitForFunction(
     () => {
       const state = window as unknown as { __y?: number; __still?: number };
-      const y = window.scrollY;
+      const y = window.scrollY + (document.querySelector(".preview-shell")?.scrollTop ?? 0);
       state.__still = state.__y === y ? (state.__still ?? 0) + 1 : 0;
       state.__y = y;
       return (state.__still ?? 0) > 4;
@@ -338,15 +339,15 @@ test("switching UI mode mid-session keeps every scroll path working", async ({ p
   await page.locator("#touch-tab-files").click();
   await page.locator("#ui-mode-toggle").click();
   await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
-  await page.evaluate(() => window.scrollTo({ top: 0 }));
+  await page.evaluate(() => document.querySelector(".preview-shell")!.scrollTo({ top: 0 }));
 
-  // Desktop mode at this viewport is the ≤900px stacked layout, which ALSO
-  // scrolls the page — so the reveal must still move `window.scrollY`, and the
-  // scroll spy must still be listening to something that fires.
+  // Desktop mode keeps the page still at every width and scrolls the preview's
+  // own box, so the reveal must move that box now, and the scroll spy must be
+  // listening to it.
   await page.keyboard.press(FIND);
   await page.locator("#find-query").fill("chrysoberyl");
   await expect(page.locator("#find-status")).toHaveText("1 of 1");
-  await expect.poll(() => pageScrollY(page)).toBeGreaterThan(0);
+  await expect.poll(() => shellScrollTop(page)).toBeGreaterThan(0);
 
   // And the scroll spy must still be listening to something that fires. The
   // regression this guards is a DEAD LISTENER — one bound to an element that
@@ -363,12 +364,12 @@ test("switching UI mode mid-session keeps every scroll path working", async ({ p
   // Let the find reveal settle before asking the page to go anywhere.
   await settleScroll(page);
 
-  await page.evaluate(() => window.scrollTo({ top: 0 }));
+  await page.evaluate(() => document.querySelector(".preview-shell")!.scrollTo({ top: 0 }));
   await settleScroll(page);
   await expect(active).toHaveText("Tall Document");
   await expect(active).toBeVisible();
 
-  await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+  await page.evaluate(() => { const shell = document.querySelector(".preview-shell")!; shell.scrollTo({ top: shell.scrollHeight }); });
   await settleScroll(page);
   await expect(active).toHaveText("Landing Zone");
   await expect(active).toBeVisible();

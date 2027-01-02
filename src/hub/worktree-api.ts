@@ -300,7 +300,7 @@ export function createWorktreeApi(deps: WorktreeApiDeps) {
     // ever retry successfully — checked first, with its own actionable
     // message, before the generic grammar refusal below.
     if (typeof record.branch === "string" && [...record.branch].length > WORKTREE_BRANCH_NAME_MAX_LENGTH) {
-      return refusal("create", worktreeError("invalid-input", "Branch names are limited to 64 characters in Uatu."));
+      return refusal("create", worktreeError("invalid-input", "Branch names are limited to 64 characters in UatuCode."));
     }
     if (record.branch !== undefined && (typeof record.branch !== "string" || !validWorktreeBranch(record.branch))) {
       return refusal("create", worktreeError("invalid-input", "That is not a valid branch name."));
@@ -351,7 +351,7 @@ export function createWorktreeApi(deps: WorktreeApiDeps) {
     if (!checkout.registered || checkout.workspaceId === undefined) {
       return refusal("open", worktreeError(
         "not-found",
-        "That checkout is not registered with Uatu. Register it from the workspace switcher first.",
+        "That checkout is not registered with UatuCode. Add it with Add existing worktree in the workspace switcher first.",
         { retry: "refresh", conflictCheckoutId: checkout.checkoutId },
       ));
     }

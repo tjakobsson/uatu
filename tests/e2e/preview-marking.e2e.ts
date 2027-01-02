@@ -135,7 +135,7 @@ ${Array.from({ length: 60 }, (_, index) => `<p id="p${index + 1}">Paragraph ${in
 // Blocks taller than half the desktop viewport, for edge scrolling: the
 // second starts below the first screen.
 const TALL = "marking/tall.md";
-const tallBlock = (name: string) => `\`\`\`text\n${Array.from({ length: 30 }, (_, index) => `block ${name} line ${index + 1}`).join("\n")}\n\`\`\``;
+const tallBlock = (name: string) => `\`\`\`text\n${Array.from({ length: 34 }, (_, index) => `block ${name} line ${index + 1}`).join("\n")}\n\`\`\``;
 const TALL_TEXT = `# Tall notes\n\nStart here.\n\n${["one", "two", "three", "four"].map(tallBlock).join("\n\n")}\n`;
 const TALL_HTML = "marking/tall.html";
 const TALL_HTML_TEXT = `<!doctype html>
@@ -820,7 +820,7 @@ for (const size of SIZES) {
       await leave();
       await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
       await expect(pickBar(page)).toBeHidden();
-      await expect(pickToggle(page)).toBeHidden();
+      await expect(pickToggle(page)).toBeDisabled();
 
       // Back returns to the opened file, and the picker with it.
       await press(page, page.locator("#html-linked-back"));
@@ -834,7 +834,7 @@ for (const size of SIZES) {
       await leave();
       await expect(page.locator("#html-linked-notice")).toContainText("outside the workspace");
       await expect(addButton(page)).toBeHidden();
-      await expect(pickToggle(page)).toBeHidden();
+      await expect(pickToggle(page)).toBeDisabled();
     });
 
     test("a page that leaves the workspace and comes straight back is not treated as outside it", async ({ page, request }) => {
@@ -971,7 +971,7 @@ for (const size of SIZES) {
       await expect(menu).toBeVisible();
       // The picker keeps the press from the page's own listeners; the menu
       // still sees it as a press outside and closes, as it does elsewhere.
-      await press(page, page.locator("#preview h1"));
+      await page.locator("#preview h1").tap({ position: { x: 8, y: 8 } });
       await expect(menu).toHaveCount(0);
       await expect(page.locator("#view-menu-button")).toHaveAttribute("aria-expanded", "false");
     });
@@ -1507,7 +1507,7 @@ test.describe("preview marking on an iPhone Duo", () => {
     await openFile(page, LONG);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
 
     // A phone-width pane has the View menu where the View control was.
     await expect(page.locator("#view-control")).toBeHidden();
@@ -1517,7 +1517,7 @@ test.describe("preview marking on an iPhone Duo", () => {
     await expectOverPreview(page, viewButton);
     await viewButton.tap();
     const menu = page.locator(".view-menu");
-    await expect(menu.getByRole("menuitemradio")).toHaveText(["Rendered", "Source", "Diff"].map(label => new RegExp(label)));
+    await expect(menu.getByRole("menuitemradio")).toHaveText(["Rendered", "Both", "Source", "Diff"].map(label => new RegExp(label)));
     await menu.getByRole("menuitemradio", { name: "Rendered" }).tap();
     await expect(menu).toHaveCount(0);
 

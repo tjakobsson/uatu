@@ -25,6 +25,7 @@ import {
   type ViewLayout,
   type ViewMode,
 } from "../shared/types";
+import { appBasePath } from "../shared/app-url";
 import { presentationLocalStorage } from "./presentation-storage";
 import { readSplitChoice, readSplitRatios } from "./split-layout";
 import type { DiscoveryState, RepositoryFreshness } from "../shared/document-updates";
@@ -70,22 +71,25 @@ export type PaneState = Record<PaneId, { visible: boolean; collapsed: boolean; h
 
 function defaultPaneState(): PaneState {
   return {
-    "change-overview": { visible: true, collapsed: false, height: 210 },
+    // No fixed heights: until the user sizes a pane, the stack gives it what
+    // its content needs and Files the rest (sidebar/panes.ts).
+    "change-overview": { visible: true, collapsed: false, height: null },
     // Hidden by default: search is opened on demand by ⇧⌘F, and a pane that
     // is empty until you ask it something should not take room from the tree.
-    search: { visible: false, collapsed: false, height: 260 },
+    search: { visible: false, collapsed: false, height: null },
     files: { visible: true, collapsed: false, height: null },
     // Hidden by default: the commit log is a sometimes-tool, not a
     // first-screen need — one toggle away in the panes menu. Stored pane
     // state always wins, so existing arrangements are untouched.
-    "git-log": { visible: false, collapsed: false, height: 120 },
+    "git-log": { visible: false, collapsed: false, height: null },
     // Hidden by default: plan usage already has the composer chip, and the
     // pane is the stay-on view for the reader who pins it from the readout.
-    // Tall enough for the plan line and the two base windows uncut; the
-    // per-model rows scroll.
-    usage: { visible: false, collapsed: false, height: 200 },
+    usage: { visible: false, collapsed: false, height: null },
   };
 }
+
+// Heights earlier versions stored as defaults, not as the user's choice.
+const FORMER_DEFAULT_HEIGHTS: Partial<Record<PaneId, number>> = { "change-overview": 210, search: 260, "git-log": 120, usage: 200 };
 
 // Reads the persisted pane layout, merging stored values over defaults.
 // Stored entries for pane ids that no longer exist (e.g. the retired
@@ -110,7 +114,8 @@ export function readPaneState(
       fallback[pane.id] = {
         visible: typeof value.visible === "boolean" ? value.visible : fallback[pane.id].visible,
         collapsed: typeof value.collapsed === "boolean" ? value.collapsed : fallback[pane.id].collapsed,
-        height: typeof value.height === "number" && Number.isFinite(value.height) ? value.height : null,
+        height: typeof value.height === "number" && Number.isFinite(value.height)
+          && value.height !== FORMER_DEFAULT_HEIGHTS[pane.id] ? value.height : null,
       };
     }
   } catch {
@@ -150,6 +155,41 @@ export function readActiveTabPreference(
     // Ignore storage failures (private mode, quota, etc.).
   }
   return "preview";
+}
+
+/** Whether this page load asks for a document, so touch mode shows Preview
+ *  rather than the last tab: a new visit to an address below the workspace's
+ *  root. A reload and a step through the history keep the tab, and so does a
+ *  Hub page's link back to where the user was (but not the Hub's login page,
+ *  which only stands in the way of the address). Restated by the pre-paint
+ *  script in index.html; boot-stamp.test.ts keeps the two in step. */
+export function opensDocumentAddress(load: {
+  url: string;
+  basePath: string;
+  referrer: string;
+  navigationType: string | undefined;
+}): boolean {
+  if (load.navigationType === "reload" || load.navigationType === "back_forward") return false;
+  try {
+    const url = new URL(load.url);
+    if (!url.pathname.startsWith(load.basePath) || url.pathname.length <= load.basePath.length) return false;
+    if (!load.referrer) return true;
+    const from = new URL(load.referrer);
+    return from.origin !== url.origin || from.pathname.startsWith(load.basePath) || from.pathname === "/login";
+  } catch {
+    return false;
+  }
+}
+
+/** The tab this page load starts on. */
+function readBootTab(): TouchTab {
+  if (typeof document !== "undefined" && typeof location !== "undefined" && opensDocumentAddress({
+    url: location.href,
+    basePath: appBasePath(),
+    referrer: document.referrer,
+    navigationType: (performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined)?.type,
+  })) return "preview";
+  return readActiveTabPreference();
 }
 
 function readStoredSplit<T>(key: string, read: (raw: string | null) => T): T {
@@ -208,10 +248,12 @@ export const appState = {
   // shape) or "split" (side-by-side inside the diff component). Distinct
   // from `viewLayout` — applies only when viewMode === "diff".
   diffStyle: readDiffStylePreference(safeLocalStorage()) as DiffStyle,
-  // Soft word-wrap for the preview. Single global preference applied to
-  // whichever view supports wrapping (Source and Diff); ignored in
-  // Rendered. Resolved on boot from localStorage; defaults to off.
-  wrap: readPreviewWrapPreference(safeLocalStorage()),
+  // Soft word-wrap for Source and Diff, as the reader chose it for prose and
+  // for code; null until then (preview/view-mode.ts, wrapsNow).
+  wrap: {
+    prose: readPreviewWrapPreference(safeLocalStorage(), "prose"),
+    code: readPreviewWrapPreference(safeLocalStorage(), "code"),
+  },
   scope: { kind: "folder" } as Scope,
   // Opaque hash of the unscoped corpus, from the server snapshot. The Search
   // pane compares it across snapshots to notice out-of-scope documents
@@ -225,7 +267,7 @@ export const appState = {
   // Touch mode's active tab surface. Meaningful only while the UI mode is
   // `touch`; desktop mode ignores it (and CSS keys every surface rule on
   // the mode attribute). Owned by shell/tab-bar.ts.
-  activeTab: readActiveTabPreference() as TouchTab,
+  activeTab: readBootTab(),
   // Touch mode's split view (shell/split.ts): the user's choice and divider
   // ratio for each arrangement, per device.
   touchSplitChoice: readStoredSplit(TOUCH_SPLIT_CHOICE_KEY, readSplitChoice),

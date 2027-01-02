@@ -156,7 +156,7 @@ describe("buildSwitcherRows", () => {
       "detached",
       "attached-elsewhere",
     ]);
-    expect(rows.map(r => r.label)).toEqual(["zsh", "vim", "htop", "ssh"]);
+    expect(rows.map(r => r.label)).toEqual(["1 · zsh", "2 · vim", "htop", "ssh"]);
   });
 
   it("offers selection for every terminal except the visible one", () => {

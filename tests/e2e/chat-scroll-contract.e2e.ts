@@ -1105,7 +1105,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
     }
   });
 
-  test(`${engine} ${touch ? "touch" : "desktop"} sending preserves the paused reading anchor through the streamed reply`, { tag: "@perf" }, async ({ launchBrowser, request, baseURL }, testInfo) => {
+  test(`${engine} ${touch ? "touch" : "desktop"} sending shows the message, and a reader who scrolls back up keeps their anchor through the streamed reply`, { tag: "@perf" }, async ({ launchBrowser, request, baseURL }, testInfo) => {
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL, hasTouch: touch, isMobile: touch,
       viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 } });
@@ -1113,6 +1113,15 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
       await request.post("/__e2e/reset");
       const { conversation } = await seed(request);
       const timeline = await open(page, request, engine, touch, false, "paused-send-anchor");
+      await pause(page, timeline, touch);
+      const input = page.locator("#chat-input");
+      await input.fill("Show me what I sent");
+      if (touch) await page.locator("#chat-send").tap();
+      else await input.press("Enter");
+      await expect(page.locator("#chat-items").getByText("Show me what I sent")).toBeInViewport();
+      await expect.poll(() => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+      await expect(page.locator("#chat-latest")).toBeHidden();
+      await frames(page, 24);
       await pause(page, timeline, touch);
       const anchor = await timeline.evaluate(el => {
         const top = el.getBoundingClientRect().top;
@@ -1132,12 +1141,6 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
       }, anchor.id);
       try {
         await frames(page);
-        const input = page.locator("#chat-input");
-        await input.fill("Send without losing my place");
-        if (touch) await page.locator("#chat-send").tap();
-        else await input.press("Enter");
-        await expect(page.locator("#chat-items")).toContainText("Send without losing my place");
-        await frames(page, 24);
         const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
         let sent: { id: string; createdAt: number } | undefined;
         await expect.poll(async () => {
@@ -1145,7 +1148,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
           expect(response.ok()).toBe(true);
           const snapshot = await response.json();
           sent = snapshot.items.find((item: { type: string; text?: string }) =>
-            item.type === "user_message" && item.text === "Send without losing my place");
+            item.type === "user_message" && item.text === "Show me what I sent");
           return !!sent;
         }).toBe(true);
         const replyId = "contract:paused-send-reply";
@@ -1169,9 +1172,9 @@ for (const engine of ["chromium", "webkit"] as const) for (const touch of [false
         const offsets = await trace.evaluate(state => { state.active = false; return state.offsets; });
         await saveEvidence(testInfo, evidenceName(engine, touch, false, "paused-send-anchor"), JSON.stringify({ anchor, offsets }));
         expect(offsets.length).toBeGreaterThan(0);
-        expect(offsets, "the reading anchor must survive submission and reply rendering").not.toContain(null);
+        expect(offsets, "the reading anchor must survive reply rendering").not.toContain(null);
         const drift = Math.max(...offsets.map(offset => Math.abs(offset! - anchor.offset)));
-        expect(drift, "sending and its streamed reply must not pull a paused reader to latest, even transiently").toBeLessThanOrEqual(2);
+        expect(drift, "a streamed reply must not pull a paused reader to latest, even transiently").toBeLessThanOrEqual(2);
         expect(await timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(2);
         await expect(latest).toBeVisible();
       } finally {

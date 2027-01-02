@@ -12,7 +12,7 @@
 import type { Serve } from "bun";
 import path from "node:path";
 
-import { ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "../chat/adapter/errors";
+import { ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageBeingEditedError, QueuedMessageEditEndedError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "../chat/adapter/errors";
 import { AttachmentStoreError } from "../chat/attachment-store";
 import { AgentLoginRequiredError, OperationOutcomeUnknownError, BackgroundTaskUnavailableError, InvalidQuestionAnswerError, ReleaseUnavailableError, ReversibleHistoryTargetError, ScheduledWakeupUnavailableError } from "../chat/provider";
 import { createWatchedVisualReader, VISUAL_CSP } from "../chat/visual-store";
@@ -28,6 +28,7 @@ import { ConversationNotFoundError } from "../chat/workspace";
 import { StreamLifecycleMetrics, type StreamOutcome } from "../debug/stream-metrics";
 import { getDocumentDiff } from "../document/diff";
 import { collectFileFacts } from "../document/file-facts";
+import { collectCommitFiles, commitRootPrefixes } from "../document/git-data";
 import {
   authProbeResponse,
   constantTimeEqual,
@@ -58,7 +59,7 @@ import {
   SESSION_WORKER_EVIDENCE_ROUTE,
 } from "../session-contract/paths";
 import { CHILD_POLICY_HEADER, CHAT_ACTION_BODY_BYTES, isChildPolicyAction, type readChildPolicyBootstrap } from "../session-contract/policy";
-import type { ChatActionContext } from "../chat/types";
+import type { ChatActionContext, QueueEdit } from "../chat/types";
 import { findDocument, isViewMode } from "../shared/types";
 import { parseWatchContext, type WatchContext } from "../shared/watch-context";
 import { documentErrorStatus, renderDocument } from "./render-dispatch";
@@ -422,7 +423,7 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
         if (!pending) {
           pending = collectFileFacts({ absolutePath: id, rootPath: roots[0]!.path }).then(facts => ({
             revision, generation, git: facts?.git,
-            gitState: facts?.git ? "ready" : session.getRepositories(context).some(repo => repo.status === "non-git" && repo.watchedRootIds.includes(doc.rootId)) ? "non-git" : "unavailable",
+            gitState: facts?.git ? "ready" : session.getRepositories(context).some(repo => (repo.status === "non-git" || repo.metadata?.noCommits) && repo.watchedRootIds.includes(doc.rootId)) ? "non-git" : "unavailable",
           }));
           provenance.set(key, pending);
           while (provenance.size > 128) provenance.delete(provenance.keys().next().value!);
@@ -492,6 +493,24 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
         if (!isAllowedOrigin(request.headers.get("origin"), new URL(request.url))) return new Response("Forbidden", { status: 403 });
         getSession().requestRepositoryRefresh();
         return Response.json({ ok: true }, { status: 202 });
+      },
+    },
+    // The files one commit of the Git Log changed, for its page.
+    [p("/api/repositories/commit")]: {
+      GET: async (request: Request) => {
+        const context = requestContext(request);
+        if (context instanceof Response) return context;
+        const { searchParams } = new URL(request.url);
+        const repository = getSession().getRepositories(context).find(candidate => candidate.id === searchParams.get("repository"));
+        const commit = repository?.commitLog.find(candidate => candidate.sha === searchParams.get("commit"));
+        if (!repository || !commit) return Response.json({ error: "commit not found" }, { status: 404 });
+        const [files, rootPrefixes] = await Promise.all([
+          collectCommitFiles(repository.rootPath, commit.sha),
+          commitRootPrefixes(repository, getSession().getStaticFilePolicy().entries),
+        ]);
+        return files
+          ? Response.json({ ...files, rootPrefixes }, { headers: { "cache-control": "no-store" } })
+          : Response.json({ error: "commit files could not be read" }, { status: 500 });
       },
     },
     [p("/api/document/diff")]: {
@@ -938,12 +957,13 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     // shortest time: what a page opened from an in-app "needs your answer"
     // notice selects (`?awaiting=1`). Workspace-local on purpose — the hub's
     // activity summary says only that something awaits, never which
-    // conversation — and bounded to the id: no question, title, or count.
+    // conversation — and bounded to ids: no question or title. The full list
+    // is what the conversation chooser marks.
     [p("/api/chat/awaiting")]: {
       GET: (request: Request) => authenticated(request) ?? run(async () => {
         const pending = deps.chatService.notificationFeed?.snapshot() ?? [];
         const newest = pending.reduce<(typeof pending)[number] | null>((best, item) => !best || item.createdAt >= best.createdAt ? item : best, null);
-        return { conversationId: newest?.conversationId ?? null };
+        return { conversationId: newest?.conversationId ?? null, conversationIds: [...new Set(pending.map(item => item.conversationId))] };
       }),
     },
     [p("/api/chat/status")]: {
@@ -1257,8 +1277,8 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
       POST: async (request: RouteRequest) => chatMutation(request, ["requestId", "text", "model", "mode", "variant", "attachments", "delivery"], async (id, body, context, operationReceipt) => {
         const requestId = bodyIdentity(body, "requestId");
         if (requestId instanceof Response) return requestId;
-        if (typeof body.text !== "string") return chatError(400, "text must be a string");
-        if (Buffer.byteLength(body.text) > CHAT_PROMPT_BYTES) return chatError(413, "text is too large");
+        const refused = refusePromptText(body.text);
+        if (refused) return refused;
         const model = parseModelSelection(body.model);
         if (model instanceof Response) return model;
         const mode = parseNameSelection(body.mode, "mode");
@@ -1276,7 +1296,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         if (attachments instanceof Response) return attachments;
         // Words or images: a message needs content, and an image-only prompt
         // is content (OpenCode admits empty text with files — verified live).
-        if (!body.text.trim() && !attachments?.length) return chatError(400, "text must not be empty");
+        if (!(body.text as string).trim() && !attachments?.length) return chatError(400, "text must not be empty");
         // How the message reaches a busy agent (opencode-v2-steering D5):
         // `steer` is honored only where the agent declares steering; the
         // workspace decides and reports what it did.
@@ -1425,6 +1445,17 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         if (delivery instanceof Response) return delivery;
         if (delivery === undefined) return chatError(400, "delivery must be steer or queue");
         return run(() => deps.chatService.changeDelivery(id, messageId, requestId, delivery, context, operationReceipt));
+      }),
+    },
+    // Edits a pending message where it stands: begin, then save or cancel.
+    [p("/api/chat/conversations/:conversationId/queue/:messageId/edit")]: {
+      POST: async (request: RouteRequest) => chatMutation(request, ["requestId", "action", "editId", "text", "attachments"], async (id, body) => {
+        const messageId = routeIdentity(request, "messageId");
+        if (messageId instanceof Response) return messageId;
+        const requestId = bodyIdentity(body, "requestId");
+        if (requestId instanceof Response) return requestId;
+        const edit = parseQueueEdit(body);
+        return edit instanceof Response ? edit : run(() => deps.chatService.editQueued(id, messageId, requestId, edit));
       }),
     },
     // Discards only a settled unknown admission's local record; never cancels or resends.
@@ -1722,6 +1753,7 @@ function normalizedChatError(error: unknown): Response {
   if (error instanceof ConversationNotFoundError) return chatError(404, "conversation not found");
   if (error instanceof HistoryChangedError) return chatError(409, error.message);
   if (error instanceof UnknownAgentError) return chatError(404, error.message);
+  if (error instanceof QueuedMessageBeingEditedError || error instanceof QueuedMessageEditEndedError) return chatError(409, error.message);
   if (error instanceof QueuedMessageNotHeldError) return chatError(409, error.message);
   // Its own code: the client says "too late" rather than "not held" (D7).
   if (error instanceof SteerAlreadyDeliveredError) return chatError(409, error.message, "steer-already-delivered");
@@ -1778,6 +1810,27 @@ function nextChatEvent<T>(
 
 function chatError(status: number, error: string, code?: string): Response {
   return Response.json({ error, ...(code ? { code } : {}) }, { status, headers: { "cache-control": "no-store" } });
+}
+
+function refusePromptText(value: unknown): Response | undefined {
+  if (typeof value !== "string") return chatError(400, "text must be a string");
+  return Buffer.byteLength(value) > CHAT_PROMPT_BYTES ? chatError(413, "text is too large") : undefined;
+}
+
+function parseQueueEdit(body: Record<string, unknown>): QueueEdit | Response {
+  if (body.action !== "begin" && body.action !== "save" && body.action !== "cancel") return chatError(400, "action must be begin, save or cancel");
+  const content = body.text !== undefined || body.attachments !== undefined;
+  if (body.action === "begin") return content || body.editId !== undefined ? chatError(400, "begin takes no edit") : { action: "begin" };
+  const editId = bodyIdentity(body, "editId");
+  if (editId instanceof Response) return editId;
+  if (body.action === "cancel") return content ? chatError(400, "cancel takes no content") : { action: "cancel", editId };
+  const refused = refusePromptText(body.text);
+  if (refused) return refused;
+  const attachments = parsePromptAttachments(body.attachments);
+  if (attachments instanceof Response) return attachments;
+  const text = body.text as string;
+  if (!text.trim() && !attachments) return chatError(400, "text must not be empty");
+  return { action: "save", editId, text, ...(attachments ? { attachments } : {}) };
 }
 
 function parseDelivery(value: unknown): MessageDelivery | undefined | Response {

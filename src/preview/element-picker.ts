@@ -23,7 +23,7 @@ import { startPicker, type Picker, type PickerViewport } from "./frame-bridge/pi
 import { describeElement, elementPath } from "./frame-bridge/selection";
 import { subscribeHtmlFrame } from "./html-frame";
 import { suppressAddToChat } from "./add-to-chat";
-import { addQuotes, markingActionLabel, markingTarget, onMarkingActionChange, onMarkingChange, pickerToggleLabel, type MarkingTarget } from "./marking";
+import { addQuotes, markingActionLabel, markingHasPlace, markingTarget, onMarkingActionChange, onMarkingChange, pickerToggleLabel, type MarkingTarget } from "./marking";
 
 type Session = {
   target: MarkingTarget;
@@ -71,11 +71,13 @@ function previewViewport(): PickerViewport {
 }
 
 function syncToggle(): void {
-  toggle.hidden = markingTarget() === null;
+  const target = markingTarget();
+  toggle.hidden = target === null && !markingHasPlace();
+  toggle.disabled = target === null;
   toggle.setAttribute("aria-pressed", String(session !== null));
   const label = pickerToggleLabel();
   toggle.setAttribute("aria-label", label);
-  toggle.title = label;
+  toggle.title = target ? label : "Only in a rendered document";
 }
 
 // The bar is centred over Preview (the screen, or its pane in a split) and
@@ -85,6 +87,7 @@ function syncToggle(): void {
 function placeConfirm(): void {
   const { left, right, bottom } = previewOverlayInsets();
   const sheet = document.querySelector<HTMLElement>('#preview-review-panel[data-presentation="sheet"]:not([hidden])');
+  confirmBar.toggleAttribute("data-narrow", document.querySelector<HTMLElement>(".preview-shell")?.dataset.pane === "narrow");
   confirmBar.style.left = `${left}px`;
   confirmBar.style.right = `${right}px`;
   confirmBar.style.bottom = `${bottom + (sheet ? sheet.getBoundingClientRect().height : 0) + 16}px`;

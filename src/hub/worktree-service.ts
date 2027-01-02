@@ -86,7 +86,7 @@ export function registeredFamilyOf(entry: Pick<WorkspaceEntry, "id" | "worktree"
 // registered children retain this id as their live credential/settings owner.
 export function assertNoRegisteredWorktreeDependents(registry: Pick<WorkspaceRegistry, "list">, workspaceId: string): void {
   if (registry.list().some(candidate => candidate.worktree?.parentWorkspaceId === workspaceId)) {
-    throw WorktreeOperationError.of("conflict", "Remove this repository's worktrees from Uatu first; they inherit its settings.");
+    throw WorktreeOperationError.of("conflict", "Remove this repository's worktrees from UatuCode first; they inherit its settings.");
   }
 }
 
@@ -180,7 +180,7 @@ export class WorktreeService {
       // With the folder gone, so is any `.git`: the Hub cannot tell a
       // repository from a plain docs folder, so it names neither.
       if (!capabilities.available && await folderPresence(source.path, { follow: true }) === "missing") {
-        throw notFound("This workspace's folder no longer exists, so Uatu cannot read it.");
+        throw notFound("This workspace's folder no longer exists, so UatuCode cannot read it.");
       }
       throw WorktreeOperationError.of("git-unsupported", capabilities.reason ?? "Worktree operations are unavailable on this Hub.");
     }
@@ -189,7 +189,7 @@ export class WorktreeService {
     if (context.kind === "indeterminate") {
       throw WorktreeOperationError.of("inventory-unavailable", `The repository could not be inspected: ${context.detail}`, { retry: "refresh" });
     }
-    if (context.bare) throw WorktreeOperationError.of("git-unsupported", "A bare repository cannot host Uatu worktree destinations.");
+    if (context.bare) throw WorktreeOperationError.of("git-unsupported", "A bare repository cannot host UatuCode worktree destinations.");
     const [inventory, refs] = await Promise.all([
       listWorktrees(source.path, { ...this.options.git, run: this.run }),
       listRefs(source.path, { ...this.options.git, run: this.run }),
@@ -459,7 +459,7 @@ export class WorktreeService {
         operationId,
         kind: "create",
         phase: "creating",
-        error: WorktreeOperationError.of("identity-uncertain", "The new checkout's identity could not be stamped. Its files are retained; reconcile it outside Uatu before retrying.", { retry: "refresh", phase: "creating" }).detail,
+        error: WorktreeOperationError.of("identity-uncertain", "The new checkout's identity could not be stamped. Its files are retained; reconcile it outside UatuCode before retrying.", { retry: "refresh", phase: "creating" }).detail,
       };
     }
     const inspection = await inspectCheckout(plan.destination, { ...this.options.git, run: this.run });
@@ -593,10 +593,10 @@ export class WorktreeService {
         if (checkout.main) throw WorktreeOperationError.of("invalid-input", "The main checkout is registered as the repository itself.");
         if (checkout.registered) throw WorktreeOperationError.of("conflict", "That checkout is already registered. Open it instead.", { retry: "open-existing" });
         if (checkout.ownership === "uncertain" || checkout.availability !== "present" || !inspection.identity) {
-          throw WorktreeOperationError.of("identity-uncertain", "Uatu cannot confirm this checkout's identity, so it was not registered.", { retry: "refresh" });
+          throw WorktreeOperationError.of("identity-uncertain", "UatuCode cannot confirm this checkout's identity, so it was not registered.", { retry: "refresh" });
         }
         if (checkout.branch === null) {
-          throw WorktreeOperationError.of("invalid-input", "A detached checkout has no branch to name it by. Check out a branch outside Uatu first.");
+          throw WorktreeOperationError.of("invalid-input", "A detached checkout has no branch to name it by. Check out a branch outside UatuCode first.");
         }
         // A tree Uatu created keeps the identity its provenance names; an
         // external tree is stamped now, so a replacement at its path is
@@ -683,8 +683,8 @@ export class WorktreeService {
     }
     if (!canDeleteWorktree(checkout)) {
       const error = checkout.ownership === "uncertain" || checkout.availability !== "present"
-        ? WorktreeOperationError.of("identity-uncertain", "Uatu cannot confirm this worktree's identity, so it will not delete it. Restore or verify it outside Uatu.")
-        : WorktreeOperationError.of("ownership-required", "Only a worktree Uatu created can be deleted. Remove it from Uatu instead; its files stay.");
+        ? WorktreeOperationError.of("identity-uncertain", "UatuCode cannot confirm this worktree's identity, so it will not delete it. Restore or verify it outside UatuCode.")
+        : WorktreeOperationError.of("ownership-required", "Only a worktree UatuCode created can be deleted. Remove it from UatuCode instead; its files stay.");
       return { ok: false, checkout, error: error.detail };
     }
     const safety = await inspectRemovalSafety({ run: this.run, checkoutPath: checkout.path, checkoutId: checkout.checkoutId, records: view.records });
@@ -722,7 +722,7 @@ export class WorktreeService {
         if (outcome?.kind === "removal-not-performed") {
           throw WorktreeOperationError.of("conflict", "The previous deletion did not remove the worktree. Refresh and review it before deleting again.", { retry: "refresh" });
         }
-        throw WorktreeOperationError.of("identity-uncertain", "Uatu cannot verify the previous deletion. Files and registration have been left unchanged by recovery. Reconcile the checkout outside Uatu, then refresh before attempting another deletion.", { retry: "none" });
+        throw WorktreeOperationError.of("identity-uncertain", "UatuCode cannot verify the previous deletion. Files and registration have been left unchanged by recovery. Reconcile the checkout outside UatuCode, then refresh before attempting another deletion.", { retry: "none" });
       }
       await this.options.assertOperationsAllowed?.();
       const view = await this.repositoryView(request.sourceWorkspaceId);
@@ -754,7 +754,7 @@ export class WorktreeService {
     const unacknowledged = localDataRefusal(preflight.localData, request.localDataFingerprint, "preflight");
     if (unacknowledged) return refuse(unacknowledged, "preflight");
     if (preflight.requiresStop && request.stop !== true) {
-      return refuse(WorktreeOperationError.of("conflict", "This worktree is running. Choose Stop and delete to stop its Uatu sessions first. Nothing was removed.", { retry: "retry-delete", phase: "preflight" }), "preflight");
+      return refuse(WorktreeOperationError.of("conflict", "This worktree is running. Choose Stop and delete to stop its UatuCode sessions first. Nothing was removed.", { retry: "retry-delete", phase: "preflight" }), "preflight");
     }
     const context = await repositoryContext(checkout.path, { ...this.options.git, run: this.run });
     if (context.kind !== "checkout" || context.identity.checkoutId !== checkout.checkoutId || context.main) {
@@ -879,7 +879,7 @@ export class WorktreeService {
       });
       if (outcome.status === "needs-stop") {
         await clear();
-        return refuse(WorktreeOperationError.of("conflict", "This worktree started running. Choose Stop and delete to stop its Uatu sessions first. Nothing was removed.", { retry: "retry-delete", phase: "fencing" }), "fencing");
+        return refuse(WorktreeOperationError.of("conflict", "This worktree started running. Choose Stop and delete to stop its UatuCode sessions first. Nothing was removed.", { retry: "retry-delete", phase: "fencing" }), "fencing");
       }
       // The registration is gone with the files, so the reported checkout
       // carries no workspace id: `registered` and `workspaceId` are one fact
@@ -897,7 +897,7 @@ export class WorktreeService {
         }).catch(() => undefined);
       }
       if (progress.phase === "stopping" && !(error instanceof WorktreeOperationError)) {
-        return refuse(WorktreeOperationError.of("stop-failed", "Its Uatu sessions could not be stopped, so nothing was removed.", { retry: "retry-delete", phase: "stopping" }), "stopping");
+        return refuse(WorktreeOperationError.of("stop-failed", "Its UatuCode sessions could not be stopped, so nothing was removed.", { retry: "retry-delete", phase: "stopping" }), "stopping");
       }
       return refuse(error, progress.phase);
     }
@@ -929,13 +929,13 @@ export class WorktreeService {
   async forget(user: string, request: WorktreeForgetRequest): Promise<WorktreeOperationResult> {
     const operationId = this.newOperationId();
     const refuse = (error: unknown): WorktreeOperationResult => ({
-      ok: false, operationId, kind: "forget", error: toWorktreeError(error, "The workspace could not be removed from Uatu. Nothing changed."),
+      ok: false, operationId, kind: "forget", error: toWorktreeError(error, "The workspace could not be removed from UatuCode. Nothing changed."),
     });
     void user;
     try {
       const { sessions } = this.options;
       if (!this.options.unregister || !sessions.runWithSessionsStopped || !sessions.isStarting) {
-        throw WorktreeOperationError.of("internal", "Removing a worktree from Uatu is unavailable on this Hub.");
+        throw WorktreeOperationError.of("internal", "Removing a worktree from UatuCode is unavailable on this Hub.");
       }
       const entry = this.options.registry.byId(request.reference);
       if (!entry) throw WorktreeOperationError.of("not-found", "That workspace is not registered. Refresh and try again.", { retry: "refresh" });
@@ -960,12 +960,12 @@ export class WorktreeService {
         await this.options.unregister!(entry.id);
       });
       if (outcome.status === "needs-stop") {
-        throw WorktreeOperationError.of("conflict", "Stop this workspace before removing it from Uatu. Nothing changed.");
+        throw WorktreeOperationError.of("conflict", "Stop this workspace before removing it from UatuCode. Nothing changed.");
       }
       return { ok: true, operationId, kind: "forget", phase: "complete", registered: false, started: false };
     } catch (error) {
       if (error instanceof AggregateError) {
-        return refuse(WorktreeOperationError.of("stop-failed", "Its Uatu sessions could not be stopped, so it was not removed from Uatu.", { retry: "none" }));
+        return refuse(WorktreeOperationError.of("stop-failed", "Its UatuCode sessions could not be stopped, so it was not removed from UatuCode.", { retry: "none" }));
       }
       return refuse(error);
     }
@@ -981,10 +981,10 @@ export class WorktreeService {
     if (!entry?.worktree) return;
     const inspection = await inspectCheckout(entry.path, { ...this.options.git, run: this.run });
     if (!inspection.present) {
-      throw WorktreeOperationError.of("identity-uncertain", "This worktree's folder is missing. Restore it outside Uatu, then refresh; nothing will be recreated.", { retry: "refresh" });
+      throw WorktreeOperationError.of("identity-uncertain", "This worktree's folder is missing. Restore it outside UatuCode, then refresh; nothing will be recreated.", { retry: "refresh" });
     }
     if (!inspection.identityReadable || inspection.identity?.checkoutId !== entry.worktree.checkoutId || inspection.identity.repositoryId !== entry.worktree.repositoryId) {
-      throw WorktreeOperationError.of("identity-uncertain", "This worktree's folder now holds a different checkout. Resolve it outside Uatu before starting.", { retry: "refresh" });
+      throw WorktreeOperationError.of("identity-uncertain", "This worktree's folder now holds a different checkout. Resolve it outside UatuCode before starting.", { retry: "refresh" });
     }
   }
 

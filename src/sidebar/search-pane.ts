@@ -15,14 +15,21 @@ import {
   countMatches,
   describeSearchSummary,
   displayLine,
+  hitIdentity,
   mergeResult,
+  parseRememberedSearch,
   replaceResultsMarkup,
   shouldDispatch,
+  type SearchSummaryState,
+  type SearchToggles,
 } from "./search-model";
-import { setSidebarCollapsed } from "./shell";
+import { closeSidebarDrawer, setSidebarCollapsed } from "../shell/sidebar-visibility";
 import { revealFilesSurface } from "../shell/tab-bar";
-import { revealPane } from "./panes";
-import { openSearchResult } from "./search-open";
+import { attachOverflowCue, syncOverflowCue } from "../shared/overflow-cue";
+import { detectIsMac } from "../terminal/clipboard";
+import { paneCollapsed, releaseFilesRequest, revealPane, schedulePaneHeightNormalization, syncPaneDom } from "./panes";
+import { clearSearchReveal, openSearchResult } from "./search-open";
+import { presentationSessionStorage } from "../shell/presentation-storage";
 import { isDocumentVisible } from "../shared/file-visibility";
 
 const queryInputMaybe = document.querySelector<HTMLInputElement>("#search-query");
@@ -60,9 +67,7 @@ const regexToggle: HTMLButtonElement = regexToggleMaybe;
 // and reads files, so the cost of a wasted keystroke is much higher.
 const SEARCH_DEBOUNCE_MS = 250;
 
-type Toggles = { caseSensitive: boolean; wholeWord: boolean; regex: boolean };
-
-let toggles: Toggles = { caseSensitive: false, wholeWord: false, regex: false };
+let toggles: SearchToggles = { caseSensitive: false, wholeWord: false, regex: false };
 let results: SearchFileResult[] = [];
 let running = false;
 let truncated = false;
@@ -163,9 +168,12 @@ async function runSearch(): Promise<void> {
   resultsUnscopedFingerprint = appState.unscopedFingerprint;
   resultsOwnership = currentOwnership();
   observedShowIgnored = appState.showIgnored;
+  restoredSweepOwed = false;
+  rememberSearch();
 
   if (!shouldDispatch(query)) {
     running = false;
+    clearSearchReveal();
     render();
     return;
   }
@@ -340,6 +348,7 @@ function render(): void {
     truncated,
     error: patternError,
     failed: requestFailed,
+    pending: restoredSweepOwed,
   });
   summaryElement.textContent = summary.label;
   summaryElement.dataset.state = summary.state;
@@ -349,6 +358,88 @@ function render(): void {
   renderScope();
   renderNotice();
   renderResults();
+  syncCompact(summary.state);
+  syncOverflowCue(resultsElement);
+}
+
+// Without results the pane takes only its field, and Files the height. While
+// a new sweep has found nothing yet, the pane keeps the size it has.
+function syncCompact(state: SearchSummaryState): void {
+  const pane = resultsElement.closest<HTMLElement>("[data-pane-id]");
+  if (!pane) return;
+  const compact = state === "searching" ? pane.hasAttribute("data-compact") : results.length === 0;
+  if (compact !== pane.hasAttribute("data-compact")) {
+    pane.toggleAttribute("data-compact", compact);
+    syncPaneDom();
+    schedulePaneHeightNormalization();
+  } else if (compact) {
+    // A notice or the scope line changes what the field needs.
+    schedulePaneHeightNormalization();
+  }
+}
+
+// The result opened last, by its file and place in it, so its row stays marked
+// however often the list is rendered again.
+let openedHit: string | null = null;
+
+// What was searched for is kept for this workspace's page session, so that
+// coming back from another workspace shows it again. The question only: the
+// results are searched for anew, and no file's text is stored.
+const SEARCH_KEY = "uatu:search";
+let restoredSweepOwed = false;
+
+function rememberSearch(): void {
+  try {
+    if (!queryInput.value) presentationSessionStorage()?.removeItem(SEARCH_KEY);
+    else presentationSessionStorage()?.setItem(SEARCH_KEY, JSON.stringify({ query: queryInput.value, toggles, allRoots: searchAllRoots, openedHit }));
+  } catch {
+    // Storage full or refused: the search is only not remembered.
+  }
+}
+
+function restoreSearch(): void {
+  let raw: string | null = null;
+  try {
+    raw = presentationSessionStorage()?.getItem(SEARCH_KEY) ?? null;
+  } catch {
+    // Storage refused: nothing was remembered.
+  }
+  const kept = parseRememberedSearch(raw);
+  if (!kept) return;
+  queryInput.value = kept.query;
+  toggles = kept.toggles;
+  searchAllRoots = kept.allRoots;
+  openedHit = kept.openedHit;
+  restoredSweepOwed = true;
+}
+
+// Once the index is complete and the pane is on screen.
+function runRestoredSweep(): void {
+  if (!restoredSweepOwed || appState.discovery.status !== "ready" || !documentIndexKnown()
+    || !appState.panes.search.visible || paneCollapsed("search")) return;
+  void runSearch().then(showOpenedHit);
+}
+
+function documentIndexKnown(): boolean {
+  return documentIndex.epoch !== null || appState.roots.length > 0;
+}
+
+function syncOpenedHit(): void {
+  for (const hit of resultsElement.querySelectorAll(".search-hit")) {
+    hit.setAttribute("aria-selected", String(hitIdentity(hit) === openedHit));
+  }
+}
+
+// The opened row is whole and clear of the fade at the list's end: a press on
+// one cut off there moves the list by what was missing, and no further.
+function showOpenedHit(): void {
+  const hit = resultsElement.querySelector<HTMLElement>('.search-hit[aria-selected="true"]');
+  if (!hit || resultsElement.clientHeight === 0) return;
+  const list = resultsElement.getBoundingClientRect();
+  const row = hit.getBoundingClientRect();
+  const fade = parseFloat(getComputedStyle(resultsElement).scrollPaddingBottom) || 0;
+  if (row.top < list.top) resultsElement.scrollTop += row.top - list.top;
+  else if (row.bottom > list.bottom - fade) resultsElement.scrollTop += Math.ceil(row.bottom - list.bottom + fade);
 }
 
 function renderResults(): void {
@@ -388,7 +479,9 @@ function renderResults(): void {
             // wrong wherever a toggle excludes a literal occurrence — a
             // whole-word `cat` in `catapult cat` is match one but literal two.
             ` data-match="${escapeHtmlAttribute(matchText)}" data-occurrence="${match.ordinal}"` +
-            ` data-total="${match.literalTotal}">` +
+            ` data-total="${match.literalTotal}"` +
+            // A hit read on its own says which file it is in.
+            ` aria-label="${escapeHtmlAttribute(`${displayPath}, line ${match.line}: ${line.text.trim()}`)}">` +
             `<span class="search-hit-line">${match.line}</span>` +
             `<span class="search-hit-text">${lead}${before}<mark>${hit}</mark>${after}${tail}</span>` +
             `</button>`
@@ -398,7 +491,7 @@ function renderResults(): void {
       return (
         `<div class="search-file">` +
         `<div class="search-file-path" title="${escapeHtml(displayPath)}">` +
-        `${escapeHtml(displayPath)}` +
+        `<span class="search-file-name"><bdi dir="ltr">${escapeHtml(displayPath)}</bdi></span>` +
         `<span class="search-file-count">${result.matches.length}</span>` +
         `</div>${rows}</div>`
       );
@@ -406,6 +499,7 @@ function renderResults(): void {
     .join("");
   // Keeps the keyboard-focused hit across re-renders (see replaceResultsMarkup).
   replaceResultsMarkup(resultsElement, html, document.activeElement)?.focus({ preventScroll: true });
+  syncOpenedHit();
 }
 
 // Widened results can reference roots outside the scoped `appState.roots`,
@@ -415,16 +509,22 @@ function rootLabelFor(rootId: string): string {
   return root?.label ?? rootId.split("/").filter(Boolean).pop() ?? rootId;
 }
 
-function toggleOption(key: keyof Toggles): void {
+function toggleOption(key: keyof SearchToggles): void {
   toggles = { ...toggles, [key]: !toggles[key] };
   void runSearch();
   queryInput.focus();
 }
 
+// What had focus when the search was opened.
+let searchOrigin: HTMLElement | null = null;
+
 // Open the pane if hidden or collapsed and put the cursor in the query box.
 // Other panes' persisted state is left alone — revealing search must not
 // rearrange the sidebar the user set up.
 export function openSearchPane(seed?: string): void {
+  let origin = document.activeElement;
+  while (origin?.shadowRoot?.activeElement) origin = origin.shadowRoot.activeElement;
+  if (origin instanceof HTMLElement && !origin.closest('[data-pane-id="search"]')) searchOrigin = origin === document.body ? null : origin;
   // The Files tab first, in touch mode: only the active tab's surface renders,
   // so the sidebar is `display: none` whatever its collapsed state. This is
   // the same argument the `setSidebarCollapsed(false)` below already makes —
@@ -461,6 +561,7 @@ export function syncSearchScope(): void {
 // The sidebar calls this during presentation changes; the shell can also call
 // it immediately after assigning showIgnored, before any asynchronous refresh.
 export function reconcileSearchVisibility(): void {
+  runRestoredSweep();
   const preferenceChanged = observedShowIgnored !== appState.showIgnored;
   observedShowIgnored = appState.showIgnored;
   const corpusChanged = resultsOwnership !== null && !ownsCurrentCorpus();
@@ -584,16 +685,60 @@ export function noteSearchCorpusChange(): void {
 
 // Boot-time wiring. Called once by app.ts.
 export function initSearchPane(): void {
-  queryInput.addEventListener("input", scheduleSearch);
+  attachOverflowCue([resultsElement]);
+  for (const opener of document.querySelectorAll<HTMLButtonElement>("#sidebar-search, #rail-search")) {
+    if (detectIsMac()) {
+      opener.title = "Search in files (⇧⌘F)";
+      opener.setAttribute("aria-keyshortcuts", "Meta+Shift+F");
+    }
+    opener.addEventListener("click", () => openSearchPane());
+  }
+  queryInput.addEventListener("input", () => {
+    if (!shouldDispatch(queryInput.value)) clearSearchReveal();
+    // Searching again: the results get their room back.
+    releaseFilesRequest();
+    scheduleSearch();
+  });
+  const clearSearch = () => {
+    inFlight?.abort();
+    if (debounceHandle !== null) window.clearTimeout(debounceHandle);
+    debounceHandle = null;
+    queryInput.value = "";
+    openedHit = null;
+    void runSearch();
+    queryInput.focus();
+  };
+  document.querySelector("#search-clear")!.addEventListener("click", clearSearch);
+  // Hidden, the pane no longer explains the mark it left in the Preview.
+  const pane = queryInput.closest<HTMLElement>("[data-pane-id]")!;
+  new MutationObserver(() => { if (pane.hidden) clearSearchReveal(); }).observe(pane, { attributes: true, attributeFilter: ["hidden"] });
+  restoreSearch();
   queryInput.addEventListener("keydown", event => {
     if (event.key === "Escape") {
+      // As in the filename filter: the query first, then the field, back to
+      // where the search was opened from. A drawer closes with it: the rail it
+      // was opened from takes focus only once it is uncovered.
       event.preventDefault();
-      queryInput.blur();
+      if (event.isComposing) return;
+      if (queryInput.value) {
+        clearSearch();
+        return;
+      }
+      const drawer = closeSidebarDrawer();
+      if (searchOrigin?.isConnected && searchOrigin.getClientRects().length > 0) searchOrigin.focus({ preventScroll: true });
+      else if (drawer) document.getElementById("sidebar-expand")?.focus({ preventScroll: true });
+      else queryInput.blur();
       return;
     }
+    const first = resultsElement.querySelector<HTMLButtonElement>(".search-hit");
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      resultsElement.querySelector<HTMLButtonElement>(".search-hit")?.focus();
+      first?.focus();
+    } else if (event.key === "Enter" && first && debounceHandle === null && !event.isComposing) {
+      // Not while a newer query is still waiting to be sent: the rows are
+      // the previous one's.
+      event.preventDefault();
+      activate(first);
     }
   });
   caseToggle.addEventListener("click", () => toggleOption("caseSensitive"));
@@ -619,7 +764,8 @@ export function initSearchPane(): void {
     activate(hit);
   });
 
-  // Arrow keys walk the flat list of hits; Enter opens the focused one.
+  // Arrow keys, Home, End and the page keys walk the flat list of hits; Enter
+  // opens the focused one. None of them scrolls the list away from it.
   resultsElement.addEventListener("keydown", event => {
     const hits = [...resultsElement.querySelectorAll<HTMLButtonElement>(".search-hit")];
     const index = hits.indexOf(document.activeElement as HTMLButtonElement);
@@ -631,6 +777,19 @@ export function initSearchPane(): void {
         return;
       }
       hits[Math.min(next, hits.length - 1)]?.focus();
+      return;
+    }
+    if (["Home", "End", "PageUp", "PageDown"].includes(event.key) && index >= 0) {
+      event.preventDefault();
+      const page = Math.max(1, Math.floor(resultsElement.clientHeight / hits[index]!.offsetHeight) - 1);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? hits.length - 1 : index + (event.key === "PageDown" ? page : -page);
+      hits[Math.max(0, Math.min(next, hits.length - 1))]!.focus();
+      return;
+    }
+    // Back to the field, which keeps the query: a search is dearer than a filter.
+    if (event.key === "Escape") {
+      event.preventDefault();
+      queryInput.focus();
       return;
     }
     if (event.key === "Enter" && index >= 0) {
@@ -652,6 +811,10 @@ function activate(hit: HTMLElement): void {
     return;
   }
   if (!results.some(result => result.documentId === documentId && result.rootId === hit.dataset.rootId && resultIsVisible(result))) return;
+  openedHit = hitIdentity(hit);
+  syncOpenedHit();
+  showOpenedHit();
+  rememberSearch();
   // A row whose file changed since the sweep carries an ordinal captured
   // from the old content. The same literal may still occur the same number
   // of times with everything moved, so the reveal's count check cannot tell

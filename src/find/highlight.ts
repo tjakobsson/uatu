@@ -8,6 +8,7 @@
 // of that. Ranges paint over the document without touching it.
 
 import { scrollportRect } from "../shell/preview-scroll-root";
+import { keepInView, readingPlaced } from "../shell/reading-anchor";
 
 const ALL_MATCHES = "uatu-find-match";
 const CURRENT_MATCH = "uatu-find-current";
@@ -96,10 +97,19 @@ function ensureHighlights(): boolean {
   return true;
 }
 
+let paintedListener: (() => void) | null = null;
+
+/** Told whenever other matches are painted, or none are any more. */
+export function onHighlightsPainted(listener: () => void): void {
+  paintedListener = listener;
+}
+
 // Paint `ranges`, marking the one at `currentIndex` as current. Replaces any
 // previous paint — there is no incremental update, because the ranges are
 // rebuilt from scratch whenever the query or the document changes anyway.
 export function paintMatches(ranges: Range[], currentIndex: number): void {
+  paintedListener?.();
+  keepInView(ranges[currentIndex] ?? null);
   if (!ensureHighlights()) {
     return;
   }
@@ -118,36 +128,62 @@ export function paintMatches(ranges: Range[], currentIndex: number): void {
 // Remove every highlight. Leaves no residue: the highlights stay registered
 // but empty, so nothing is painted and no markup was ever added to undo.
 export function clearHighlights(): void {
+  paintedListener?.();
+  keepInView(null);
   allMatches?.clear();
   currentMatch?.clear();
 }
 
-// Fraction of the viewport to leave above a revealed match. Slightly above
-// centre reads better than dead centre — the match keeps its following
-// context in view, which is usually what you want to read next.
-const REVEAL_BIAS = 0.4;
+// Fraction of the visible area to leave above a revealed match. Above centre
+// reads better than dead centre: the match keeps its following context in
+// view, which is usually what you want to read next.
+const REVEAL_BIAS = 1 / 3;
 
 // Compute the vertical scroll delta needed to bring `range` comfortably into
 // view inside `container`. Returns `null` for a collapsed/unrendered range,
 // `0` when the range is already inside the visible band, or the signed pixel
-// delta to add to `container.scrollTop`.
-export function revealRangeDelta(range: Range, container: HTMLElement): number | null {
+// delta to add to `container.scrollTop`. `room` is the share of the visible
+// area below the match without which it does not count as in view.
+export function revealRangeDelta(range: Range, container: HTMLElement, room = 0): number | null {
   const rect = range.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) {
     return null;
   }
   const view = scrollportRect(container);
-  // `scroll-padding-top` on the container reserves room for the sticky
-  // preview header; honour it so a revealed match never lands underneath.
-  const paddingTop = Number.parseFloat(
-    getComputedStyle(container).scrollPaddingTop || "0",
-  ) || 0;
+  // The container's `scroll-padding` reserves room for the sticky preview
+  // header and touch mode's tab bar; honour it so a revealed match never lands
+  // underneath either.
+  const style = getComputedStyle(container);
+  const paddingTop = Number.parseFloat(style.scrollPaddingTop) || 0;
+  const paddingBottom = Number.parseFloat(style.scrollPaddingBottom) || 0;
   const topLimit = view.top + paddingTop;
-  if (rect.top >= topLimit && rect.bottom <= view.bottom) {
+  const usable = view.height - paddingTop - paddingBottom;
+  if (rect.top >= topLimit && rect.bottom <= view.bottom - paddingBottom - usable * room) {
     return 0;
   }
-  const usable = view.height - paddingTop;
   return rect.top - topLimit - (usable - rect.height) * REVEAL_BIAS;
+}
+
+// Room kept beside a match that was past the edge of its block.
+const SIDE_ROOM_PX = 48;
+
+// A line that is not wrapped goes on past the edge of its block, and a match
+// there is no more in view for its line being so. Every box between the match
+// and `container` that scrolls sideways is moved to it.
+function revealSideways(range: Range, container: HTMLElement): void {
+  let node: Node | null = range.startContainer;
+  while (node && node !== container) {
+    if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) {
+      const match = range.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      const [left, right] = [box.left + node.clientLeft, box.left + node.clientLeft + node.clientWidth];
+      // Back at the line's start (its number is there) where the match shows.
+      if (match.right + node.scrollLeft <= right - SIDE_ROOM_PX / 2) node.scrollLeft = 0;
+      else if (match.right > right) node.scrollLeft += Math.min(match.right - right + SIDE_ROOM_PX, match.left - left);
+      else if (match.left < left) node.scrollLeft -= left - match.left + SIDE_ROOM_PX;
+    }
+    node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : null);
+  }
 }
 
 // Scroll `container` so `range` is comfortably in view, and do nothing when it
@@ -159,10 +195,12 @@ export function revealRangeDelta(range: Range, container: HTMLElement): number |
 // (see shell/preview-scroll-root). It used to be `.preview-shell`
 // unconditionally, which is right on desktop and a silent no-op in touch mode
 // and the ≤900px stacked layout, where the page scrolls instead (#181).
-export function revealRange(range: Range, container: HTMLElement): void {
-  const delta = revealRangeDelta(range, container);
+export function revealRange(range: Range, container: HTMLElement, room = 0): void {
+  revealSideways(range, container);
+  const delta = revealRangeDelta(range, container, room);
   if (delta === null || delta === 0) {
     return;
   }
   container.scrollTop += delta;
+  readingPlaced();
 }

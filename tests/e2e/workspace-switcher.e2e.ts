@@ -60,18 +60,18 @@ test.describe("desktop", () => {
     await expect(menu(page)).toHaveAttribute("role", "dialog");
     await expect(page.locator("#switcher-status")).toHaveText(/Working in\s*atlas\s*·\s*main/);
 
-    // Checkouts: one labelled group per repository, this one first; the
-    // checkout you are in is the status card, not a row.
+    // Checkouts: one labelled group per repository, the one with a
+    // running checkout first; the checkout you are in is the status card, not a row.
     const groups = page.locator("#switcher-checkouts > .switcher-repo-group");
     await expect(groups).toHaveCount(2);
-    await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas", "beacon"]);
+    await expect(groups.locator(".switcher-repo-heading")).toHaveText(["beacon", "atlas"]);
     for (const group of await groups.all()) {
       await expect(group).toHaveAttribute("role", "group");
       await expect(group).toHaveAttribute("aria-label", (await group.locator(".switcher-repo-heading").innerText()).trim());
     }
-    expect(await lineOne(groups.nth(0).locator("[role=option]"))).toEqual(["feature/alpha", "fix/pane-heights"]);
-    expect(await lineOne(groups.nth(1).locator("[role=option]"))).toEqual(["beacon", "feat/search"]);
-    await expect(groups.nth(0).locator('[data-workspace-id="feature-alpha"]')).toHaveAccessibleName("feature/alpha, Stopped. Start and go to checkout");
+    expect(await lineOne(groups.nth(0).locator("[role=option]"))).toEqual(["beacon", "feat/search"]);
+    expect(await lineOne(groups.nth(1).locator("[role=option]"))).toEqual(["feature/alpha", "fix/pane-heights"]);
+    await expect(groups.nth(1).locator('[data-workspace-id="feature-alpha"]')).toHaveAccessibleName("feature/alpha, Stopped. Start and go to checkout");
     // + New belongs to this repository.
     await expect(page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas" })).toBeVisible();
 
@@ -80,6 +80,78 @@ test.describe("desktop", () => {
     await expect(page.locator("#switcher-footer").getByRole("link", { name: "Settings" })).toBeVisible();
     await expect(menu(page).getByText("Sign out", { exact: true })).toHaveCount(0);
     await captureScreenshot(page, testInfo, "switcher-desktop-open");
+  });
+
+  test("the chip and the touch button name the workspace first, then its branch; a long name is cut", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const long = "atlas-documentation-for-the-payments-platform-team";
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string }[] };
+      for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.displayName = long;
+      await route.fulfill({ response: answer, json: state });
+    });
+    await page.reload();
+    const chip = page.locator("#hub-toggle");
+    await expect(chip.locator(".hub-toggle-name")).toHaveText(long);
+    await expect(chip.locator(".hub-toggle-branch")).toHaveText("main");
+    await expect(chip).toHaveAttribute("title", `Switch. Working in ${long}, main.`);
+    // The name is cut, and the branch stays on the chip beside it.
+    const boxes = await chip.evaluate(element => {
+      const box = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
+      const name = element.querySelector<HTMLElement>(".hub-toggle-name")!;
+      return { chip: element.getBoundingClientRect().right, branch: box(".hub-toggle-branch").right, branchWidth: box(".hub-toggle-branch").width, cut: name.scrollWidth > name.clientWidth };
+    });
+    expect(boxes.cut).toBe(true);
+    expect(boxes.branchWidth).toBeGreaterThan(20);
+    expect(boxes.branch).toBeLessThanOrEqual(boxes.chip);
+    // A read still under way would fail with the page it is for.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("a long branch is cut in its middle and leaves the workspace its name, on the card and the chip", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const branch = "feature/a-branch-name-that-goes-on-for-much-longer-than-any-card-could-ever-show/final";
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; branch?: string }[] };
+      for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.branch = branch;
+      await route.fulfill({ response: answer, json: state });
+    });
+    await page.reload();
+    await expect(page.locator("#hub-toggle .hub-toggle-branch")).toHaveText(branch);
+    await page.locator("#hub-toggle").click();
+    const value = page.locator(".switcher-status-value");
+    await expect(value).toHaveAttribute("title", `atlas · ${branch}`);
+    for (const cut of ["#hub-toggle .hub-toggle-branch", ".switcher-status-branch"]) {
+      const parts = await page.locator(cut).evaluate(element => {
+        const [head, tail] = [...element.children] as HTMLElement[], box = element.parentElement!.closest("button, .switcher-status-value")!.getBoundingClientRect();
+        return { headCut: head!.scrollWidth > head!.clientWidth, tail: tail!.textContent, tailIn: tail!.getBoundingClientRect().right <= box.right + 1 };
+      });
+      expect(parts, cut).toEqual({ headCut: true, tail: "ow/final", tailIn: true });
+    }
+    expect(await page.locator(".switcher-status-repo").evaluate(name => name.scrollWidth <= name.clientWidth)).toBe(true);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("searching preselects the first match, visibly and accessibly, and Enter opens it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page);
+    // Nothing is preselected before the user searches.
+    await expect(search(page)).not.toHaveAttribute("aria-activedescendant");
+    await search(page).fill("beacon");
+    const first = checkoutRows(page).first();
+    await expect(first).toHaveAttribute("aria-selected", "true");
+    await expect(first).toHaveClass(/is-active/);
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", (await first.getAttribute("id"))!);
+    await search(page).fill("");
+    await expect(search(page)).not.toHaveAttribute("aria-activedescendant");
+    await search(page).fill("beacon");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(`${hub.origin}/s/beacon/`);
   });
 
   test("a branch that shares its repository's name still follows it on the card and the chip", async ({ hub, hubContext }) => {
@@ -108,6 +180,8 @@ test.describe("desktop", () => {
     const rail = page.locator("#rail-switcher");
     await expect(rail).toBeVisible();
     await expect(rail).toHaveAccessibleName("Switch. Working in atlas, main.");
+    await expect(rail.locator(".rail-label")).toHaveText("atlas");
+    await expect(page.locator("#rail-connection")).toHaveAttribute("title", "Connected to the UatuCode backend");
     await expect(rail).toHaveAttribute("aria-haspopup", "dialog");
     await expect(rail).toHaveAttribute("aria-controls", "hub-menu");
 
@@ -152,12 +226,12 @@ test.describe("desktop", () => {
     expect(await lineOne(checkoutRows(page))).toEqual(["beacon", "feat/search"]);
 
     await search(page).fill("feat");
-    expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "feat/search"]);
+    expect(await lineOne(checkoutRows(page))).toEqual(["feat/search", "feature/alpha"]);
 
     // A state word: the stopped worktrees, each under its heading.
     await search(page).fill("stopped");
-    await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["atlas", "beacon"]);
-    expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "fix/pane-heights", "feat/search"]);
+    await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["beacon", "atlas"]);
+    expect(await lineOne(checkoutRows(page))).toEqual(["feat/search", "feature/alpha", "fix/pane-heights"]);
 
     await expect(search(page)).toHaveAttribute("aria-expanded", "true");
 
@@ -189,9 +263,9 @@ test.describe("desktop", () => {
     await expect(checkoutRows(page)).toHaveCount(4);
     // The listbox owns only options and their repository groups; each row's
     // More actions button is a control outside it, still in the dialog.
-    expect(await expectListboxOwnsOnlyOptions(page.getByRole("listbox", { name: "Checkouts" }))).toContain("group");
+    expect(await expectListboxOwnsOnlyOptions(page.getByRole("listbox", { name: "Other workspaces" }))).toContain("group");
     await expect(menu(page).getByRole("button", { name: /^More actions for / })).toHaveCount(3);
-    const expected = ["switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights", "switcher-checkout-beacon", "switcher-checkout-feat-search"];
+    const expected = ["switcher-checkout-beacon", "switcher-checkout-feat-search", "switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights"];
     for (const id of expected) {
       await page.keyboard.press("ArrowDown");
       await expect(search(page)).toHaveAttribute("aria-activedescendant", id);
@@ -213,8 +287,8 @@ test.describe("desktop", () => {
     await openAtlas(hub, page);
     await openSwitcher(page);
     await expect(search(page)).toBeFocused();
-    // feature/alpha, fix/pane-heights, then beacon (running).
-    for (let presses = 0; presses < 3; presses += 1) await page.keyboard.press("ArrowDown");
+    // beacon runs, so it comes first.
+    await page.keyboard.press("ArrowDown");
     await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-beacon");
     await page.keyboard.press("Enter");
     await page.waitForURL(`${hub.origin}/s/beacon/`);
@@ -231,7 +305,7 @@ test.describe("desktop", () => {
       await rm(path.join(folder, ".git"), { recursive: true, force: true });
       await openWorkspaceSwitcher(page);
       const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
-      await expect(headings).toHaveText(["atlas", "beacon", "Other folders"]);
+      await expect(headings).toHaveText(["beacon", "atlas", "Other folders"]);
       await expect(page.locator("#switcher-checkouts > .switcher-repo-group").last().locator(`[data-workspace-id="${id}"]`)).toHaveCount(1);
     } finally {
       await forgetHubWorkspace(page, id);
@@ -274,7 +348,8 @@ test.describe("desktop", () => {
       await route.fulfill({ response: answer, json: state });
     });
     await openSwitcher(page);
-    await page.keyboard.press("ArrowDown");
+    // After beacon and its feat/search.
+    for (let presses = 0; presses < 3; presses += 1) await page.keyboard.press("ArrowDown");
     const active = page.locator("#switcher-checkout-feature-alpha");
     await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-feature-alpha");
     await active.evaluate(element => { (element as HTMLElement & { marked?: boolean }).marked = true; });
@@ -303,7 +378,7 @@ test.describe("desktop", () => {
     await openSwitcher(page);
     const fork = page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas", exact: true });
     await fork.click();
-    const forkMenu = menu(page).getByRole("menu", { name: "Create worktree" });
+    const forkMenu = menu(page).getByRole("menu", { name: "New worktree" });
     await expect(forkMenu.getByRole("menuitem").first()).toBeFocused();
     await expect(fork).toHaveAttribute("aria-expanded", "true");
     await fork.evaluate(element => { (element as HTMLElement & { marked?: boolean }).marked = true; });
@@ -618,9 +693,9 @@ test.describe("desktop", () => {
       const groups = page.locator("#switcher-checkouts > .switcher-repo-group");
       // The heading shows the shortest tail of the path that tells them
       // apart; the group's accessible name, the whole path.
-      await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas · …/atlas", "atlas · …/beacon"]);
-      await expect(groups.nth(0)).toHaveAccessibleName(/^atlas, \/.*atlas$/);
-      await expect(groups.nth(1)).toHaveAccessibleName(/^atlas, \/.*beacon$/);
+      await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas · …/beacon", "atlas · …/atlas"]);
+      await expect(groups.nth(0)).toHaveAccessibleName(/^atlas, \/.*beacon$/);
+      await expect(groups.nth(1)).toHaveAccessibleName(/^atlas, \/.*atlas$/);
       // + New is this repository's alone, told apart by its id, never by the
       // name both share, and never taking a row's identity.
       const fork = menu(page).locator("[data-fork-for]");
@@ -642,6 +717,22 @@ test.describe("desktop", () => {
       expect(await (await focusedElement(page)).inside("#hub-menu"), `focus after ${index + 1} Tab presses`).toBe(true);
     }
   });
+
+  test("the Switch workspace skip link opens the switcher, and Escape returns to its button", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const link = page.getByRole("button", { name: "Switch workspace", exact: true });
+    // Hidden until the Hub has named the workspace.
+    await expect(link).toBeVisible();
+    await link.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+    await expect(search(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await expect(page.locator("#hub-toggle")).toBeFocused();
+  });
+
   test("while the switcher is open, find and project search leave the surfaces behind it alone", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -743,7 +834,7 @@ test.describe("desktop", () => {
     await openAtlas(hub, page);
     const chip = page.locator("#hub-toggle");
     const newButton = page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas" });
-    const worktreeMenu = page.getByRole("menu", { name: "Create worktree" });
+    const worktreeMenu = page.getByRole("menu", { name: "New worktree" });
     const tabToNew = async () => {
       for (let presses = 0; presses < 6 && !(await newButton.evaluate(element => element === document.activeElement)); presses += 1) {
         await page.keyboard.press("Tab");
@@ -758,17 +849,17 @@ test.describe("desktop", () => {
     await page.keyboard.press("Enter");
     await expect(worktreeMenu).toBeVisible();
     // Inside the modal dialog's boundary, so a screen reader does not hide it.
-    await expect(menu(page).getByRole("menu", { name: "Create worktree" })).toHaveCount(1);
+    await expect(menu(page).getByRole("menu", { name: "New worktree" })).toHaveCount(1);
     // The menu keeps focus: the switcher's focus guard knows it as its own.
-    await expect(worktreeMenu.getByRole("menuitem", { name: "New branch / worktree" })).toBeFocused();
+    await expect(worktreeMenu.getByRole("menuitem", { name: "From a new branch" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(worktreeMenu.getByRole("menuitem", { name: "Existing branch" })).toBeFocused();
+    await expect(worktreeMenu.getByRole("menuitem", { name: "From an existing branch" })).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(worktreeMenu.getByRole("menuitem", { name: "New branch / worktree" })).toBeFocused();
+    await expect(worktreeMenu.getByRole("menuitem", { name: "From a new branch" })).toBeFocused();
     await page.keyboard.press("Enter");
-    const dialog = page.getByRole("dialog", { name: "New branch / worktree · atlas" });
+    const dialog = page.getByRole("dialog", { name: "New worktree in atlas" });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel("Name", { exact: true })).toBeVisible();
+    await expect(dialog.getByLabel("New branch name", { exact: true })).toBeVisible();
     await expect(worktreeMenu).toHaveCount(0);
     await expect(menu(page)).toBeHidden();
     await page.keyboard.press("Escape");
@@ -831,6 +922,8 @@ test.describe("narrow desktop window", () => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    // At this width the sidebar, and the chip in it, is a drawer.
+    await page.locator("#sidebar-expand").click();
     await openSwitcher(page);
     await expectInsideViewport(page);
     await captureScreenshot(page, testInfo, "switcher-narrow-desktop-chip");
@@ -851,6 +944,37 @@ test.describe("narrow desktop window", () => {
 
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("+ New worktree names its repository whole or not at all, and is itself never cut", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const rename = (name: string) => page.evaluate(async displayName => (await fetch("/api/hub/workspaces/atlas/display-name", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ displayName }),
+    })).ok, name);
+    try {
+      for (const [name, width, shown] of [["atlas", 430, true], ["atlas", 390, false], ["payments-platform-docs", 390, false], ["payments-platform-docs", 320, false]] as const) {
+        expect(await rename(name)).toBe(true);
+        await page.setViewportSize({ width, height: 844 });
+        await page.reload();
+        await openWorkspaceSwitcher(page);
+        const button = page.locator("#switcher-new-slot").getByRole("button", { name: `New worktree in ${name}`, exact: true });
+        await expect(button).toBeVisible();
+        const fit = await button.evaluate(element => {
+          const box = (target: Element) => target.getBoundingClientRect();
+          const label = element.querySelector(".switcher-new-label")!, [action, where] = [...label.children].map(box);
+          const heading = element.closest(".switcher-section-head")!.querySelector("h3")!;
+          return {
+            action: action!.left >= box(label).left - 0.5 && action!.right <= box(label).right + 0.5 && box(element).right <= innerWidth,
+            where: where!.top < box(label).bottom - 1 && where!.right <= box(label).right + 0.5,
+            lines: Math.round(box(heading).height / parseFloat(getComputedStyle(heading).lineHeight)),
+          };
+        });
+        expect(fit, `${name} at ${width}`).toEqual({ action: true, where: shown, lines: width < 390 ? 2 : 1 });
+      }
+    } finally {
+      expect(await rename("atlas")).toBe(true);
+    }
+  });
 
   test("a long branch on a row's line 2 is cut, and its state word stays whole", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
@@ -928,11 +1052,8 @@ test.describe("touch", () => {
     try {
       await page.locator("#touch-tab-files").tap();
       await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
-      await page.locator("#sidebar-menu-toggle").tap();
       await expect(page.locator("#follow-toggle")).toBeVisible();
-      await captureScreenshot(page, testInfo, "switcher-touch-files-follow-menu");
-      await page.keyboard.press("Escape");
-      await expect(page.locator("#follow-toggle")).toBeHidden();
+      await captureScreenshot(page, testInfo, "switcher-touch-files-follow");
 
       await openTreeFile(page, "README.md");
       await expect(page.locator("#preview-path")).toHaveText("README.md");
@@ -1026,7 +1147,8 @@ test.describe("touch", () => {
     try {
       await page.reload();
       const button = page.locator("#switcher-button");
-      await expect(button.locator(".touch-switcher-name")).toHaveText("Detached HEAD");
+      await expect(button.locator(".touch-switcher-name")).toHaveText("atlas");
+      await expect(button.locator(".touch-switcher-branch")).toHaveText("Detached HEAD");
       await expect(button).toHaveAccessibleName("Switch. Working in atlas, Detached HEAD.");
     } finally {
       git("checkout", "--quiet", "main");
@@ -1045,7 +1167,7 @@ test.describe("touch", () => {
     try {
       await openSwitcher(page, { tap: true });
       const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
-      await expect(headings).toHaveText(["atlas · …/atlas", "atlas · …/beacon"]);
+      await expect(headings).toHaveText(["atlas · …/beacon", "atlas · …/atlas"]);
       const shown = await headings.evaluateAll(elements => elements.map(element => ({
         clipped: element.scrollWidth > element.clientWidth + 1,
         title: element.getAttribute("title") ?? "",
@@ -1074,7 +1196,7 @@ test.describe("touch", () => {
     try {
       await openSwitcher(page, { tap: true });
       const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
-      await expect(headings).toHaveText([`${long} · …/atlas`, `${long} · …/beacon`]);
+      await expect(headings).toHaveText([`${long} · …/beacon`, `${long} · …/atlas`]);
       const shown = await headings.evaluateAll(elements => elements.map(element => {
         const box = element.getBoundingClientRect();
         const detail = element.querySelector<HTMLElement>(".switcher-repo-detail")!;
@@ -1128,6 +1250,25 @@ test.describe("touch", () => {
     await expect(html).toHaveAttribute("data-active-tab", "terminal");
   });
 
+  test("the footer leads to the desktop layout from any tab, with focus on the control that opens the switcher there", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await page.locator("#touch-tab-terminal").tap();
+    await openSwitcher(page, { tap: true });
+    const desktop = page.locator("#switcher-footer").getByRole("button", { name: "Switch to desktop layout", exact: true });
+    const box = (await desktop.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await desktop.tap();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(menu(page)).toBeHidden();
+    await expect(page.locator("#hub-toggle, #rail-switcher").and(page.locator(":focus"))).toHaveCount(1);
+    // Desktop has its own control for the way back; the footer needs none.
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+    await expect(page.locator("#switcher-footer [data-switcher-desktop]")).toHaveCount(0);
+  });
+
   test("a long repository name is cut in the status card; the branch and the state stay whole", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -1154,7 +1295,7 @@ test.describe("touch", () => {
         return { inside: rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5, whole: node.scrollWidth <= node.clientWidth, cut: node.scrollWidth > node.clientWidth };
       };
       const repo = part(".switcher-status-repo");
-      const branch = part("strong");
+      const branch = part(".switcher-status-branch");
       const state = part(".switcher-status-stopped");
       return { repoCut: repo.cut, branchInside: branch.inside, branchWhole: branch.whole, stateInside: state.inside, stateWhole: state.whole };
     });

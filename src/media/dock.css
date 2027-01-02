@@ -22,7 +22,6 @@
 .media-dock button { min-height: 36px; padding: 4px 8px; color: inherit; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 5px; font: inherit; cursor: pointer; }
 .media-dock button:disabled { opacity: 0.45; cursor: default; }
 .media-dock button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
-.media-dock :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .media-dock-timeline { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .media-dock-timeline input { flex: 1; min-width: 0; height: 24px; margin: 0; accent-color: var(--accent); }
 .media-dock-status { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }

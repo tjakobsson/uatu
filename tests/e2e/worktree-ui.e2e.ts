@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
-import { test, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder } from "./hub-fixtures";
+import { chooseMore, chooseNewWorktree, test, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { expectTouchTarget } from "./touch-target-helpers";
 
@@ -57,7 +57,7 @@ async function openSwitcherFromFiles(page: Page): Promise<void> {
 async function fork(
   page: Page,
   parentId: string,
-  mode: "New branch / worktree" | "Existing branch" | "Register worktree…",
+  mode: "From a new branch" | "From an existing branch" | "Add existing worktree",
 ): Promise<void> {
   await openSwitcherFromFiles(page);
   await page.getByRole("button", { name: `New worktree in ${parentId}`, exact: true }).click();
@@ -113,44 +113,62 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await page.locator('[data-item-path="NOTES.md"]').click();
 
     // --- New branch / worktree -------------------------------------------
-    await fork(page, parentId, "New branch / worktree");
+    await fork(page, parentId, "From a new branch");
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText(`New branch / worktree · ${parentId}`);
+    await expect(dialog).toContainText(`New worktree in ${parentId}`);
     // The initial base is local main, committed without typing.
     await expect(dialog.locator("[name=selection]")).toHaveValue("local:main");
     // The option list is collapsed once a ref is committed, so it is read by
     // attribute rather than by role here.
     await expect(dialog.locator('[role="option"][data-value="local:main"]')).toHaveAttribute("aria-selected", "true");
-    const create = dialog.getByRole("button", { name: "Create", exact: true });
+    const create = dialog.getByRole("button", { name: "Create worktree", exact: true });
     // An invalid name cannot be submitted.
-    await dialog.getByLabel("Name", { exact: true }).fill("--force");
+    await dialog.getByLabel("New branch name", { exact: true }).fill("--force");
     await expect(create).toBeDisabled();
-    await dialog.getByLabel("Name", { exact: true }).fill("feature/dialog");
+    // Where the files will be, before they are written.
+    const destination = dialog.locator("[data-destination]");
+    await expect(destination).toHaveText(new RegExp(`^Creates a folder in /.+/${parentId}\\.worktrees$`));
+    await dialog.getByLabel("New branch name", { exact: true }).fill("feature/dialog");
     await expect(create).toBeEnabled();
+    await expect(destination).toHaveText(new RegExp(`^Creates /.+/${parentId}\\.worktrees/feature-dialog$`));
+    const announced = (await destination.textContent())!.replace("Creates ", "");
     await captureScreenshot(page, info, `worktree-ui-${label}-create-new`);
     await create.click();
 
     // Closes, confirms, and leaves the source selected and stopped. The
-    // confirmation is at the TOP of the viewport (decision D), in the app's
-    // success colour, above the app header.
+    // confirmation is at the bottom, in the app's success colour, clear of
+    // the header and of the touch tab bar.
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const toast = page.locator("[data-worktree-confirmation]");
     await expect(toast).toContainText("Created feature/dialog");
+    const { workspaces } = await (await hubContext.request.get(`${hub.origin}/api/hub/state`)).json() as { workspaces: { path: string }[] };
+    expect(workspaces.map(workspace => workspace.path)).toContain(announced);
     await expect(toast).toHaveAttribute("data-tone", "success");
     const toastBox = (await toast.boundingBox())!;
     const viewport = page.viewportSize()!;
-    expect(toastBox.y).toBeLessThan(viewport.height / 3);
+    expect(toastBox.y).toBeGreaterThan(viewport.height / 2);
+    // What it keeps above: the touch tab bar along the bottom, which takes
+    // part of a bottom inset itself, or the usable area's bottom edge (on
+    // desktop, and where a wide side inset makes the bar a rail).
+    const gapBelow = async (bottomInset: number) => {
+      const bar = await page.locator(".touch-tab-bar").boundingBox();
+      const box = (await toast.boundingBox())!;
+      const floor = bar && bar.width > bar.height ? bar.y : viewport.height - bottomInset;
+      return floor - (box.y + box.height);
+    };
+    expect(await gapBelow(0)).toBeGreaterThanOrEqual(16 - 0.5);
     // Centered, within a pixel of the viewport's middle.
     expect(Math.abs((toastBox.x + toastBox.width / 2) - viewport.width / 2)).toBeLessThan(2);
-    // Where the device reports insets, it keeps to the usable area: below
-    // the top one, centred between the side ones and clear of both.
-    const reportInsets = (insets: { top: string; right: string } | null) => page.evaluate(insets => {
+    // Where the device reports insets, it keeps to the usable area: above
+    // the bottom one, centred between the side ones and clear of both.
+    const reportInsets = (insets: { bottom: string; right: string } | null) => page.evaluate(insets => {
       const root = document.documentElement.style;
-      if (insets) { root.setProperty("--device-safe-top", insets.top); root.setProperty("--device-safe-right", insets.right); }
-      else { root.removeProperty("--device-safe-top"); root.removeProperty("--device-safe-right"); }
+      if (insets) { root.setProperty("--device-safe-bottom", insets.bottom); root.setProperty("--device-safe-right", insets.right); }
+      else { root.removeProperty("--device-safe-bottom"); root.removeProperty("--device-safe-right"); }
     }, insets);
-    await reportInsets({ top: "60px", right: "100px" });
-    await expect.poll(async () => Math.round((await toast.boundingBox())!.y)).toBe(Math.round(toastBox.y + 60));
+    await reportInsets({ bottom: "60px", right: "100px" });
+    await expect.poll(async () => (await toast.boundingBox())!.y).toBeLessThan(toastBox.y - 10);
+    expect(await gapBelow(60)).toBeGreaterThanOrEqual(16 - 0.5);
     const inset = (await toast.boundingBox())!;
     expect(Math.abs((inset.x + inset.width / 2) - (viewport.width - 100) / 2)).toBeLessThan(2);
     expect(inset.x).toBeGreaterThanOrEqual(16 - 0.5);
@@ -181,9 +199,9 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect(light.background).toBe("rgb(218, 251, 225)");
     expect(dark.background).toBe("rgb(18, 38, 30)");
 
-    // Only explicit Open starts it and navigates to its own session URL.
+    // Only explicit Start and open starts it and navigates to its own session URL.
     await writeFile(path.join(child.path, "CHILD.md"), "# dialog-child-marker\n");
-    await toast.getByRole("button", { name: "Open", exact: true }).click();
+    await toast.getByRole("button", { name: "Start and open", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/s/${child.workspaceId}/`));
     await files(page);
     await page.locator('[data-item-path="CHILD.md"]').click();
@@ -191,20 +209,15 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // Back through the switcher, then through browser history. The face
     // names this checkout's branch, the status card its repository and
-    // branch, and the Checkouts rows are grouped by repository (this Hub has
-    // two), this repository's group first.
+    // branch. Whether the list has headings depends on the checkouts
+    // the Hub's other tests left; workspace-switcher-groups covers it.
     await openSwitcherFromFiles(page);
     const touchMode = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
-    if (touchMode) await expect(page.locator("#switcher-button .touch-switcher-name")).toHaveText("feature/dialog");
+    if (touchMode) await expect(page.locator("#switcher-button .touch-switcher-branch")).toHaveText("feature/dialog");
     else await expect(page.locator("#hub-current .hub-toggle-branch")).toHaveText("feature/dialog");
     await expect(page.locator("#switcher-status")).toContainText(parentId);
     await expect(page.locator("#switcher-status")).toContainText("feature/dialog");
-    await expect(page.locator("#switcher-checkouts")).toHaveClass(/\bis-grouped\b/);
-    const firstGroup = page.locator("#switcher-checkouts > .switcher-repo-group").first();
-    await expect(firstGroup).toHaveAttribute("role", "group");
-    await expect(firstGroup).toHaveAttribute("aria-label", parentId);
-    await expect(firstGroup.locator(".switcher-repo-heading")).toHaveText(parentId);
-    // + New in the Checkouts heading is this repository's.
+    // + New worktree in the list's heading is this repository's.
     const forkControl = page.locator("#switcher-new-slot").getByRole("button", { name: `New worktree in ${parentId}`, exact: true });
     await expect(forkControl).toBeVisible();
     await expect(forkControl).toHaveText(/New/);
@@ -242,12 +255,12 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // --- Existing branch --------------------------------------------------
     await git(parent.path, ["branch", "existing/dialog"]);
-    await fork(page, parentId, "Existing branch");
-    await expect(dialog).toContainText(`Existing branch · ${parentId}`);
+    await fork(page, parentId, "From an existing branch");
+    await expect(dialog).toContainText(`New worktree in ${parentId}`);
     await expect(dialog.locator("[name=branch]")).toHaveCount(0);
     // Nothing is committed for the user in existing mode.
     await expect(dialog.locator("[name=selection]")).toHaveValue("");
-    await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Create worktree", exact: true })).toBeDisabled();
     // Decision C: the full local+remote list is there, expanded, the moment
     // the view opens — nothing has to be typed to see a branch.
     await expect(dialog.getByRole("option")).not.toHaveCount(0);
@@ -265,8 +278,8 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     const chosen = dialog.getByRole("option", { name: "existing/dialog Local", exact: true });
     if (touch) await chosen.tap(); else await chosen.click();
     await expect(dialog.locator("[name=selection]")).toHaveValue("local:existing/dialog");
-    await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
-    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "Create worktree", exact: true })).toBeEnabled();
+    await dialog.getByRole("button", { name: "Create worktree", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.locator("[data-worktree-confirmation]")).toContainText("Created existing/dialog");
     expect((await rowFor(page, parentId, "existing/dialog")).ownership).toBe("uatu");
@@ -274,7 +287,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // F7's boundary: the very branches Existing refuses to list are still
     // perfectly good BASES in New branch / worktree, whose Create from list
     // is deliberately unfiltered.
-    await fork(page, parentId, "New branch / worktree");
+    await fork(page, parentId, "From a new branch");
     // Read by attribute: New mode commits its initial base, which collapses
     // the list, so a role query would find nothing either way.
     await expect(dialog.locator('[role="option"][data-value="local:main"]')).toHaveCount(1);
@@ -302,12 +315,12 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect(await trackingRef()).toBe("");
 
     await page.goto(`${hub.origin}/s/${parentId}/`);
-    await fork(page, parentId, "New branch / worktree");
+    await fork(page, parentId, "From a new branch");
     const dialog = page.getByRole("dialog");
     // Opening never fetches: neither Git nor the dialog has the tracking ref.
     await expect(dialog.locator('[role="option"][data-value="remote:origin/main"]')).toHaveCount(0);
     expect(await trackingRef()).toBe("");
-    await dialog.getByLabel("Name", { exact: true }).fill("feature/fetched");
+    await dialog.getByLabel("New branch name", { exact: true }).fill("feature/fetched");
     const [fetched] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/worktrees/fetch" && response.request().method() === "POST"),
       dialog.getByRole("button", { name: "Fetch remote branches", exact: true }).click(),
@@ -317,7 +330,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // The draft survives the fetch exactly: name and the committed choice.
     await expect(dialog.locator('[role="option"][data-value="remote:origin/main"]')).toHaveCount(1);
     expect(await trackingRef()).toBe(remoteMain);
-    await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("feature/fetched");
+    await expect(dialog.getByLabel("New branch name", { exact: true })).toHaveValue("feature/fetched");
     await expect(dialog.locator("[name=selection]")).toHaveValue("local:main");
     await captureScreenshot(page, info, `worktree-ui-${label}-fetched`);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -336,7 +349,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // F7: the occupied branch is not offered at all — searching for it finds
     // nothing, so the dialog can no longer reach the occupancy refusal.
-    await fork(page, parentId, "Existing branch");
+    await fork(page, parentId, "From an existing branch");
     await dialog.getByRole("combobox").fill("agent/outside");
     await expect(dialog.locator('[role="option"][data-value="local:agent/outside"]')).toHaveCount(0);
     await expect(dialog.locator("[data-branch-empty]")).toBeVisible();
@@ -362,14 +375,14 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // Registration is reached where it belongs: the fork menu's register
     // list, which is the one place an unregistered checkout is acted on.
-    await fork(page, parentId, "Register worktree…");
+    await fork(page, parentId, "Add existing worktree");
     await dialog.locator(".wt-card").filter({ hasText: "agent/outside" })
-      .getByRole("button", { name: "Register workspace", exact: true }).click();
-    await expect(dialog).toContainText("Registration does not move files, transfer cleanup ownership or copy conversations.");
-    await expect(dialog).toContainText("inherited live");
-    await dialog.getByRole("button", { name: "Register workspace", exact: true }).click();
+      .getByRole("button", { name: "Add worktree", exact: true }).click();
+    await expect(dialog).toContainText("its files do not move and no conversations are copied");
+    await expect(dialog).toContainText(`It uses the credentials assigned to ${parentId} in Settings`);
+    await dialog.getByRole("button", { name: "Add worktree", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Registered agent/outside");
+    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Added agent/outside");
     const registered = await rowFor(page, parentId, "agent/outside");
     expect(registered.registered).toBe(true);
     // Registration moved nothing and claimed no cleanup ownership.
@@ -407,9 +420,9 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${hub.origin}/s/${parentId}/`);
     const branch = "delete/local-data";
-    await fork(page, parentId, "New branch / worktree");
-    await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill(branch);
-    await page.getByRole("dialog").getByRole("button", { name: "Create", exact: true }).click();
+    await fork(page, parentId, "From a new branch");
+    await page.getByRole("dialog").getByLabel("New branch name", { exact: true }).fill(branch);
+    await page.getByRole("dialog").getByRole("button", { name: "Create worktree", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.locator("[data-worktree-confirmation]")).toContainText(`Created ${branch}`);
     const checkout = await rowFor(page, parentId, branch);
@@ -427,11 +440,11 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await page.goto(`${hub.origin}/`);
     await dashboard(page);
     const dialog = page.getByRole("dialog");
-    const deleteButton = () => page.locator(`[data-workspace="${checkout.workspaceId}"]`).getByRole("button", { name: "Delete worktree", exact: true });
+    const chooseDelete = () => chooseMore(page.locator(`[data-workspace="${checkout.workspaceId}"]`), "Delete worktree");
     const acknowledgement = dialog.getByRole("checkbox", { name: "Permanently delete these files with the worktree." });
 
     // --- the warning, per category, with an unchecked required box ----------
-    await deleteButton().click();
+    await chooseDelete();
     await expect(dialog).toContainText("Delete worktree?");
     await expect(dialog).toContainText("The worktree’s files will be removed. The Git branch will be kept.");
     await expect(dialog).toContainText("These files and folders will be permanently deleted with the worktree, including everything inside each listed folder, and cannot be recovered.");
@@ -444,11 +457,11 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await expect(dialog).toContainText("node_modules/ (folder, with everything in it)");
     await expect(dialog).not.toContainText(checkout.path);
     await expect(acknowledgement).not.toBeChecked();
-    await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Delete worktree", exact: true })).toBeVisible();
     await captureScreenshot(page, info, `worktree-ui-${label}-delete-local-data`);
 
     // --- unchecked: nothing is sent, the reason is shown in place -----------
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click();
     await expect(dialog.getByRole("alert")).toHaveText("Confirm to continue. Nothing changed.");
     await expect(acknowledgement).toBeVisible();
     await captureScreenshot(page, info, `worktree-ui-${label}-delete-local-data-unconfirmed`);
@@ -462,9 +475,9 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect((await rowFor(page, parentId, branch)).registered).toBe(true);
 
     // --- ticked: the listed data is deleted with the worktree ---------------
-    await deleteButton().click();
+    await chooseDelete();
     await acknowledgement.check();
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.locator("[data-worktree-confirmation]")).toContainText("Worktree deleted. Branch kept.");
     expect(existsSync(checkout.path)).toBe(false);
@@ -473,7 +486,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await page.close();
   });
 
-  test("guarded deletion, its blocker, and Remove from Uatu, from the dashboard", async ({ hub, hubContext }, info) => {
+  test("guarded deletion, its blocker, and Remove from UatuCode, from the dashboard", async ({ hub, hubContext }, info) => {
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -481,9 +494,9 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await page.goto(`${hub.origin}/s/${parentId}/`);
 
     for (const branch of ["delete/clean", "delete/dirty", "delete/forget"]) {
-      await fork(page, parentId, "New branch / worktree");
-      await page.getByRole("dialog").getByLabel("Name", { exact: true }).fill(branch);
-      await page.getByRole("dialog").getByRole("button", { name: "Create", exact: true }).click();
+      await fork(page, parentId, "From a new branch");
+      await page.getByRole("dialog").getByLabel("New branch name", { exact: true }).fill(branch);
+      await page.getByRole("dialog").getByRole("button", { name: "Create worktree", exact: true }).click();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(page.locator("[data-worktree-confirmation]")).toContainText(`Created ${branch}`);
     }
@@ -498,13 +511,13 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     const row = (id: string) => page.locator(`[data-workspace="${id}"]`);
 
     // --- a stopped, clean checkout ---------------------------------------
-    await row(clean.workspaceId!).getByRole("button", { name: "Delete worktree", exact: true }).click();
+    await chooseMore(row(clean.workspaceId!), "Delete worktree");
     await expect(dialog).toContainText("Delete worktree?");
     await expect(dialog).toContainText(`${parentId} / delete/clean`);
     await expect(dialog).toContainText("The worktree’s files will be removed. The Git branch will be kept.");
     await expect(dialog).not.toContainText(clean.path);
     await captureScreenshot(page, info, `worktree-ui-${label}-delete-stopped`);
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.locator("[data-worktree-confirmation]")).toContainText("Worktree deleted. Branch kept.");
     expect(existsSync(clean.path)).toBe(false);
@@ -527,25 +540,26 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect(Math.abs(childTitleBox.x - mainTitleBox.x)).toBeLessThan(1);
     // F9: no per-repository Configure button. It only navigated to the Hub's
     // own Settings page, which the site navigation already reaches; the
-    // heading keeps Rename workspace and the fork control.
+    // heading keeps the fork control and More.
     await expect(page.getByRole("button", { name: /^Configure / })).toHaveCount(0);
     const heading = page.locator(`.dashboard-group-heading[data-repository="${parentId}"], section[data-repository="${parentId}"] .dashboard-group-heading`).first();
-    const headingFork = heading.locator(`[aria-label="Add worktree to ${parentId}"]`);
+    const headingFork = heading.locator(`[aria-label="New worktree in ${parentId}"]`);
     await expect(headingFork).toBeVisible();
-    // F10: the heading's actions end where the rows' own actions end — the
-    // fork is last, on the row's trailing edge, like Open/Stop beneath it.
-    await expect(heading.locator("button").last()).toHaveAttribute("aria-label", `Add worktree to ${parentId}`);
+    // F10: the fork is the heading's only action. On a phone it ends where the
+    // rows' own actions end; in a wide row it has its own column, before More.
+    await expect(heading.locator("button")).toHaveCount(1);
     const forkBox = (await headingFork.boundingBox())!;
-    const rowActionBox = (await row(parentId).locator(".row-actions button").last().boundingBox())!;
-    expect(Math.abs((forkBox.x + forkBox.width) - (rowActionBox.x + rowActionBox.width))).toBeLessThan(2);
+    const moreBox = (await row(parentId).getByRole("button", { name: `More actions for ${parentId}`, exact: true }).boundingBox())!;
+    if (moreBox.x > forkBox.x + forkBox.width) expect(moreBox.x - (forkBox.x + forkBox.width)).toBeLessThan(16);
+    else expect(Math.abs((moreBox.x + moreBox.width) - (forkBox.x + forkBox.width))).toBeLessThan(2);
     // F11: both surfaces draw the one sideways fork glyph.
     expect(await headingFork.locator("svg").getAttribute("viewBox")).toBe("0 0 32 20");
     // Nothing about the heading overflows a narrow viewport.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await captureScreenshot(page, info, `worktree-ui-${label}-dashboard-groups`);
 
-    await row(forgotten.workspaceId!).getByRole("button", { name: "Delete worktree", exact: true }).click();
-    await expect(dialog).toContainText("Its Uatu terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
+    await chooseMore(row(forgotten.workspaceId!), "Delete worktree");
+    await expect(dialog).toContainText("Its UatuCode terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
     await expect(dialog.getByRole("button", { name: "Stop and delete", exact: true })).toBeVisible();
     // No extra checkbox authorizes the stop; the destructive button does.
     await expect(dialog.locator('input[type="checkbox"]')).toHaveCount(0);
@@ -558,11 +572,11 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // below); a Git lock still blocks outright.
     await writeFile(path.join(dirty.path, "draft.txt"), "work in progress\n");
     await git(dirty.path, ["worktree", "lock", "--reason", "keep", dirty.path]);
-    await row(dirty.workspaceId!).getByRole("button", { name: "Delete worktree", exact: true }).click();
+    await chooseMore(row(dirty.workspaceId!), "Delete worktree");
     await expect(dialog.getByRole("alert")).toContainText("locked in Git");
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
     await expect(dialog).not.toContainText("The Git branch will be kept.");
-    await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Delete worktree", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
     await captureScreenshot(page, info, `worktree-ui-${label}-delete-blocked`);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -575,13 +589,12 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(forgotten.workspaceId!)}/stop`)).ok()).toBe(true);
     await page.reload();
     await dashboard(page);
-    await row(forgotten.workspaceId!).getByRole("button", { name: `Remove ${forgotten.branch} from Uatu`, exact: true }).click();
-    await expect(dialog).toContainText("Checkout, branch, files and creation provenance remain.");
-    await dialog.getByRole("checkbox").check();
+    await chooseMore(row(forgotten.workspaceId!), "Remove from UatuCode");
+    await expect(dialog).toContainText("Your files and branch stay on disk.");
     await captureScreenshot(page, info, `worktree-ui-${label}-forget`);
-    await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+    await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Checkout, branch and files were kept.");
+    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from UatuCode. Your files and branch stay on disk.");
     expect(existsSync(forgotten.path)).toBe(true);
     expect(await git(parent.path, ["branch", "--list", "delete/forget"])).toContain("delete/forget");
     const afterForget = await rowFor(page, parentId, "delete/forget");
@@ -592,8 +605,8 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // --- W10: a linked worktree registered on its own through Add
     // workspace (its .git is a FILE, so the Hub never sets createWorktree)
-    // must never be chipped this repository's main checkout, and its own
-    // collapsed group summary must not promise a fork it does not have. ---
+    // must never be chipped this repository's main checkout, and its row
+    // must not offer a fork it does not have. ---
     const standaloneExternal = path.join(path.dirname(parent.path), `${parentId}-standalone`);
     await rm(standaloneExternal, { recursive: true, force: true });
     await git(parent.path, ["worktree", "add", "-b", `${parentId}/standalone`, standaloneExternal, "main"]);
@@ -605,11 +618,10 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await page.reload();
     await dashboard(page);
     const standaloneRow = page.locator(`[data-workspace="${standaloneId}"]`);
-    await expect(standaloneRow).toContainText("Linked checkout");
+    await expect(standaloneRow).toContainText("Linked worktree");
     await expect(standaloneRow.locator(".chip")).not.toContainText("Main checkout");
-    const standaloneSummary = page.locator(`[data-disclosure="${standaloneId}-inactive"] summary`);
-    await expect(standaloneSummary).toContainText("expand to Start");
-    await expect(standaloneSummary).not.toContainText("or fork");
+    await expect(standaloneRow).toBeVisible();
+    await expect(standaloneRow.getByRole("button", { name: /^New worktree/ })).toHaveCount(0);
     await captureScreenshot(page, info, `worktree-ui-${label}-standalone-linked`);
 
     expect(errors).toEqual([]);
@@ -620,7 +632,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   // must still clear them — a worktree whose folder is gone, then a whole
   // repository whose main checkout is gone too. Its own repository, so the
   // shared parent this worker's other cases use is never deleted.
-  test("Remove from Uatu clears checkouts deleted outside Uatu, the main checkout included", async ({ hub, hubContext }, info) => {
+  test("Remove from UatuCode clears checkouts deleted outside UatuCode, the main checkout included", async ({ hub, hubContext }, info) => {
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -652,16 +664,14 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     const [one, two] = children as [typeof children[number], typeof children[number]];
     const dialog = page.getByRole("dialog");
     const row = (id: string) => page.locator(`[data-workspace="${id}"]`);
-    // This repository's own folded groups, opened directly: the shared
+    // This repository's folded worktrees, opened directly: the shared
     // helper races the dashboard's re-renders. The open state is kept
     // across re-renders once set.
     const expand = async () => {
-      await expect.poll(async () => page.locator(`[data-disclosure="${repositoryId}-inactive"]`).count()).toBe(1);
+      await expect(row(repositoryId)).toBeVisible();
       await page.evaluate(id => {
-        for (const key of [`${id}-inactive`, `${id}-stopped`]) {
-          const disclosure = document.querySelector<HTMLDetailsElement>(`[data-disclosure="${key}"]`);
-          if (disclosure) disclosure.open = true;
-        }
+        const disclosure = document.querySelector<HTMLDetailsElement>(`[data-disclosure="${id}-stopped"]`);
+        if (disclosure) disclosure.open = true;
       }, repositoryId);
     };
 
@@ -673,20 +683,26 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // inside the dashboard's five-second refresh, so the row never shows as
     // a healthy, startable checkout in between.
     await expect(row(one.workspaceId)).toContainText("Missing checkout", { timeout: 2_000 });
-    await expect(row(one.workspaceId)).toContainText("or remove it from Uatu");
+    await expect(row(one.workspaceId)).toContainText("or remove it from UatuCode");
     await expect(row(one.workspaceId).getByRole("button", { name: "Delete worktree", exact: true })).toHaveCount(0);
+    const more = row(one.workspaceId).getByRole("button", { name: /^More actions for / });
+    if (await more.isVisible()) {
+      await more.click();
+      await expect(page.getByRole("menuitem").first()).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: "Delete worktree", exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
     await expect(row(one.workspaceId).getByRole("button", { name: `Start ${one.branch}`, exact: true })).toHaveCount(0);
-    await row(one.workspaceId).getByRole("button", { name: `Remove ${one.branch} from Uatu`, exact: true }).click();
+    await row(one.workspaceId).getByRole("button", { name: `Remove ${one.branch} from UatuCode`, exact: true }).click();
     await expect(dialog).toContainText(`${parentId}-derelict / ${one.branch}`);
     // Its folder is already gone: nothing on disk is promised to "remain".
     await expect(dialog).toContainText("This checkout's folder is already gone.");
-    await expect(dialog).toContainText("Uatu changes nothing on disk.");
-    await expect(dialog).not.toContainText("files and creation provenance remain");
-    await dialog.getByRole("checkbox").check();
+    await expect(dialog).toContainText("Nothing on disk is changed.");
+    await expect(dialog).not.toContainText("Your files and branch stay on disk");
     await captureScreenshot(page, info, `worktree-ui-${label}-forget-missing-checkout`);
-    await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+    await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Its folder was already gone; nothing on disk was changed.");
+    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from UatuCode. Its folder was already gone; nothing on disk was changed.");
     await expect(row(one.workspaceId)).toHaveCount(0);
 
     // --- the main checkout and the other worktree are gone too ------------
@@ -698,34 +714,33 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // The main row is still the main checkout of the worktree under it, and
     // is just as missing: no Start, the same warning, Remove from Uatu.
     await expect(row(repositoryId).locator(".chip")).toHaveText("Main checkout");
-    await expect(row(repositoryId)).not.toContainText("Linked checkout");
-    await expect(row(repositoryId)).toContainText("Missing checkout. Restore the original checkout externally, then retry, or remove it from Uatu.");
+    await expect(row(repositoryId)).not.toContainText("Linked worktree");
+    await expect(row(repositoryId)).toContainText("Missing checkout. Restore the original checkout externally, then retry, or remove it from UatuCode.");
     await expect(row(repositoryId).getByRole("button", { name: `Start ${parentId}-derelict`, exact: true })).toHaveCount(0);
 
     // The repository goes last: its worktrees inherit its settings. The
     // dialog says so up front instead of offering a refused confirmation.
-    await row(repositoryId).getByRole("button", { name: `Remove ${parentId}-derelict from Uatu`, exact: true }).click();
-    await expect(dialog.getByRole("alert")).toHaveText("This repository still has 1 worktree registered in Uatu. Remove it from Uatu first; it inherits this repository's settings.");
+    await row(repositoryId).getByRole("button", { name: `Remove ${parentId}-derelict from UatuCode`, exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("This repository still has 1 worktree registered in UatuCode. Remove it from UatuCode first; it inherits this repository's settings.");
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "Remove from Uatu", exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Remove from UatuCode", exact: true })).toHaveCount(0);
     await captureScreenshot(page, info, `worktree-ui-${label}-forget-repository-with-worktrees`);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await hubIds(page)).toContain(repositoryId);
 
-    await row(two.workspaceId).getByRole("button", { name: `Remove ${two.branch} from Uatu`, exact: true }).click();
+    await row(two.workspaceId).getByRole("button", { name: `Remove ${two.branch} from UatuCode`, exact: true }).click();
     await expect(dialog).toContainText(`${parentId}-derelict / ${two.branch}`);
     // One message, in the body under the title: no error box repeating it.
-    await expect(dialog.getByRole("heading", { name: "Remove from Uatu" })).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Remove from UatuCode" })).toBeVisible();
     // Named as its row names it: a missing checkout, never "repository".
     await expect(dialog).toContainText("This checkout's folder is already gone.");
-    await expect(dialog).toContainText("Uatu changes nothing on disk.");
+    await expect(dialog).toContainText("Nothing on disk is changed.");
     await expect(dialog.getByRole("alert")).toHaveCount(0);
-    await dialog.getByRole("checkbox").check();
     await captureScreenshot(page, info, `worktree-ui-${label}-forget-deleted-repository`);
-    await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+    await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Its folder was already gone; nothing on disk was changed.");
+    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from UatuCode. Its folder was already gone; nothing on disk was changed.");
     await expect(row(two.workspaceId)).toHaveCount(0);
 
     // With no worktree left and no .git to tell what it was, the row is
@@ -734,11 +749,10 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await expand();
     await expect(row(repositoryId)).toContainText("Missing folder", { timeout: 2_000 });
     await expect(row(repositoryId).locator(".chip")).toHaveCount(0);
-    await row(repositoryId).getByRole("button", { name: `Remove ${parentId}-derelict from Uatu`, exact: true }).click();
+    await row(repositoryId).getByRole("button", { name: `Remove ${parentId}-derelict from UatuCode`, exact: true }).click();
     await expect(dialog).toContainText("This workspace's folder is already gone.");
     await expect(dialog).not.toContainText("repository");
-    await dialog.getByRole("checkbox").check();
-    await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+    await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(row(repositoryId)).toHaveCount(0);
     expect(await hubIds(page)).not.toContain(repositoryId);
@@ -753,7 +767,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   // keeps its child alive on an unlinked cwd, so its row is a running row.
   // It offers Remove from Uatu beside Stop, names a plain folder a folder,
   // and the removal stops the workspace itself.
-  test("Remove from Uatu stops and clears a running workspace whose folder was deleted", async ({ hub, hubContext }, info) => {
+  test("Remove from UatuCode stops and clears a running workspace whose folder was deleted", async ({ hub, hubContext }, info) => {
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -780,19 +794,18 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await rm(folder, { recursive: true, force: true });
     await page.reload();
     const row = page.locator(`#sessions [data-workspace="${id}"]`);
-    await expect(row).toContainText("Missing folder. Restore the original folder externally, then retry, or remove it from Uatu.", { timeout: 5_000 });
+    await expect(row).toContainText("Missing folder. Restore the original folder externally, then retry, or remove it from UatuCode.", { timeout: 5_000 });
     await expect(row.getByRole("button", { name: `Open ${name}`, exact: true })).toHaveCount(0);
-    await expect(row.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
-    await row.getByRole("button", { name: `Remove ${name} from Uatu`, exact: true }).click();
+    await expect(row.getByRole("button", { name: `Stop ${name}`, exact: true })).toBeVisible();
+    await row.getByRole("button", { name: `Remove ${name} from UatuCode`, exact: true }).click();
 
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("This workspace's folder is already gone. Stop this workspace and remove Hub registration, assignments and personal state. Uatu changes nothing on disk.");
+    await expect(dialog).toContainText("This workspace's folder is already gone. This stops the workspace and removes it from UatuCode, together with its credential assignments and your saved view of it. Nothing on disk is changed.");
     await expect(dialog).not.toContainText("repository");
-    await dialog.getByRole("checkbox").check();
     await captureScreenshot(page, info, `worktree-ui-${label}-forget-running-missing-folder`);
-    await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+    await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Its folder was already gone; nothing on disk was changed.");
+    await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from UatuCode. Its folder was already gone; nothing on disk was changed.");
     await expect(page.locator(`[data-workspace="${id}"]`)).toHaveCount(0);
     expect(await hubIds(page)).not.toContain(id);
     expect(existsSync(folder)).toBe(false);
@@ -847,10 +860,10 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
         else Reflect.deleteProperty(document, "visibilityState");
       }
     });
-    await page.getByRole("button", { name: `Add worktree to ${parentId}`, exact: true }).click();
-    await page.getByRole("menuitem", { name: "Register worktree…", exact: true }).click();
+    await chooseNewWorktree(page, parentId);
+    await page.getByRole("menuitem", { name: "Add existing worktree", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: "Register worktree", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Add existing worktree", exact: true })).toBeVisible();
     await expect.poll(async () => (await live()).states).toEqual([1]);
     await expect.poll(async () => (await live()).messages).toBeGreaterThan(0);
     const before = await live();
@@ -868,7 +881,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await git(parent.path, ["worktree", "add", "-b", "live/dashboard-external", external, "main"]);
     const card = dialog.locator("[data-workspace]", { hasText: "live/dashboard-external" });
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(card.getByRole("button", { name: "Register workspace", exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Add worktree", exact: true })).toBeVisible();
     await expect(card.locator(".wt-card-path")).toHaveAttribute("title", external);
     expect(await originalDialog!.evaluate(node => node === document.querySelector("dialog[open]"))).toBe(true);
     expect(page.url()).toBe(originalUrl);
@@ -902,15 +915,15 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // A tree Git lists and Uatu does not: the only state the switcher and the
     // dashboard cannot show, and the whole content of the fork menu's third
-    // item, "Register worktree…".
+    // item, "Add existing worktree".
     const external = path.join(path.dirname(parent.path), `${parentId}-live-agent`);
     await rm(external, { recursive: true, force: true });
     await git(parent.path, ["worktree", "add", "-b", "live/outside", external, "main"]);
     await expect.poll(async () => (await inventoryOf(page, parentId)).checkouts.some(checkout => checkout.branch === "live/outside")).toBe(true);
 
-    await fork(page, parentId, "Register worktree…");
+    await fork(page, parentId, "Add existing worktree");
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: "Register worktree", exact: true })).toHaveCount(1);
+    await expect(dialog.getByRole("heading", { name: "Add existing worktree", exact: true })).toHaveCount(1);
     await expect(dialog).toContainText("live/outside");
     // Decision A: a tree Uatu did not create is labelled for what it is.
     await expect(dialog).toContainText("External worktree");
@@ -918,7 +931,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // Decision B: no general inventory — no Refresh/Create toolbar, no main
     // checkout row, no already-registered child.
     await expect(dialog.getByRole("button", { name: "Refresh inventory" })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "Create worktree" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "New worktree" })).toHaveCount(0);
     await expect(dialog).not.toContainText("Main checkout");
     const registeredChild = await page.request.post("/api/hub/worktrees/create", {
       data: { sourceWorkspaceId: parentId, mode: "new-branch", branch: "live/registered", baseRef: "main" },
@@ -928,7 +941,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     // An externally created tree is listed with Register workspace — never
     // opened or registered automatically.
     const externalCard = dialog.locator("[data-workspace]", { hasText: "live/outside" });
-    await expect(externalCard.getByRole("button", { name: "Register workspace", exact: true })).toBeVisible();
+    await expect(externalCard.getByRole("button", { name: "Add worktree", exact: true })).toBeVisible();
     // Card layout: branch first, with the path truncated to a titled, muted
     // monospace line.
     await expect(externalCard.locator(".wt-card-path")).toHaveAttribute("title", external);
@@ -1088,7 +1101,7 @@ test.describe("the switcher's row actions", () => {
       // Inside the switcher's modal boundary, as + New's menu is.
       await expect(switcher(page).getByRole("menu")).toHaveCount(1);
       const items = menu.getByRole("menuitem");
-      await expect(items).toHaveText(["Delete worktree", "Remove from Uatu"]);
+      await expect(items).toHaveText(["Delete worktree", "Remove from UatuCode"]);
       await expect(items.first()).toBeFocused();
       await captureScreenshot(page, info, "worktree-ui-switcher-row-menu");
       await page.keyboard.press("Escape");
@@ -1138,7 +1151,7 @@ test.describe("the switcher's row actions", () => {
       // checkout allows (it still deletes, stopping first; removal waits for
       // a stop), and focus moves to the item left.
       await page.keyboard.press("End");
-      await expect(items.nth(1)).toHaveText("Remove from Uatu");
+      await expect(items.nth(1)).toHaveText("Remove from UatuCode");
       await expect(items.nth(1)).toBeFocused();
       expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/start`)).ok()).toBe(true);
       try {
@@ -1227,7 +1240,7 @@ test.describe("the switcher's row actions", () => {
       await button.click();
       await actions(page, branch).getByRole("menuitem", { name: "Delete worktree", exact: true }).click();
       await captureScreenshot(page, info, "worktree-ui-switcher-row-delete");
-      await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+      await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click();
       await expect(dialog).toHaveCount(0);
       await expect(page.locator("[data-worktree-confirmation]")).toContainText("Worktree deleted. Branch kept.");
       await expect(page.locator(`#switcher-checkouts [data-workspace-id="${child.workspaceId}"]`)).toHaveCount(0);
@@ -1241,7 +1254,7 @@ test.describe("the switcher's row actions", () => {
       await page.close();
     });
 
-    test("Remove from Uatu from a row confirms first, then unregisters it and keeps its files", async ({ hub, hubContext }) => {
+    test("Remove from UatuCode from a row confirms first, then unregisters it and keeps its files", async ({ hub, hubContext }) => {
       const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
       const page = await hubContext.newPage();
       const errors: string[] = [];
@@ -1254,13 +1267,12 @@ test.describe("the switcher's row actions", () => {
         await openWorkspaceSwitcher(page);
         const button = more(page, branch);
         await button.click();
-        await actions(page, branch).getByRole("menuitem", { name: "Remove from Uatu", exact: true }).click();
-        const dialog = page.getByRole("dialog", { name: "Remove from Uatu" });
-        await expect(dialog).toContainText("Checkout, branch, files and creation provenance remain.");
-        await dialog.getByRole("checkbox").check();
-        await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+        await actions(page, branch).getByRole("menuitem", { name: "Remove from UatuCode", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Remove from UatuCode" });
+        await expect(dialog).toContainText("Your files and branch stay on disk.");
+        await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
         await expect(dialog).toHaveCount(0);
-        await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Checkout, branch and files were kept.");
+        await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from UatuCode. Your files and branch stay on disk.");
         await expect(page.locator(`#switcher-checkouts [data-workspace-id="${child.workspaceId}"]`)).toHaveCount(0);
         expect(await hubIds(page)).not.toContain(child.workspaceId);
         expect((await rowFor(page, parentId, branch)).registered).toBe(false);
@@ -1295,7 +1307,7 @@ test.describe("the switcher's row actions", () => {
         const button = more(page, branch);
         const menu = actions(page, branch);
         await button.click();
-        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from UatuCode"]);
         await captureScreenshot(page, info, "worktree-ui-switcher-row-missing");
         // Still missing: a fresh read, the same state, nothing recreated.
         let read = hubStateRead(page);
@@ -1319,7 +1331,7 @@ test.describe("the switcher's row actions", () => {
         await expect(entry).not.toHaveAttribute("aria-disabled", "true");
         await expect(button).toBeFocused();
         await page.keyboard.press("Enter");
-        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from Uatu"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from UatuCode"]);
         await page.keyboard.press("Escape");
       } finally {
         if (existsSync(away)) await rename(away, child.path);
@@ -1352,7 +1364,7 @@ test.describe("the switcher's row actions", () => {
         const button = more(page, name);
         await button.click();
         const menu = actions(page, name);
-        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from UatuCode"]);
 
         await rename(away, folder);
         const read = hubStateRead(page);
@@ -1419,7 +1431,7 @@ test.describe("the switcher's row actions", () => {
         await expect(button).toBeVisible();
         await button.click();
         const menu = actions(page, branch);
-        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from Uatu"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from UatuCode"]);
 
         // Starting the checkout elsewhere removes it from the "Stopped"
         // search results while its menu is still open.
@@ -1467,7 +1479,13 @@ test.describe("the switcher's row actions", () => {
         await expect(button).toHaveAccessibleName(/^More actions for /);
         await button.click();
         const menu = page.locator('#hub-menu [role="menu"]');
-        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from UatuCode"]);
+
+        // The page's own live refresh can see the restored worktree first and
+        // close the menu: a read of the list waits until Retry is pressed.
+        let retryPressed!: () => void;
+        const pressed = new Promise<void>(resolve => { retryPressed = resolve; });
+        await page.route("**/api/hub/state", async route => { await pressed; await route.continue(); });
 
         // Restore the real worktree immediately (well inside the 2s cache window)
         // and activate Retry refresh: the authoritative inventory probe must
@@ -1476,6 +1494,7 @@ test.describe("the switcher's row actions", () => {
         await rename(saved, child.path);
         const inventoryRead = page.waitForResponse(res => new URL(res.url()).pathname === "/api/hub/worktrees" && res.ok());
         await menu.getByRole("menuitem", { name: "Retry refresh", exact: true }).click();
+        retryPressed();
         await inventoryRead;
         await expect(entry.locator(".hub-menu-state")).toHaveText("Stopped");
         await expect(entry).toHaveAttribute("href", `/s/${child.workspaceId}/`);
@@ -1557,7 +1576,7 @@ test.describe("the switcher's row actions", () => {
       await expect(button).toBeVisible();
       // The button is no part of the listbox, which owns only its options,
       // yet it sits over its own row's right end.
-      await expectListboxOwnsOnlyOptions(switcher(page).getByRole("listbox", { name: "Checkouts" }));
+      await expectListboxOwnsOnlyOptions(switcher(page).getByRole("listbox", { name: "Other workspaces" }));
       const rowBox = (await page.locator(`#switcher-checkouts .switcher-row-item:has(> a[data-workspace-id="${worktreeId}"])`).boundingBox())!;
       const buttonBox = (await button.boundingBox())!;
       expect(buttonBox.y).toBeGreaterThanOrEqual(rowBox.y);

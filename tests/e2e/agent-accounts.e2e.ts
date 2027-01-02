@@ -64,7 +64,8 @@ test.describe("Settings → Agent accounts", () => {
     await expect(page.locator(".agent-accounts-scope")).toContainText("They apply to every workspace and every user of this Hub");
     await expect(card(page, "opencode")).not.toHaveAttribute("open", "");
     await expect(card(page, "opencode").locator(".agent-account-summary")).toHaveText("1 provider logged in");
-    await expect(card(page, "claude").locator(".agent-account-summary")).toHaveText("Not logged in");
+    await expect(card(page, "claude").locator(".agent-account-summary")).toHaveText("Log in to use Claude Code");
+    await expect(card(page, "claude").locator(":scope > summary .chip")).toHaveText("Not logged in");
     await captureScreenshot(page, testInfo, "agent-accounts-collapsed-desktop");
 
     await openSettings(page, "claude");
@@ -225,14 +226,17 @@ test.describe("Settings → Agent accounts", () => {
     const page = await hubContext.newPage();
     await openSettings(page);
     const berget = await findProvider(page, "berget", "berget");
-    let message = "";
-    page.once("dialog", dialog => { message = dialog.message(); void dialog.dismiss(); });
+    const dialog = page.getByRole("dialog", { name: /^Log out of / });
     await berget.getByRole("button", { name: "Log out" }).click();
-    expect(message).toContain("Every workspace on this Hub, every user of this Hub, and OpenCode itself on this machine lose this login.");
+    await expect(dialog).toContainText("Every workspace on this Hub, every user of this Hub, and OpenCode itself on this machine lose this login.");
+    // A destructive question starts on Cancel.
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
     await expect(berget.locator(":scope > summary .chip")).toHaveText("Saved login");
-    page.once("dialog", dialog => void dialog.accept());
     await berget.getByRole("button", { name: "Log out" }).click();
-    await expect(card(page, "opencode").locator(".agent-account-summary")).toHaveText("No provider logged in");
+    await dialog.getByRole("button", { name: "Log out" }).click();
+    await expect(card(page, "opencode").locator(".agent-account-summary")).toHaveText("Log in to a provider to use its models");
 
     await accountsControl(hub, { action: "claudeSource", source: "env-api-key" });
     // The Hub re-reads an agent at most every two seconds; a reload after

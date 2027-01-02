@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page, Route } from "@playwright/test";
 
-import { chooseChatModel, openChatPanel } from "./chat-helpers";
+import { chooseChatModel, openChatPanel, openChatPending } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import {
@@ -287,6 +287,156 @@ test.describe("chat image attachments", () => {
     const delivered = page.locator("#chat-items [data-chat-item-id]").last();
     await expect(delivered).toContainText("and look at this");
     await expect(delivered.locator(".chat-message-attachment-thumb")).toHaveCount(1);
+  });
+
+  for (const outcome of ["applied before 502", "applied after 502", "refused", "refused with identical content", "unanswered after takeover"] as const) {
+    test(`queued image Save: ${outcome} keeps only unsaved work`, async ({ page, browser, baseURL }) => {
+      const applied = outcome.startsWith("applied"), identical = outcome === "refused with identical content";
+      const id = await newConversation(page);
+      await send(page, "Start the work");
+      if (identical) await attachViaPicker(page, "edit.png");
+      await send(page, "Pending");
+      await openChatPending(page);
+      const held = page.locator("#chat-queue .is-held").first(), input = page.locator("#chat-input");
+      await held.locator("[data-queue-edit]").click();
+      await expect(input).toHaveValue("Pending");
+      if (!identical) await attachViaPicker(page, "edit.png");
+      const other = await browser.newPage({ baseURL });
+      try {
+        await other.goto(`/?t=${encodeURIComponent(token)}`);
+        await openChatPanel(other);
+        await other.locator("#chat-conversation-select").selectOption(id);
+        await openChatPending(other);
+        const elsewhere = other.locator("#chat-queue .is-held").first();
+        await expect(elsewhere).toContainText("On another screen");
+        const save = await holdRoute(page, "**/queue/*/edit", async route => {
+          if (outcome.startsWith("refused")) return route.continue();
+          if (outcome === "applied before 502") {
+            expect((await route.fetch()).ok()).toBe(true);
+            await expect(held).toContainText("edit.png");
+          }
+          await route.fulfill({ status: 502, json: { error: "Response lost" } });
+        });
+        await page.locator("#chat-send").click();
+        await save.held();
+        const error = page.locator("#chat-composer-error"), images = page.locator("#chat-attachments .chat-attachment");
+        if (applied) {
+          await input.fill("Newer draft");
+          await attachViaPicker(page, "newer.png");
+          const response = page.waitForResponse("**/queue/*/edit");
+          save.release();
+          const failed = await response;
+          expect(failed.status()).toBe(502);
+          if (outcome === "applied after 502") {
+            await expect(error).toContainText("not saved yet");
+            // Only now let the intercepted request reach the server.
+            expect((await page.request.fetch(failed.request())).ok()).toBe(true);
+          }
+          await expect(elsewhere).toContainText("edit.png");
+          await expect(page.locator("#chat-send")).not.toHaveText("Save");
+          await expect(input).toHaveValue("Newer draft");
+          await expect(images).toHaveCount(1);
+          await expect(images).toContainText("newer.png");
+          await expect(error).toBeHidden();
+        } else {
+          await elsewhere.locator("[data-queue-edit]").click();
+          await other.getByRole("button", { name: "Cancel edit" }).click();
+          await expect(held).not.toContainText("Being edited");
+          const response = page.waitForResponse("**/queue/*/edit");
+          save.release();
+          if (outcome === "unanswered after takeover") {
+            expect((await response).status()).toBe(502);
+            await expect(error).toContainText("not saved yet");
+            await send(other, "Another message");
+          } else expect((await response).status()).toBe(409);
+          await expect(page.locator("#chat-send")).not.toHaveText("Save");
+          await expect(input).toHaveValue("Pending");
+          await expect(images).toContainText("edit.png");
+          await expect(error).toContainText(outcome.startsWith("refused") ? "not saved" : "ended somewhere else");
+          if (!identical) await expect(held).not.toContainText("edit.png");
+        }
+      } finally { await other.close(); }
+    });
+  }
+
+  test("typing a third draft while Edit starts leaves the message and its image queued", async ({ page }) => {
+    const id = await newConversation(page);
+    await send(page, "Start the work");
+    await attachViaPicker(page, "queued.png");
+    await send(page, "Queued text");
+    const held = page.locator("#chat-queue .is-held");
+    await expect(held).toHaveCount(1);
+    await page.addInitScript(id => {
+      const key = Object.keys(localStorage).find(key => key.endsWith(":uatu:chat-presentation"))!;
+      const state = JSON.parse(localStorage.getItem(key)!);
+      state.keptDrafts[id] = "Kept text";
+      localStorage.setItem(key, JSON.stringify(state));
+    }, id);
+    await page.reload();
+    await openChatPanel(page);
+    const swap = page.locator("#chat-kept-draft-swap"), input = page.locator("#chat-input");
+    await expect(swap).toBeVisible();
+    await expect(input).toHaveValue("");
+    const begin = await holdRoute(page, "**/queue/*/edit");
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await begin.held();
+    await input.fill("New text");
+    await attachViaPicker(page, "new.png");
+    const images = page.locator("#chat-attachments .chat-attachment");
+    await expect(images).toHaveCount(1);
+    begin.release();
+    await expect(page.locator("#chat-composer-error")).toContainText("Send or clear");
+    await expect(held).toContainText("Queued text");
+    await expect(held).not.toContainText("Being edited");
+    await expect(input).toHaveValue("New text");
+    await expect(images).toHaveCount(1);
+    await expect(images).toContainText(["new.png"]);
+    await swap.click();
+    await expect(input).toHaveValue("Kept text");
+    await expect(images).toHaveCount(0);
+    await swap.click();
+    await expect(input).toHaveValue("New text");
+    await images.locator(".chat-attachment-remove").click();
+    await input.clear();
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await expect(input).toHaveValue("Queued text");
+    await expect(images).toHaveCount(1);
+    await expect(images).toContainText(["queued.png"]);
+    await page.getByRole("button", { name: "Cancel edit" }).click();
+    await expect(input).toHaveValue("Kept text");
+    await expect(images).toHaveCount(0);
+  });
+
+  test("a queued message under edit takes images by the model it was sent with, also after a reload", async ({ page, request }) => {
+    await control(request, { action: "models", models: [
+      { selection: { providerId: "openai", modelId: "seeing" }, provider: "OpenAI", name: "Seeing", contextLimit: 100000, imageInput: true },
+      { selection: { providerId: "openai", modelId: "blind" }, provider: "OpenAI", name: "Blind", contextLimit: 100000 },
+    ] });
+    await control(request, { action: "nextConversationConfiguration", configuration: { model: { providerId: "openai", modelId: "seeing" } } });
+    await newConversation(page);
+    await send(page, "Start the work");
+    await attachViaPicker(page, "follow-up.png");
+    await send(page, "and look at this");
+    const held = page.locator("#chat-queue .is-held"), attach = page.locator("#chat-attach");
+    await expect(held).toHaveCount(1);
+    await chooseChatModel(page, "Blind");
+    await page.locator("#chat-configuration-done").click();
+    await expect(attach).toHaveAttribute("aria-label", "Blind cannot see images");
+
+    await openChatPending(page);
+    await held.locator("[data-queue-edit]").click();
+    await expect(attach).toHaveAttribute("aria-label", "Attach images");
+    await page.reload();
+    await openChatPanel(page);
+    await expect(page.locator("#chat-send")).toHaveText("Save");
+    await expect(attach).toHaveAttribute("aria-label", "Attach images");
+    await page.locator("#chat-input").fill("and look at this again");
+    await page.locator("#chat-send").click();
+    await expect(held).toContainText("and look at this again");
+    await expect(held).not.toContainText("Being edited");
+    await expect(attach).toHaveAttribute("aria-label", "Blind cannot see images");
   });
 
   test("stored attachments require the workspace credential to serve", async ({ page, request }) => {
@@ -1019,7 +1169,19 @@ test.describe("model switch after staging", () => {
     await attachViaPicker(page);
     await chooseChatModel(page, "GPT-5");
     await page.locator("#chat-configuration-done").click();
-    await expect(page.locator("#chat-attach")).toBeDisabled();
+    const attach = page.locator("#chat-attach");
+    await expect(attach).toBeDisabled();
+    // A press says why, for a finger that has no tooltip; a model that sees images takes it back.
+    await attach.click({ force: true });
+    const reason = page.locator("#chat-composer-error");
+    await expect(reason).toHaveText("GPT-5 cannot see images. Choose another model to attach one.");
+    await expect(reason).toHaveClass(/is-notice/);
+    await chooseChatModel(page, "Claude Sonnet");
+    await page.locator("#chat-configuration-done").click();
+    await expect(reason).toBeHidden();
+    await expect(attach).toBeEnabled();
+    await chooseChatModel(page, "GPT-5");
+    await page.locator("#chat-configuration-done").click();
     await page.locator("#chat-input").fill("send with a blind model");
     await page.locator("#chat-input").press("Enter");
     await expect(page.locator("#chat-composer-error")).toContainText("GPT-5 cannot see images");

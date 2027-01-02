@@ -2,8 +2,8 @@
 // one-surface-at-a-time layout with the bottom tab bar; `desktop` renders
 // the sidebar + preview + docked-terminal layout exactly as a desktop
 // browser does. Layout CSS keys on the `data-ui-mode` attribute this module
-// stamps on <html>; input affordances (keybar, size steppers) deliberately
-// stay keyed on `(pointer: coarse)` so an iPad in desktop mode keeps them.
+// stamps on <html>; input affordances (keybar, size steppers) show in touch
+// mode and, keyed on `(pointer: coarse)`, on an iPad in desktop mode.
 //
 // Resolution: a stored per-device override wins; otherwise coarse-pointer
 // devices (iPhone AND iPad) default to touch, fine-pointer to desktop.
@@ -63,9 +63,9 @@ function coarsePointerNow(): boolean {
 
 /** Whether the device's primary pointer is coarse — a finger rather than a
  *  cursor. Deliberately NOT the same question as `uiMode()`: an iPad in
- *  desktop mode still has no cursor, which is why input affordances (target
- *  sizes, the keybar, size steppers) key on this while layout keys on the
- *  mode. Exported from here because this module already owns the distinction. */
+ *  desktop mode still has no cursor, which is why gestures and target sizes
+ *  key on this, and the keybar and size steppers on this or touch mode, while
+ *  layout keys on the mode. Exported from here because this module already owns the distinction. */
 export function coarsePointer(): boolean {
   return coarsePointerNow();
 }

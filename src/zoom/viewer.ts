@@ -20,7 +20,7 @@ import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewp
 import { whileInert } from "../shared/while-inert";
 import { wheelDeltaToPixels } from "./wheel";
 import { viewerActionLabel, zoomStepFactor, type ZoomAction } from "./actions";
-import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
+import { announceLevelChange, announceSettledLevel, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type ImageKind, type MediaKind, type ZoomShape } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
@@ -152,7 +152,7 @@ type ViewerInternals = {
   toolbar: HTMLDivElement;
   caption: HTMLParagraphElement;
   // The zoom level, relative to fit, shown in the toolbar; and the polite
-  // status region that announces a level a control or a key set.
+  // status region that announces a level a control, a key or a new size set.
   level: HTMLSpanElement;
   status: HTMLElement;
   buttons: {
@@ -185,6 +185,8 @@ type ViewerInternals = {
   // The transform is the fit, not a zoom the reader chose: a new viewport
   // size fits again rather than keeping it.
   fitted: boolean;
+  // The viewport the transform was last set in, and the fit there.
+  laidOut: { size: Size; fit: number } | null;
   // Commit at rest (motion.ts) for the stage.
   rest: RestCommit;
   // What the stage shows (see ShownContent): one record, replaced whole.
@@ -333,6 +335,7 @@ function createViewer(): ViewerInternals {
     }),
     transform: { tx: 0, ty: 0, scale: 1 },
     fitted: true,
+    laidOut: null,
     rest: new RestCommit({
       element: stage,
       setTransform: css => {
@@ -676,15 +679,18 @@ function createViewer(): ViewerInternals {
     { passive: false },
   );
 
-  // A rotation, a window resize or the visible viewport changing size moves
-  // the viewport's edges: fitted media fits again, and zoomed media keeps its
-  // scale and is brought back within the pan bound.
+  // A fold, a rotation or a window resize, whether or not the visual viewport
+  // reports one of its own: the dialog takes the new size.
+  window.addEventListener("resize", () => internals.visible.measure());
+  // That, or the visible viewport changing size, moves the viewport's edges:
+  // the media is laid out for them (viewportChanged).
   const Observer = window.ResizeObserver;
   if (Observer) {
+    const resized = announceSettledLevel(status, () => internals.level.textContent ?? "");
     new Observer(() => {
       if (!dialog.open) return;
       syncOverflow(internals);
-      fitChanged(internals, "now");
+      resized(() => viewportChanged(internals));
     }).observe(viewport);
     // Fit keeps clear of the toolbar and the caption (fitBandsOf), so it
     // changes when either changes size: a toolbar wrapping into another row,
@@ -692,7 +698,7 @@ function createViewer(): ViewerInternals {
     // the new fit).
     const bands = new Observer(() => {
       syncOverflow(internals);
-      if (dialog.open) fitChanged(internals, "settle");
+      if (dialog.open) resized(() => chromeChanged(internals));
     });
     bands.observe(toolbar);
     bands.observe(caption);
@@ -702,18 +708,34 @@ function createViewer(): ViewerInternals {
   return internals;
 }
 
-// The fit changed (the viewport, or the chrome fit keeps clear of): fitted
-// media fits again; a zoom the reader chose keeps its scale, is brought back
-// within the pan bound, and shows its level against the new fit.
-function fitChanged(internals: ViewerInternals, mode: CommitMode): void {
-  if (internals.fitted) {
+// The viewport has a new size: fitted media fits again; a zoom the reader
+// chose keeps its scale, with the same point of the media in the centre. One
+// that enlarged the media and would now show it smaller than fit has nothing
+// left to show, and fits. A command (see apply).
+function viewportChanged(internals: ViewerInternals): void {
+  const { fitted, laidOut, transform } = internals;
+  if (fitted || !laidOut || !internals.content.base) {
     fitToViewport(internals);
     return;
   }
-  // A viewport change is a command (see apply); a change of the chrome
-  // alone lets a gesture under way go on.
-  if (mode === "now") endGesture(internals);
-  if (internals.content.base) apply(internals, internals.transform, mode);
+  endGesture(internals);
+  const geometry = measure(internals);
+  if (transform.scale >= laidOut.fit * (1 - 1e-6) && transform.scale < fitScale(internals, geometry)) {
+    fitToViewport(internals);
+    return;
+  }
+  const { width, height } = geometry.viewport;
+  const dx = (width - laidOut.size.width) / 2;
+  const dy = (height - laidOut.size.height) / 2;
+  apply(internals, { ...transform, tx: transform.tx + dx, ty: transform.ty + dy }, "now", geometry);
+}
+
+// The chrome fit keeps clear of has a new size: fitted media fits again; a
+// zoom the reader chose stays within the pan bound and shows its level against
+// the new fit. A gesture under way goes on.
+function chromeChanged(internals: ViewerInternals): void {
+  if (internals.fitted) fitToViewport(internals);
+  else if (internals.content.base) apply(internals, internals.transform, "settle");
 }
 
 // The dialog's CSS fills the layout viewport (100dvw × 100dvh). After a page
@@ -1275,6 +1297,7 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!transformsClose(bounded, internals.transform)) internals.fitted = false;
   internals.transform = bounded;
+  internals.laidOut = { size: geometry.viewport, fit: fitScale(internals, geometry) };
   updatePixelation(internals, geometry);
   syncLevel(internals, geometry);
   internals.rest.show(bounded, mode);

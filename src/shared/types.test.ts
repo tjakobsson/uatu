@@ -2,12 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import {
   DEFAULT_DIFF_STYLE,
-  DEFAULT_PREVIEW_WRAP,
   DEFAULT_SPLIT_RATIO,
   DEFAULT_VIEW_LAYOUT,
   DEFAULT_VIEW_MODE,
   DIFF_STYLE_STORAGE_KEY,
-  PREVIEW_WRAP_STORAGE_KEY,
+  PREVIEW_WRAP_STORAGE_KEYS,
   VIEW_LAYOUT_STORAGE_KEY,
   VIEW_MODE_STORAGE_KEY,
   VIEW_SPLIT_RATIO_STORAGE_KEY,
@@ -530,25 +529,33 @@ describe("readDiffStylePreference", () => {
 });
 
 describe("readPreviewWrapPreference", () => {
-  test("defaults to off (false)", () => {
-    expect(DEFAULT_PREVIEW_WRAP).toBe(false);
-    expect(readPreviewWrapPreference(null)).toBe(false);
-    expect(readPreviewWrapPreference(new MemoryStorage())).toBe(false);
+  test("is unset until the reader chooses", () => {
+    expect(readPreviewWrapPreference(null, "code")).toBeNull();
+    expect(readPreviewWrapPreference(new MemoryStorage(), "prose")).toBeNull();
   });
 
   test("round-trips on and off via the on/off encoding", () => {
     const storage = new MemoryStorage();
-    writePreviewWrapPreference(storage, true);
-    expect(storage.getItem(PREVIEW_WRAP_STORAGE_KEY)).toBe("on");
-    expect(readPreviewWrapPreference(storage)).toBe(true);
-    writePreviewWrapPreference(storage, false);
-    expect(storage.getItem(PREVIEW_WRAP_STORAGE_KEY)).toBe("off");
-    expect(readPreviewWrapPreference(storage)).toBe(false);
+    writePreviewWrapPreference(storage, "code", true);
+    expect(storage.getItem(PREVIEW_WRAP_STORAGE_KEYS.code)).toBe("on");
+    expect(readPreviewWrapPreference(storage, "code")).toBe(true);
+    writePreviewWrapPreference(storage, "code", false);
+    expect(storage.getItem(PREVIEW_WRAP_STORAGE_KEYS.code)).toBe("off");
+    expect(readPreviewWrapPreference(storage, "code")).toBe(false);
   });
 
-  test("falls back to off for an unrecognized stored value", () => {
+  test("prose and code keep a choice each", () => {
     const storage = new MemoryStorage();
-    storage.setItem(PREVIEW_WRAP_STORAGE_KEY, "true");
-    expect(readPreviewWrapPreference(storage)).toBe(false);
+    writePreviewWrapPreference(storage, "code", true);
+    expect(readPreviewWrapPreference(storage, "prose")).toBeNull();
+    writePreviewWrapPreference(storage, "prose", false);
+    expect(readPreviewWrapPreference(storage, "code")).toBe(true);
+    expect(readPreviewWrapPreference(storage, "prose")).toBe(false);
+  });
+
+  test("an unrecognized stored value is no choice", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(PREVIEW_WRAP_STORAGE_KEYS.code, "true");
+    expect(readPreviewWrapPreference(storage, "code")).toBeNull();
   });
 });

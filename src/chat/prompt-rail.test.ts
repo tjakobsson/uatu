@@ -36,6 +36,7 @@ describe("prompt rail", () => {
       surface,
       timeline,
       items,
+      resizeObserved: () => false,
       pauseFollowing: () => { paused += 1; },
     });
     const element = document.querySelector<HTMLElement>("#chat-prompt-rail")!;
@@ -44,12 +45,11 @@ describe("prompt rail", () => {
   }
 
   test("one dot per prompt, the latest twelve, and none below two", () => {
-    const { surface, rail, element, state, layOut } = mount(14);
+    const { rail, element, state, layOut } = mount(14);
     rail.sync();
     const dots = [...element.querySelectorAll<HTMLElement>("[data-prompt-target]")];
     expect(dots.map(dot => dot.dataset.promptTarget)).toEqual(Array.from({ length: 12 }, (_, index) => `message:${index + 2}`));
     expect(dots[0]!.getAttribute("aria-label")).toBe("Jump to: prompt 2");
-    expect(surface.hasAttribute("data-chat-rail")).toBe(true);
     rail.sync();
     expect(element.firstElementChild).toBe(dots[0]!);
     state.count = 1;
@@ -57,7 +57,6 @@ describe("prompt rail", () => {
     rail.sync();
     expect(element.hidden).toBe(true);
     expect(element.childElementCount).toBe(0);
-    expect(surface.hasAttribute("data-chat-rail")).toBe(false);
   });
 
   test("the lit dot is the prompt governing the viewport, the newest at the end", () => {

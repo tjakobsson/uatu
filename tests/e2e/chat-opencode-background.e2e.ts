@@ -266,7 +266,7 @@ for (const width of [320, 390, 1280]) for (const colorScheme of ["light", "dark"
       const worker = await control(request, { op: "launchWorker", conversationId });
       await revealTouchWorkers(page);
       const row = activeTask(page, worker.taskId);
-      await expect(row.locator(".chat-worker-cost")).toHaveText("—");
+      await expect(row.locator(".chat-worker-cost")).toHaveText("");
       await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "Subagent session cost not reported");
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Fixture Model", usedEffort: "high", costUsd: 0 });
       await expect(row.locator(".chat-worker-effort")).toHaveText("high");
@@ -283,7 +283,7 @@ for (const width of [320, 390, 1280]) for (const colorScheme of ["light", "dark"
       await expect(row.locator(".chat-worker-effort")).toHaveText("medium");
       // OpenCode's own $0.0012 plus the list-priced $0.0036 step, as the receipt counts them: still an estimate.
       await expect(row.locator(".chat-worker-cost")).toHaveText("≈ $0.0048");
-      await expect(row.locator(".chat-worker-tokens")).not.toHaveText("—");
+      await expect(row.locator(".chat-worker-tokens")).not.toHaveText("");
       const bounds = await row.evaluate(node => {
         const parts = [node, ...node.querySelectorAll(".chat-worker-inspect, .chat-worker-model, .chat-worker-tokens, .chat-worker-cost, .chat-task-stop")];
         return parts.map(part => { const b = part.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width, height: b.height }; });
@@ -300,14 +300,14 @@ for (const width of [320, 390, 1280]) for (const colorScheme of ["light", "dark"
       await captureScreenshot(page, info, `worker-effort-cost-${width}-${colorScheme}`);
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Other Fixture" });
       await expect(row.locator(".chat-worker-model-name")).toHaveText("Other Fixture");
-      await expect(row.locator(".chat-worker-effort")).toHaveText("—");
-      await expect(row.locator(".chat-worker-cost")).toHaveText("—");
+      await expect(row.locator(".chat-worker-effort")).toHaveText("");
+      await expect(row.locator(".chat-worker-cost")).toHaveText("");
       // Recover from the native child history without opening its transcript.
       await page.reload();
       await expect(page.locator("#chat-conversation-select")).toHaveValue(conversationId);
       await revealTouchWorkers(page);
       await expect(activeTask(page, worker.taskId).locator(".chat-worker-model-name")).toHaveText("Other Fixture");
-      await expect(activeTask(page, worker.taskId).locator(".chat-worker-effort")).toHaveText("—");
+      await expect(activeTask(page, worker.taskId).locator(".chat-worker-effort")).toHaveText("");
     } finally { await page.close(); }
   });
 }
@@ -907,7 +907,7 @@ for (const engine of ["chromium", "webkit"] as const) for (const mode of ["touch
       await expect(stop).toBeDisabled();
       await expect(page.locator('#chat-compact-workers-items [data-state="working"]')).toHaveCount(0);
       await expect(page.locator('#chat-compact-workers-items [data-state="failed"]')).toHaveCount(1);
-      await expect(stop).toHaveAccessibleName("Stop response");
+      await expect(stop).toHaveAttribute("aria-label", "Stop response");
       await expect(page.locator("#chat-input")).toHaveValue("Foreground draft survives");
       const after = await readSnapshot();
       expect(after.queued.map((entry: { id: string }) => entry.id)).toEqual(before.queued.map((entry: { id: string }) => entry.id));

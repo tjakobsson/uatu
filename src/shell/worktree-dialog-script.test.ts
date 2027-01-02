@@ -144,7 +144,7 @@ describe("worktreeDialogScript is minification-safe", () => {
       const host = window.document.querySelector("dialog")!.firstElementChild!;
       const text = host.shadowRoot!.querySelector("main")!.textContent!;
       expect(text).toContain("Invalid worktree response.");
-      expect(text).not.toContain("Every worktree Git lists is registered.");
+      expect(text).not.toContain("Every worktree Git lists is already in UatuCode.");
       expect(requests).toEqual(["/api/hub/worktrees?source=main"]);
       for (const kind of ["delete", "create"]) {
         window.document.querySelector("dialog")!.remove();

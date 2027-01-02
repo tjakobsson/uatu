@@ -1,10 +1,7 @@
 // A desktop-layout window narrowed to phone width while a preview is open
-// (a resized browser, a split screen): the stacked layout puts the sidebar
-// above the preview, so what was being read ends up a screen or more down.
-// The window keeps the preview in view (its top scrolled to the viewport's,
-// below any fixed chrome, with room left so it ends above the bar) and offers
-// touch layout with one small, non-blocking bar: "Switch to touch layout?"
-// with Switch and Not now. An explicit desktop choice (the layout
+// (a resized browser, a split screen) offers touch layout, which suits that
+// width better, with one small, non-blocking bar: "Switch to touch layout?"
+// with Switch and Not now. The preview ends above the bar. An explicit desktop choice (the layout
 // toggle) is respected: no offer then. Not now holds for the page. Switch
 // lasts while the window is narrow: it stores no choice, so widening the
 // window returns to desktop, and so does a reload. A choice made with the
@@ -15,7 +12,7 @@ import { presentationLocalStorage } from "./presentation-storage";
 import { onUiModeChange, readUiModeOverride, setUiMode, uiMode, type UiMode } from "./ui-mode";
 
 // Phone width: the same breakpoint as styles.css's `(max-width: 640px)`
-// media queries (the stacked layout); change both together.
+// media queries; change both together.
 export const NARROW_QUERY = "(max-width: 640px)";
 
 export function shouldOfferTouchLayout(input: {
@@ -77,16 +74,6 @@ function showOffer(): void {
   window.addEventListener("resize", reserveRoom);
 }
 
-// The preview's top to the viewport's top, below the only fixed chrome that
-// can sit there (UatuCode Desktop's titlebar inset).
-function keepPreviewInView(): void {
-  const shell = document.querySelector<HTMLElement>(".preview-shell");
-  if (!shell) return;
-  const inset = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-inset")) || 0;
-  const root = document.scrollingElement ?? document.documentElement;
-  root.scrollTop += shell.getBoundingClientRect().top - inset;
-}
-
 export function initNarrowLayoutOffer(): void {
   if (typeof matchMedia !== "function") return;
   const narrow = matchMedia(NARROW_QUERY);
@@ -110,7 +97,6 @@ export function initNarrowLayoutOffer(): void {
     // Only on the way into phone width: a page loaded narrow is laid out
     // for it from the start.
     if (!entered) return;
-    requestAnimationFrame(() => requestAnimationFrame(keepPreviewInView));
     showOffer();
   };
   narrow.addEventListener("change", event => sync(event.matches));

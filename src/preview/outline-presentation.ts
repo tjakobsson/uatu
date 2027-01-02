@@ -1,11 +1,12 @@
-// Which presentation the outline uses: the docked rail, or a fullscreen sheet.
+// Which presentation the outline uses: the docked rail, a popover over the
+// document's corner, or a sheet over the whole preview.
 //
 // The question is width, not UI mode. An iPad reports `data-ui-mode="touch"` at
 // 834px, where the rail is good — a 288px panel beside a 470px prose column —
 // and an iPhone reports the same at 390px, where the reserved gutter leaves the
 // document a 114px column and breaks the `<h1>` mid-word. The mode attribute
-// cannot tell those apart, and gating on it would also leave the ≤900px stacked
-// desktop layout — which reproduces the identical squeeze — unfixed.
+// cannot tell those apart, and gating on it would also leave a narrow
+// desktop window — which reproduces the identical squeeze — unfixed.
 //
 // This is the same shape of answer `shell/preview-scroll-root` gives to the
 // same shape of question: ask what the layout can actually do, not which mode
@@ -16,7 +17,7 @@
 // `outline.ts`: that module reaches for header chrome at import time, so
 // anything importing it is not unit-testable.
 
-export type OutlinePresentation = "rail" | "sheet";
+export type OutlinePresentation = "rail" | "popover" | "sheet";
 
 // What an open rail actually takes out of the preview's width: the width it
 // opens at plus the margin between it and the document. Mirrored from
@@ -44,6 +45,12 @@ const READABLE_MEASURE = 380;
 // about four 44px rows. Both floors must clear for the rail to be worth
 // choosing.
 export const RAIL_MIN_HEIGHT = 480;
+
+// Without room for the rail the outline lies on the document. From this size up
+// it is as large as the rail and leaves the header and part of the text in
+// view; in a smaller preview it takes all of it.
+export const POPOVER_MIN_WIDTH = 520;
+export const POPOVER_MIN_HEIGHT = 400;
 
 /** The available preview area, in CSS pixels. */
 export type PreviewArea = {
@@ -97,5 +104,13 @@ export function maxRailWidth(area: PreviewArea): number {
 // rail, so the boundary is a documented value rather than an off-by-one.
 export function pickPresentation(area: PreviewArea): OutlinePresentation {
   const proseColumn = area.width - area.documentPadding - RAIL_FOOTPRINT;
-  return proseColumn >= READABLE_MEASURE && area.height >= RAIL_MIN_HEIGHT ? "rail" : "sheet";
+  if (proseColumn >= READABLE_MEASURE && area.height >= RAIL_MIN_HEIGHT) return "rail";
+  return area.width >= POPOVER_MIN_WIDTH && area.height >= POPOVER_MIN_HEIGHT ? "popover" : "sheet";
+}
+
+const ROOM: Record<OutlinePresentation, number> = { sheet: 0, popover: 1, rail: 2 };
+
+/** Whether an outline shown as `was` would take more of the document from the reader as `next`. */
+export function coversMore(next: OutlinePresentation, was: OutlinePresentation): boolean {
+  return ROOM[next] < ROOM[was];
 }

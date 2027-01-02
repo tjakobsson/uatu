@@ -121,7 +121,7 @@ export function checkoutStateWord(
     case "stopped":
       return { text: "Stopped", tone: "stopped" };
     case "awaiting":
-      return { text: "Awaiting you", tone: "awaiting" };
+      return { text: "Needs your answer", tone: "awaiting" };
     case "working":
       return { text: "Working", tone: "working" };
     case "finished":
@@ -223,15 +223,26 @@ export const OTHER_FOLDERS_HEADING = "Other folders";
 // `detail` tells apart repositories that share a name: their main
 // checkout's path, or its stable id when no path is known. `shortDetail` is
 // the shortest tail of it that still tells them apart, for the heading.
-export type CheckoutGroup = { key: string | null; name: string; detail: string | null; shortDetail: string | null; workspaces: HubWorkspaceSummary[] };
+export type CheckoutGroup = { key: string | null; name: string; detail: string | null; shortDetail: string | null; heading: boolean; workspaces: HubWorkspaceSummary[] };
+
+// Which groups lead the list: one with a checkout that awaits the user, then
+// those with a running one, then the stopped, then the unavailable.
+function groupUrgency(group: CheckoutGroup, activity: WorkspaceActivityMap): number {
+  const rank = Math.min(...group.workspaces.map(workspace => checkoutRank(workspace, activity)));
+  if (rank === CHECKOUT_STATE_RANK.awaiting) return 0;
+  if (rank < CHECKOUT_STATE_RANK.stopped) return 1;
+  return rank === CHECKOUT_STATE_RANK.stopped ? 2 : 3;
+}
 
 // The Checkouts list in groups, one per repository (design: "Checkouts by
 // repository"). Headings show only when more than one repository is present,
 // counting the current checkout's own repository even when it has no other
 // row: a list that is all another repository's must say so. Folders outside
-// any repository never count toward that, but go last when headings show. The current
-// repository's group comes first, then the others by name, then the folders
-// outside any repository; rows keep `orderCheckouts`' order within a group.
+// any repository never count toward that. A repository whose only row already
+// is its name has no heading (`heading`), and when no repository has one the
+// list is flat. Groups come by who needs you (`groupUrgency`); among equals
+// the current repository's first, then the others by name, then the folders
+// outside any repository. Rows keep `orderCheckouts`' order within a group.
 export function groupCheckouts(
   workspaces: HubWorkspaceSummary[],
   activity: WorkspaceActivityMap,
@@ -255,8 +266,8 @@ export function groupCheckouts(
     if (![...keys].some(other => other !== null && other !== key && name(other) === own)) return null;
     return workspaces.find(workspace => workspace.id === key)?.path || key;
   };
-  // Other folders always last, also when the current workspace is one of
-  // them; then the current repository first.
+  // Among groups as urgent as each other: other folders last, also when the
+  // current workspace is one of them, and the current repository first.
   const rank = (key: string | null) => key === null ? 2 : key === currentKey ? 0 : 1;
   const details = new Map([...keys].map(key => [key, detail(key)]));
   const shortDetail = (key: string | null): string | null => {
@@ -265,9 +276,11 @@ export function groupCheckouts(
     const sharing = [...keys].filter(other => details.get(other) != null && name(other) === name(key));
     return distinguishingTails(sharing.map(other => details.get(other)!))[sharing.indexOf(key)]!;
   };
-  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: details.get(key) ?? null, shortDetail: shortDetail(key), workspaces: members }))
-    .sort((a, b) => rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
-  return { headings: [...keys].filter(key => key !== null).length > 1, groups };
+  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: details.get(key) ?? null, shortDetail: shortDetail(key),
+    heading: members.length > 1 || checkoutName(members[0]!) !== name(key), workspaces: members }))
+    .sort((a, b) => groupUrgency(a, activity) - groupUrgency(b, activity) || rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
+  const headings = [...keys].filter(key => key !== null).length > 1 && groups.some(group => group.key !== null && group.heading);
+  return { headings, groups };
 }
 
 // The Checkouts list as shown. With headings, one group per repository
@@ -395,4 +408,16 @@ export function switcherBadge(
   if (finished > 0) return { kind: "finished", count: finished };
   if (working > 0) return { kind: "working", count: working };
   return null;
+}
+
+// The names of the workspaces the badge counts, as the Checkouts rows give them.
+export function switcherBadgeNames(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  currentId: string | null,
+  badge: SwitcherBadge,
+): string[] {
+  return workspaces
+    .filter(workspace => workspace.id !== currentId && classifyCheckoutState(workspace, activity) === badge?.kind)
+    .map(checkoutName);
 }

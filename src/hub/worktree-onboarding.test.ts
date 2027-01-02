@@ -309,7 +309,7 @@ describe("restart proof boundaries", () => {
     if (retry.ok) throw new Error("expected identity refusal");
     expect(retry.error.code).toBe("identity-uncertain");
     expect(retry.error.retry).toBe("none");
-    expect(retry.error.message).toContain("outside Uatu");
+    expect(retry.error.message).toContain("outside UatuCode");
     expect(retry.error.message).not.toContain("files were removed");
     expect(f.registry.byId(checkout.workspaceId!)).toBeDefined();
     expect(await restarted.provenance.byCheckoutId(checkout.checkoutId)).toBeDefined();

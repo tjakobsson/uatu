@@ -125,6 +125,11 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`critique re
     await page.goto(`/?t=${encodeURIComponent(token)}`); await page.locator("#touch-tab-chat").click();
     await page.addStyleTag({ content: "html { font-size:200% !important }" });
     const option = page.locator(".chat-question-option").first();
+    // The larger text is laid out, and the reader at the end sees the card, taller than the view, from its title.
+    await expect.poll(() => page.locator("#chat-timeline").evaluate(e => {
+      const title = e.querySelector(".chat-request > summary")?.getBoundingClientRect(), day = e.querySelector(".chat-day-separator")?.getBoundingClientRect();
+      return title !== undefined && day !== undefined && e.scrollHeight - e.clientHeight > 2 && title.top >= day.bottom - 1 && title.top < e.getBoundingClientRect().bottom;
+    })).toBe(true);
     await option.locator("input").focus();
     await expect(option).toBeInViewport();
     await option.evaluate(e => {

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { cloneTargetName, gitInit, probeGitRepository, validCloneFolderName } from "./git";
+import { cloneSourceCanExist, cloneTargetName, gitInit, probeGitRepository, validCloneFolderName } from "./git";
 
 const tempDirectories: string[] = [];
 
@@ -67,6 +67,20 @@ describe("cloneTargetName", () => {
     expect(cloneTargetName("")).toBeNull();
     expect(cloneTargetName("///")).toBeNull();
     expect(cloneTargetName("..")).toBeNull();
+  });
+});
+
+describe("cloneSourceCanExist", () => {
+  test("rules out only a path with nothing there", async () => {
+    const dir = await tempDir();
+    await writeFile(path.join(dir, "kept.bundle"), "");
+    await gitInit(dir);
+    // Left to Git: every URL, scp-like address and remote helper.
+    for (const source of ["https://forge.example/a/b.git", "ssh://git@forge.example/a", "git@forge.example:a/b.git", "forge:repo", "[::1]:repo", "file:///nowhere", "ext::sh"]) {
+      expect(await cloneSourceCanExist(source, dir)).toBe(true);
+    }
+    for (const source of [dir, "../" + path.basename(dir), ".", "kept", "kept.bundle"]) expect(await cloneSourceCanExist(source, dir)).toBe(true);
+    for (const source of ["not a url", "github.com/a/b", "/nowhere/at/all", "./missing", "~/project"]) expect(await cloneSourceCanExist(source, dir)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareRecent, fileKey, matchesFileQuery, RecentModel, relativeWriteAge } from "./recent-model";
+import { compareRecent, fileKey, matchesFileQuery, RecentModel, relativeWriteAge, writtenAgo } from "./recent-model";
 import type { DocumentMeta, RootGroup } from "../shared/types";
 import type { DocumentPatch } from "../shared/document-updates";
 
@@ -57,5 +57,10 @@ describe("Recent metadata projection", () => {
     expect(relativeWriteAge(0, 60000)).toBe("1m");
     expect(relativeWriteAge(0, 3600000)).toBe("1h");
     expect(relativeWriteAge(0, 86400000)).toBe("1d");
+  });
+  test("an age in words reads as a sentence, a future write included", () => {
+    expect(writtenAgo(10000, 1)).toBe("less than a minute ago");
+    expect(writtenAgo(0, 59000)).toBe("less than a minute ago");
+    expect(writtenAgo(0, 300000)).toBe("5 minutes ago");
   });
 });

@@ -12,22 +12,22 @@ broken never blocks the others.
 
 The workspace switcher's footer links to **Settings**, which holds
 **Personal chat preferences**.
-The compact **Keep workers running when I steer** switch
-defaults ON only for an absent account record. It belongs to your account on
-that Hub across devices and workspaces, not other users, machine agent logins,
-workspace defaults or standalone chat. Saved OFF survives Hub restart.
-Settings refreshes on entry/focus/reconnect; stale saves show a conflict rather
-than overwriting another device. Unreadable persisted state reports unavailable
-instead of resetting OFF. The API is authenticated, no-store and versioned,
-with server-selected identity and compare-revision writes. Changes take effect
-only after **Save**. The one-line helper names the account scope; **Learn more**
-keeps the all-jobs, shared-workspace and native-resume caveats available.
-The switch shows ON/OFF. Changing it shows **Unsaved changes — Save to apply**;
-returning to the confirmed saved value restores **Saved**. Refreshes preserve an
-unsaved choice without silently applying it or rebasing it onto a competing
-revision. A conflict keeps the choice and reports the saved setting for review
-before another explicit Save. Unavailable settings and unconfirmed saves retain
-their distinct explanatory messages; no background refresh replays a save.
+The **Keep workers running when I steer** switch is ON until you change it. It
+belongs to your account on that Hub, across devices and workspaces: not to other
+users, machine agent logins, workspace defaults or standalone chat. A saved OFF
+survives a Hub restart. It has an effect with OpenCode 2, the one agent that
+both steers and can move running work to the background. Antigravity offers
+**Steer** too, but the switch changes nothing there; Claude Code and OpenCode 1
+offer **Queue** only.
+
+Switching it saves at once: the page shows **Saving…**, then **Saved** when the
+Hub has stored it. If another device changed the setting first, the switch shows
+that device's value and says that yours was not saved. If the save cannot be
+confirmed, the switch shows the value the Hub holds and asks you to try again;
+no background refresh replays a save. Settings reads the current value on
+entry, focus and reconnect. When the stored settings cannot be read, the page
+says so instead of showing OFF. The API is authenticated, no-store and
+versioned, with server-selected identity and compare-revision writes.
 
 With verified private Hub-to-child trust, ON considers one background request
 after an accepted composer steer, Queue → Steer, held Send now, paused-batch
@@ -253,8 +253,11 @@ A send shortcut during draft-only recovery reports that nothing was sent and
 keeps the draft. Loading never submits input automatically. Once loaded, you can
 keep drafting while an earlier submission or cancellation is in flight.
 
-**Send** taps steer ordinary text while OpenCode V2 is busy; the separate
-**Stop** cancels the current response. Hold Send continuously for **2.5 seconds**
+The send button says what it will do: **Send**, **Queue** or **Steer** while a
+response runs, **Ask** for a side question. The line of keys below the composer says the same.
+In touch mode it shows once you type on a hardware keyboard.
+**Steer** taps steer ordinary text while OpenCode V2 is busy; the separate
+**Stop**, shown while a response runs, cancels that response, which keeps a "Stopped" marker. Hold Send continuously for **2.5 seconds**
 to queue automatically, exactly once without releasing: a silent **500ms arming
 delay** precedes the **2-second countdown**. Release before 500ms steers once.
 Releasing during the countdown (500ms–2499ms), dragging outside the original button, Escape, lost capture,
@@ -275,7 +278,13 @@ The Send target never moves. Idle held
 sends dispatch normally, rather than inventing a pending queue entry.
 There is no Send dropdown. Keyboard users can hold Space on Send for the same
 2.5-second Queue action; Enter activates Send immediately. Escape cancels the
-hold and preserves focus. Send's accessible description explains these keys.
+hold and preserves focus. Send's accessible description says what the button does
+with the current draft (send, steer, queue or ask) and explains these keys.
+
+A message you send while reading further up brings you to it, and following resumes.
+A message held in the dock leaves your place alone, as do replies and tool output
+that arrive while you read.
+
 A compact “Tap to steer · hold to queue” hint appears only with an eligible
 ordinary-text draft while work is running. An accepted held queue submission
 retires it for this browser/base path, not the account. Cancellation, refusal,
@@ -286,7 +295,8 @@ a newline and Ctrl/Command+Enter steers. Alt/Option+Enter queues where the
 delivery choice is available. These shortcuts are fixed: legacy saved delivery
 choices are ignored, not deleted, and there is no delivery-default setting.
 Send's accessible description names the shortcuts. Idle messages send immediately. Claude Code
-and OpenCode V1 queue busy follow-ups without offering steering. Pending images
+and OpenCode V1 queue busy follow-ups without offering steering; the Queue button's
+tooltip says so. Pending images
 and native commands queue rather than being labelled as a text steer; replacement
 submission retains the native staged-revert semantics.
 
@@ -310,12 +320,17 @@ new turns; steers retain the active turn's settings. Differing staged choices
 show this distinction before submission and describe it to assistive technology.
 The pill does not invent the active turn's configuration from later queue
 admissions, and the extra explanation is absent for idle or unchanged settings.
+A choice not yet sent is kept with the draft over a reload, on that device. It is
+dropped when the conversation's configuration has changed since, or when the agent
+no longer offers the model.
 
-Touch keeps Attach and a two-line **agent · mode · model · effort** pill inline.
-Only declared/selected values appear; long names truncate with the full identity
-available to assistive technology and the familiar model chooser on activation.
-The second line shows actual context occupancy and known used/limit, or states
-what is unreported; it never substitutes cumulative worker/session usage.
+Touch keeps Attach and a two-line **model · mode · effort** pill inline. The header
+names the agent, and **Auto** stands for a model the agent chooses.
+Only declared/selected values appear; in a narrow pill the effort drops out and a
+long model name truncates, with the full identity available to assistive technology and the familiar model chooser on activation.
+The second line shows actual context occupancy and known used/limit. It says
+nothing until the agent reports occupancy, and never substitutes cumulative
+worker/session usage.
 
 ### Side questions with /btw
 
@@ -345,6 +360,28 @@ answer remain available. Hub workspace URL prefixes are preserved. Safe external
 links retain normal new-tab behavior; malformed, traversing or unrecognized
 references are not promoted into workspace file actions.
 
+### Code and file names in replies
+
+**Wrap** and **Copy** stand above every finished code block. Long lines wrap
+until you turn Wrap off. That choice applies to every code block in Chat, and this
+device remembers it. Copy always writes the original lines. Without Wrap, code
+fades to a line at the edge where it goes on.
+
+A file name in a reply opens that file in Preview. In touch mode, and in a
+desktop window too narrow for both, Preview takes Chat's place, and Back returns
+to the conversation.
+
+### Choosing a model
+
+Type in the configuration panel's search and press Enter to take the first
+match. **Let ‹agent› choose**, which the composer shows as **Auto**, is available until the conversation has run with a
+model. From then on a prompt that names no model keeps the one in use, so
+start a new conversation to leave the choice to the agent.
+
+A reasoning level stays when you switch to another model that offers it. When
+the new model does not, the panel says so beside **Reasoning**, and the level
+returns with the next model that offers it.
+
 ### Pending messages
 
 The pending dock counts steers and queued messages. Each entry has its delivery
@@ -356,7 +393,13 @@ An ordinary action refusal is not delivery evidence: the dock rereads the queue
 and keeps messages the server still holds. If that check fails or omits the
 queue, the current entry stays visible with an error. Nothing is automatically
 resent; an unconfirmed withdrawal still permits only an explicit withdrawal retry.
-Paused messages wait for your next message or an explicit send action.
+Paused messages wait for your next message or an explicit send action. Your next
+message joins the end of the list and delivery starts again at the top, so the
+paused messages go to the agent before the one you just sent. The line above the
+list says so once, **Paused** and the order, and the send button reads
+**Queue** while your message would join the list. **Send only this** on a paused
+card sends that message and leaves the others held; it reads **Send now** when
+nothing else is held. OpenCode 1.x has neither.
 **Send N paused steers now** wakes them together. Sending a queued message as a
 steer also wakes paused steers; its label and confirmation explain that effect.
 Other dormant queued messages remain held. Undo's count-only warning explains
@@ -368,11 +411,11 @@ reasoning effort, cumulative tokens and cumulative child-session cost (USD).
 Wide desktop rows align on one line with separate 28px Stop targets; touch keeps
 44px targets and normally two lines. Very narrow phones use a third metadata
 line rather than hiding the agent/model. Finished workers use dense rows.
-An explicit dash means **not reported**, with an accessible label and tooltip;
-shell tasks have no reasoning/session cost. A reported zero is also a dash,
-labeled **no price reported**, once a step has ended (before that, OpenCode's
-zero total says nothing about the model, so the cost reads as not reported), sub-cent costs retain four decimal places, and
-smaller nonzero costs show `<$0.0001`.
+A value that is **not reported** leaves its place empty, and the tooltip there says
+so; shell tasks have no reasoning/session cost. A reported zero is a dash, labeled
+**no price reported**, once a step has ended (before that, OpenCode's zero total says
+nothing about the model, so the cost reads as not reported). Sub-cent costs retain
+four decimal places, and smaller nonzero costs show `<$0.0001`.
 Effort comes only from the child's own execution metadata: OpenCode 2.x reports
 `model.variant` on step-start/history assistant records. It is the agent's
 execution report, not an independent downstream provider echo. Current OpenCode
@@ -427,8 +470,8 @@ borders, content gap and outer margins so actions remain scroll-reachable.
 With both cards collapsed, normal transcript/safe-area budgets remain wherever
 the measured minimum headers, whole actions and composer leave that space. With
 either expanded, cards can use most of the region left after measured header,
-composer, notices and safe-area padding. Touch and comfortable-density layouts
-keep 20% of that region for conversation, bounded to 32–96px; whole actions can
+composer, notices and safe-area padding. Touch mode
+keeps 20% of that region for conversation, bounded to 32–96px; whole actions can
 reduce it, down to the lesser of 16px or 10% of the remaining region in an
 insufficient band. Short lists do not fill
 that capacity: they return unused height to conversation. This expanded policy
@@ -475,8 +518,19 @@ list while retaining complete model rows and touch targets. Browser regressions
 cover resizing, scrolling to the last model and selecting it; physical-iPhone
 acceptance remains user-owned.
 
-Edit returns an entry to the composer only after withdrawal succeeds. If
-delivery wins first, **Too late — already delivered** is informational: your
+**Edit** opens a pending message in the composer and leaves it at its place among
+the queued messages, marked **Being edited**. Send reads **Save**: the changed message goes back
+to the same place. **Cancel edit** leaves it as it was. Until then it is not sent,
+and later messages wait for it, also when the reply ends. A steer that OpenCode
+still holds is withdrawn first and waits below the remaining steers; after Save or
+Cancel it is a steer again while the turn runs, behind those already there, and
+stays queued otherwise. The edit survives a reload. Another screen
+shows that the message is being edited, and Edit there takes it over; the first
+screen then keeps your text as a draft.
+
+If you are already writing something else when you press Edit, Chat sets that draft
+aside, text and images, says so above the composer and brings it back after Save or
+Cancel. If delivery wins first, **Too late — already delivered** is informational: your
 private draft stays intact and the delivered message appears only once.
 
 If withdrawal cannot be confirmed, the pending entry and private draft stay
@@ -548,8 +602,8 @@ Touch has one initially collapsed pending summary and one worker summary.
 Pending counts distinguish steers from queued input without repeating the total
 or zero categories (for example, **1 queued** or **2 steers · 1 queued**).
 Its header matches Workers' 28px minimum; compact cards share the delivery label and message
-line where they fit, followed by inline actions. Pending actions use the explicitly
-approved 32px density tradeoff with independent 8px gaps, including before Remove;
+line where they fit, followed by inline actions. Pending actions are at least 36 points high, also on an iPhone Duo, with independent
+12px gaps, including before Remove;
 existing confirmation safeguards remain unchanged. Composer Send/Stop and
 paused-batch Send stay 44px.
 Pending message leading scales with text enlargement (14px type/20px leading at
@@ -568,12 +622,17 @@ The warning's reading allocation includes the actual bottom fade height, so
 the scroll signal does not paint over its last line.
 The native conversation picker ellipsizes long selected titles within its own
 control; its option list retains the full titles and normal keyboard navigation.
+Conversations that wait for you come first in the list, under "Needs your answer".
+Other conversations say "Needs your answer" or "Working" after their title when that
+is so, and "N waiting" beside the picker opens the most recent one that waits.
 A shrinkable, paint-contained wrapper isolates native selected-value painting
 from the surrounding layout instead of relying on native control overflow rules.
 On touch, Rename and New conversation stay beside the picker on the same row,
 with 44px targets even at enlarged text. New conversation uses a plus SVG with
 the same accessible name; desktop keeps its text label. Long selected titles
-yield width instead of pushing actions onto another row. Header actions stay
+yield width instead of pushing actions onto another row. In a narrow or short
+panel the waiting count and context usage move up to the workspace's line, so the
+title keeps its row. Header actions stay
 outside the paint boundary; no header-level overflow clipping is added.
 Touch transcript-edge navigation is contained within the transcript, so a
 Latest button taller than an enlarged short-landscape reading strip cannot
@@ -705,13 +764,13 @@ does not end a batch. Tablet desktop mode follows desktop disclosure policy even
 when its touch-first controls retain comfortable density.
 Desktop cards share only a measured capacity, never an outer scroller. When both
 are collapsed the cap is 40% of the measured chat panel (and 25rem), with the
-lesser of 12rem or 35% reserved for conversation. Expanded fine-pointer/hover
-desktop cards prefer a 50% reading reserve, bounded to 200–420px; physical action
-minimums can reduce it. Expanded desktop work first reserves a whole transcript
+lesser of 12rem or 35% reserved for conversation. Expanded cards in desktop mode
+prefer a 50% reading reserve, whatever the pointer, bounded to 200–420px;
+physical action minimums can reduce it. Expanded desktop work first reserves a whole transcript
 action plus its scroll insets. If both work panes cannot keep their full
 allocations, the inactive pane compacts before the dock falls back to Show work;
 both headers remain reachable when an inline action still fits.
-Touch and comfortable-density layouts use the smaller
+Touch mode uses the smaller
 reserve described above. Expanded cards do not require Show work when normal
 in-flow actions fit. A new replacement warning is revealed once within Pending after the restored
 draft has laid out; later updates respect deliberate independent pane scrolling.
@@ -722,6 +781,11 @@ minimum, **Show work** opens a scrollable sheet above the composer rather than
 clipping actions; **Close work** or Escape restores the entry. Drafts and
 persistent feedback stay intact. Keyboard focus reveals the complete action
 and ring within the work scrollers, without panning the outer surface.
+A desktop chat panel lower than 36rem folds Workers and Pending to their one-line
+headers by itself and gives a one-line draft a single composer row, so the
+conversation keeps the room. A card you open there stays open, and the Show work
+sheet shows every card as usual. A docked terminal leaves the panel 180px and
+15rem (420px at the usual text size) wherever the window has them.
 
 **Stop parent** affects the current parent execution and its still-blocking
 dependencies, not detached workers. **Stop worker** targets that verified
@@ -1561,8 +1625,11 @@ If a captured image cannot decode or its preview cannot load, chat shows an
 explanation and retains its reference. SVG Source and Copy source remain
 available. Browser preview failures do not recapture the workspace file.
 
-On touch devices, tapping Latest while drafting returns to the newest
-messages without changing your draft or dismissing composer focus.
+**Latest** shows whenever the conversation is not at its end, and is filled
+while there is something you have not seen. It stands in a strip of its own
+between the transcript and the composer, so it covers no text. On touch devices, tapping it while
+drafting returns to the newest messages without changing your draft or
+dismissing composer focus.
 
 Uatu supplies brief presentation guidance to its managed agent sessions
 through native instruction mechanisms. This does not rewrite your prompts,

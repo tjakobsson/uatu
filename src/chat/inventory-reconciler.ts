@@ -117,6 +117,8 @@ export function retainedPresentationConversationIds(
 // clock is read as now; a conversation with no usable time is undated.
 export type ConversationDayGroup = { key: string; label: string };
 export const UNDATED_GROUP: ConversationDayGroup = { key: "undated", label: "Undated" };
+/** Conversations a request waits in: listed before every day. */
+export const WAITING_GROUP: ConversationDayGroup = { key: "waiting", label: "Needs your answer" };
 
 export function conversationDayGroup(conversation: ConversationSummary, now = Date.now()): ConversationDayGroup {
   if (!knownTime(conversation.updatedAt)) return UNDATED_GROUP;
@@ -136,7 +138,8 @@ const DAY_GROUP_ATTRIBUTE = "data-chat-day";
 // <optgroup> per day, in first-appearance order of the (newest-first) list.
 // Undated conversations follow the dated days; they get their own heading
 // only when some conversation is dated — a list of nothing but undated
-// conversations stays flat, as it was before days were shown.
+// conversations stays flat, as it was before days were shown. Conversations
+// that wait on the user are filed under WAITING_GROUP, before the days.
 export function patchConversationOptions(
   select: HTMLSelectElement,
   conversations: ConversationSummary[],
@@ -170,6 +173,12 @@ export function patchConversationOptions(
     const entry = days.get(day.key) ?? { group: day, options: [] };
     entry.options.push(option);
     days.set(day.key, entry);
+  }
+  const waiting = days.get(WAITING_GROUP.key);
+  if (waiting) {
+    const dated = [...days].filter(([key]) => key !== WAITING_GROUP.key);
+    days.clear();
+    for (const [key, entry] of [[WAITING_GROUP.key, waiting] as const, ...dated]) days.set(key, entry);
   }
   if (undated.length && days.size) days.set(UNDATED_GROUP.key, { group: UNDATED_GROUP, options: undated.splice(0) });
 

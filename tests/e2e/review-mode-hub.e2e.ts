@@ -62,10 +62,13 @@ async function signedInContext(browser: Browser, hub: HubE2EInfo, size: Size): P
 
 const isTouch = async (page: Page) => (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
 
-async function press(page: Page, locator: ReturnType<Page["locator"]>): Promise<void> {
-  if (await isTouch(page)) await locator.tap();
-  else await locator.click();
+async function press(page: Page, locator: ReturnType<Page["locator"]>, position?: { x: number; y: number }): Promise<void> {
+  if (await isTouch(page)) await locator.tap({ position });
+  else await locator.click({ position });
 }
+
+// A block's start: the review panel may lie over its middle.
+const START = { x: 8, y: 8 };
 
 // Opens the workspace page and the review fixture (or `doc`) in its preview.
 async function openReviewDoc(context: BrowserContext, workspace: HubE2EWorkspace, doc = DOC): Promise<Page> {
@@ -74,6 +77,8 @@ async function openReviewDoc(context: BrowserContext, workspace: HubE2EWorkspace
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
   const touch = await isTouch(page);
   if (touch) await page.locator("#touch-tab-files").click();
+  // A narrow desktop window starts with the sidebar as a rail.
+  else if (await page.locator("#sidebar-expand").isVisible()) await page.locator("#sidebar-expand").click();
   await openTreeFile(page, doc);
   if (touch && (await page.locator("html").getAttribute("data-active-tab")) !== "preview") await page.locator("#touch-tab-preview").click();
   await expect(page.locator("#preview-path")).toHaveText(doc);
@@ -333,7 +338,7 @@ for (const size of SIZES) {
         await expect(frame.locator("#heading")).toBeVisible();
         await turnOnReview(page);
         await press(page, page.locator("#preview-pick-toggle"));
-        await press(page, frame.locator("#heading"));
+        await press(page, frame.locator("#heading"), START);
         await press(page, page.locator("#preview-pick-confirm").getByRole("button", { name: "Add comment" }));
         await writeNote(page, "Review page", "Page note");
         const shownGroup = panel(page).locator(".preview-review-panel__list > .preview-review-group");
@@ -372,8 +377,8 @@ for (const size of SIZES) {
         await press(page, page.locator("#preview-pick-toggle"));
         const bar = page.locator("#preview-pick-confirm");
         // Marked out of document order.
-        await press(page, page.locator("#preview p", { hasText: "Third paragraph here." }));
-        await press(page, page.locator("#preview h1"));
+        await press(page, page.locator("#preview p", { hasText: "Third paragraph here." }), START);
+        await press(page, page.locator("#preview h1"), START);
         await expect(bar.locator(".preview-pick-confirm__label")).toHaveText("2 elements");
         await press(page, bar.getByRole("button", { name: "Add comment on 2" }));
         await expect(items(page)).toHaveCount(1);

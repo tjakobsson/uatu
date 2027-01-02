@@ -16,6 +16,8 @@ const defaults: Array<[new () => Error, string]> = [
   [errors.ConversationRenameUnsupportedError, "conversation rename is not supported"],
   [errors.ReversibleHistoryUnsupportedError, "reversible conversation history is not supported"],
   [errors.QueuedMessageNotHeldError, "message is no longer held"],
+  [errors.QueuedMessageBeingEditedError, "the message is being edited"],
+  [errors.QueuedMessageEditEndedError, "the message is no longer being edited here"],
   [errors.ChatQueueFullError, "the message queue is full"],
   [errors.SteerAlreadyDeliveredError, "the message was already delivered"],
   [errors.SteerWithdrawalUnconfirmedError, "the agent has not confirmed the withdrawal; delivery is unconfirmed, so the message was not returned or queued again"],
@@ -41,7 +43,7 @@ describe("chat adapter errors", () => {
   test("every exported error is covered", () => {
     const covered = new Set([...defaults, ...caller].map(([type]) => type.name));
     expect(Object.keys(errors).sort()).toEqual([...covered].sort());
-    expect(covered.size).toBe(23);
+    expect(covered.size).toBe(25);
   });
 
   for (const [type, message] of defaults) test(`${type.name} names itself and keeps its message`, () => {

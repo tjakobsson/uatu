@@ -20,6 +20,19 @@ export function forgetDocumentFacts(id: string): void {
   for (const [key, request] of requests) if (request.id === id) discard(key);
 }
 
+// The Git facts last shown, and for which file and revision. A reloaded file
+// arrives without its own; until they are read, its author and commit stay in
+// the strip instead of leaving and coming back on every save. A file that just
+// changed counts as uncommitted meanwhile.
+let shownGit: { id: string; revision: string; git: NonNullable<FileFacts["git"]> } | null = null;
+
+export function keepShownGitFacts(payload: RenderedDocument): void {
+  const facts = payload.fileFacts;
+  if (!facts || facts.git || facts.gitState !== "pending" || shownGit?.id !== payload.id) return;
+  const changed = shownGit.revision !== documentRevisionKey(payload.id);
+  payload.fileFacts = { ...facts, git: changed ? { ...shownGit.git, dirty: true } : shownGit.git, gitState: "stale" };
+}
+
 export async function enrichDocumentFacts(payload: RenderedDocument, isCurrent: () => boolean): Promise<void> {
   if (!payload.fileFacts || !isCurrent()) return;
   const revision = documentRevisionKey(payload.id);
@@ -44,6 +57,7 @@ export async function enrichDocumentFacts(payload: RenderedDocument, isCurrent: 
   if (requests.get(key) !== pending || !isCurrent() || documentRevisionKey(payload.id) !== revision || appState.repositoryFreshness.generation !== generation) return;
   if (facts && (facts.revision !== revision || facts.generation !== generation)) { requests.delete(key); return; }
   payload.fileFacts = { ...payload.fileFacts, git: facts?.git, gitState: facts?.gitState ?? "unavailable" };
+  shownGit = facts?.git ? { id: payload.id, revision, git: facts.git } : null;
   syncFileFactsStrip({ kind: "document", facts: payload.fileFacts });
   if (!facts) requests.delete(key);
 }

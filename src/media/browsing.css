@@ -16,7 +16,7 @@
   color: var(--accent); cursor: pointer; font: inherit;
 }
 .recent-file-play:hover { background: var(--surface-muted); }
-.recent-file-play:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.recent-file-play:focus-visible { outline-offset: -2px; }
 html[data-ui-mode="touch"] .recent-file-play { flex-basis: 44px; }
 .recent-file-playing { flex-shrink: 0; color: var(--accent); font-size: 0.7rem; }
 .recent-file-playing[hidden] { display: none; }
@@ -30,4 +30,4 @@ html[data-ui-mode="touch"] .recent-file-play { flex-basis: 44px; }
   color: inherit; background: transparent; font: inherit; cursor: pointer;
 }
 .file-actions-menu button:hover { background: var(--surface-muted); }
-.file-actions-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.file-actions-menu button:focus-visible { outline-offset: -2px; }

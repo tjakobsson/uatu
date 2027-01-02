@@ -42,8 +42,9 @@ export type HubStateAnnouncement = { requestedAt: number; state: unknown };
 export const hubReturnBar = `<div class="hub-return-slot" data-hub-return hidden><a class="hub-return" href="/"><span class="hub-return-arrow" aria-hidden="true">←</span><span class="hub-return-text">Back to <span data-hub-return-label></span></span><span class="hub-return-state" data-hub-return-stopped hidden>Stopped</span></a></div>`;
 
 // One bar pinned to the top of the viewport (below a titlebar inset), above
-// the brand header: a compact centred pill on desktop, a full-width 44px row
-// on touch-sized screens. It stays in view however the page was scrolled,
+// the brand header: a slim band across the window in the page's colour, so
+// nothing shows beside the link, which is compact and centred on desktop, a
+// full-width row, a finger tall, on touch-sized screens. It stays in view however the page was scrolled,
 // including by an anchor (Settings' #personal-chat-preferences-pane), and
 // scroll-padding keeps anchor targets clear of it. Below the started-session
 // overlay (z-index 10) and the dialogs.
@@ -57,18 +58,25 @@ export const hubReturnStyle = `
     justify-content: center;
     min-height: var(--hub-return-height);
     align-items: center;
-    margin: -2rem -1.25rem 1rem;
+    margin: -1.25rem -1.25rem 0.75rem;
     padding: 0.35rem 1.25rem;
-    background: var(--surface);
+    /* From one edge of the usable area to the other, with a line under it. A
+       border image may be drawn past the box without widening the page;
+       --page-width is the main column's (pages.ts). */
+    border-image: linear-gradient(to top, var(--border-soft) 1px, var(--surface) 1px) fill 0 / 0 / 0 max(0px, (100vw - var(--device-safe-left, 0px) - var(--device-safe-right, 0px) - var(--page-width, 42.5rem)) / 2);
   }
   .hub-return { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; max-width: min(100%, 36rem); min-height: 2rem; padding: 0 0.75rem; border: 1px solid var(--accent); border-radius: 0.375rem; color: var(--accent); background: var(--surface); font-size: 0.78rem; font-weight: 600; }
   .hub-return:hover { text-decoration: none; background: var(--accent-soft); }
   .hub-return-arrow { flex-shrink: 0; }
   .hub-return-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hub-return-state { flex-shrink: 0; padding: 0 0.4rem; border-radius: 999px; border: 1px solid var(--border-medium); color: var(--text-subtle); font-size: 0.7rem; font-weight: 600; }
+  @media (any-pointer: coarse), (max-width: 600px) {
+    :root { --hub-return-height: calc(var(--touch-target) + 0.7rem); }
+    .hub-return { min-height: var(--touch-target); }
+  }
+  @media (max-height: 40rem) { .hub-return-slot { margin-top: -0.75rem; margin-bottom: 0.5rem; } }
   @media (max-width: 600px) {
-    :root { --hub-return-height: calc(44px + 0.7rem); }
-    .hub-return { width: 100%; max-width: 100%; min-height: 44px; padding: 0 0.85rem; border-radius: 0.5rem; background: var(--accent-soft); font-size: 0.9rem; }
+    .hub-return { width: 100%; max-width: 100%; padding: 0 0.85rem; border-radius: 0.5rem; background: var(--accent-soft); font-size: 0.9rem; }
   }
 `;
 

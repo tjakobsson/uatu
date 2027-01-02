@@ -13,7 +13,8 @@
 import { syncScreenEdges } from "./screen-edges-stamp";
 import { ACTIVE_TAB_KEY, appState, safeLocalStorage, type TouchTab } from "./state";
 import { onUiModeChange, setUiMode, uiMode } from "./ui-mode";
-import { isChatPanelOpen } from "../chat/surface";
+import { closeSidebarDrawer, focusPreview } from "./sidebar-visibility";
+import { isChatPanelOpen, uncoverPreview } from "../chat/surface";
 
 /** How a tab change wants keyboard focus treated. `holdFocus` marks the ARIA
  *  tabs pattern's roving navigation — ArrowLeft/Right/Up/Down, Home and End
@@ -53,12 +54,32 @@ function writeActiveTabPreference(tab: TouchTab): void {
 }
 
 // Stamp the active tab on <html> (surface CSS keys on it, alongside
-// data-ui-mode) and sync each tab button's aria-selected.
+// data-ui-mode) and sync each tab button's aria-selected. The tablist is one
+// Tab stop, at the active tab.
 function applyActiveTabToDom(): void {
   document.dispatchEvent(new Event("uatu:before-surface-change"));
   document.documentElement.setAttribute("data-active-tab", appState.activeTab);
   for (const button of tabButtons) {
-    button.setAttribute("aria-selected", button.dataset.tab === appState.activeTab ? "true" : "false");
+    const active = button.dataset.tab === appState.activeTab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+}
+
+// The surfaces are the tabs' panels in touch mode only: in desktop mode there
+// are no tabs, and the page keeps its landmarks. A split exposes both.
+function syncTabPanels(): void {
+  const touch = uiMode() === "touch";
+  for (const button of tabButtons) {
+    const panel = document.getElementById(button.getAttribute("aria-controls") ?? "");
+    if (!panel) continue;
+    if (touch) {
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", button.id);
+    } else {
+      panel.removeAttribute("role");
+      panel.removeAttribute("aria-labelledby");
+    }
   }
 }
 
@@ -81,10 +102,16 @@ export function setActiveTab(tab: TouchTab, options: TabChangeOptions = {}): voi
  *  Preview pane the keyboard has hidden, a stacked split with the keyboard
  *  open for the other pane and no room for both, is put back on screen: a
  *  match cannot be scrolled to in a hidden pane and focus cannot enter one.
- *  In desktop mode the preview is already visible and this is a no-op.
+ *  In desktop mode the preview is on screen unless the window is too narrow
+ *  for what covers it: an open sidebar drawer or Chat over Preview gives way,
+ *  and a Chat split the sidebar column displaced comes back.
  *  Programmatic updates (follow Rules C/D, file events) must never call this. */
 export function revealPreviewSurface(): void {
-  if (uiMode() !== "touch") return;
+  if (uiMode() !== "touch") {
+    uncoverPreview();
+    if (closeSidebarDrawer()) focusPreview();
+    return;
+  }
   if (previewBeside()) showSplitPane("preview");
   else setActiveTab("preview");
 }
@@ -168,6 +195,8 @@ export function tabBarRestingInset(): number {
  *  Terminal, and an active Terminal tab falls back to Preview. Called by
  *  setupTerminalPanel once the backend state is known. */
 export function setTerminalTabAvailable(available: boolean): void {
+  const skipLink = document.querySelector<HTMLElement>('[data-skip-to="terminal"]');
+  if (skipLink) skipLink.hidden = !available;
   const terminalButton = tabButtons.find(button => button.dataset.tab === "terminal");
   if (terminalButton) {
     terminalButton.hidden = false;
@@ -180,11 +209,14 @@ export function setTerminalTabAvailable(available: boolean): void {
   }
 }
 
-/** Show or clear the Terminal tab's unseen-output dot. Cleared implicitly on
+/** Show or clear the Terminal tab's unseen-output dot, in its name too. Cleared implicitly on
  *  activation by the caller (terminal/panel.ts). */
 export function setTerminalTabBadge(on: boolean): void {
   const terminalButton = tabButtons.find(button => button.dataset.tab === "terminal");
-  terminalButton?.toggleAttribute("data-badge", on);
+  if (!terminalButton || terminalButton.hasAttribute("data-badge") === on) return;
+  terminalButton.toggleAttribute("data-badge", on);
+  if (on) terminalButton.setAttribute("aria-label", "Terminal, new output");
+  else terminalButton.removeAttribute("aria-label");
 }
 
 /** Wires the touch tab bar. Returns a teardown that removes every listener
@@ -254,6 +286,8 @@ export function initTabBar(): () => void {
     }
   };
   cleanups.push(onUiModeChange(syncModeToggleLabels));
+  cleanups.push(onUiModeChange(syncTabPanels));
+  syncTabPanels();
   // Mode-switch normalization, desktop→touch half: touch presents one
   // surface at a time, so entering it lands on Chat only when the user was
   // last working in an open Chat panel; otherwise Preview. The touch→desktop
@@ -279,9 +313,11 @@ export function initTabBar(): () => void {
   }
   syncOrientation();
 
-  // appState.activeTab was restored from storage at state-module init;
-  // stamp it so the first paint lands on the persisted surface.
+  // appState.activeTab was decided at state-module init; stamp it so the
+  // first paint lands on that surface. A document's address chose Preview over
+  // the stored tab: store it, so a reload stays there.
   applyActiveTabToDom();
+  if (uiMode() === "touch") writeActiveTabPreference(appState.activeTab);
 
   return () => {
     for (const cleanup of cleanups.splice(0).reverse()) cleanup();

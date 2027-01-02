@@ -50,18 +50,33 @@ export type SwitcherBadge =
   | { kind: "working"; count: number }
   | null;
 
-// The badge's spoken form — the chip's accessible name and tooltip carry it,
-// so the state is never colour alone.
-export function switcherBadgeLabel(badge: SwitcherBadge): string {
+// What the badge shows: how many OTHER workspaces, and what they are doing or
+// want. A narrow bar or rail has room for the number alone.
+const BADGE_WORDS = { awaiting: "waiting", finished: "done", working: "working" } as const;
+
+export function switcherBadgeText(badge: SwitcherBadge, compact = false): string {
   if (badge === null) return "";
-  const plural = badge.count === 1 ? "workspace" : "workspaces";
+  return compact ? String(badge.count) : `${badge.count} other ${BADGE_WORDS[badge.kind]}`;
+}
+
+// The badge's spoken form — each face's accessible name and tooltip carry it,
+// so the state is never colour alone. It names the workspaces it counts, the
+// first few of a long list.
+const NAMED_WORKSPACES = 3;
+
+export function switcherBadgeLabel(badge: SwitcherBadge, names: readonly string[] = []): string {
+  if (badge === null) return "";
+  const one = badge.count === 1;
+  const others = `${badge.count} other ${one ? "workspace" : "workspaces"}`;
+  const more = names.length - NAMED_WORKSPACES;
+  const which = names.length === 0 ? "" : `: ${names.slice(0, NAMED_WORKSPACES).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
   switch (badge.kind) {
     case "awaiting":
-      return `${badge.count} ${plural} awaiting your reply`;
+      return `${others} ${one ? "needs" : "need"} your answer${which}`;
     case "finished":
-      return `Work finished in ${badge.count} ${plural}`;
+      return `Work finished in ${others}${which}`;
     case "working":
-      return `Agents working in ${badge.count} ${plural}`;
+      return `Agents working in ${others}${which}`;
   }
 }
 
@@ -103,4 +118,18 @@ export function nextListSelection<T>(keys: readonly T[], selected: T | null, key
   const index = selected === null ? -1 : keys.indexOf(selected);
   if (index === -1) return key === "ArrowDown" ? keys[0]! : keys.at(-1)!;
   return keys[(index + (key === "ArrowDown" ? 1 : keys.length - 1)) % keys.length]!;
+}
+
+// The workspace's name on the collapsed sidebar's rail: one line, or two that
+// meet at one of the name's own separators, as even as they get. A line that is
+// still too long is cut at its end (styles.css), never broken inside a word.
+export function railNameLines(name: string): string[] {
+  let best = [name];
+  let longest = Infinity;
+  for (const { index } of name.matchAll(/(?<=[-_./\s])(?=[^-_./\s])/g)) {
+    const lines = [name.slice(0, index), name.slice(index)];
+    const length = Math.max(lines[0]!.trimEnd().length, lines[1]!.length);
+    if (length < longest) [best, longest] = [lines, length];
+  }
+  return best;
 }

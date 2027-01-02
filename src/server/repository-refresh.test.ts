@@ -281,6 +281,22 @@ test("a refresh that finds nothing new publishes nothing", async () => {
   } finally { refresh.stop(); }
 });
 
+test("waiting out the gap after a collection is not announced as stale", async () => {
+  const time = fakeClock();
+  const published: string[] = [];
+  let head = 0;
+  const refresh = createRepositoryRefresh({ entries: [], roots: () => [], clock: time.clock,
+    publish: (_results, freshness) => { published.push(freshness.status); },
+    collect: async () => [{ id: String(++head) }] as unknown as RepositorySnapshot[],
+  });
+  try {
+    for (let i = 0; i < 40; i++) { refresh.request(); await time.advance(100); }
+    await time.advance(5_000);
+    expect(published.filter(status => status === "ready").length).toBeGreaterThan(1);
+    expect(published).not.toContain("stale");
+  } finally { refresh.stop(); }
+});
+
 test("a changed result advances the generation without a stale notice first", async () => {
   const published: RepositoryFreshness[] = [];
   let head = "a";

@@ -25,7 +25,7 @@
 // here, so settlement markers survive it within the retention bound (D16).
 // A history read takes part through `stageHistory` (design D9).
 
-import { ChatQueueFullError, CommandSteeringError, InteractionConflictError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError } from "./errors";
+import { ChatQueueFullError, CommandSteeringError, InteractionConflictError, QueuedMessageBeingEditedError, QueuedMessageEditEndedError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError } from "./errors";
 import { inHistory, type ConversationProjection } from "./conversation-projection";
 import type { BackgroundRecovery } from "./background-recovery";
 import type { ReversibleHistory } from "./reversible-history";
@@ -35,7 +35,7 @@ import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type 
 import { parsePromptSlashCommand } from "../slash-commands";
 import { ConversationNotFoundError } from "../workspace";
 import { isLiveConversationStatus, steerRefusedNotice, steerRefusedRequestId } from "../types";
-import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome, BackgroundTaskItem, ChatActionContext, ConversationConfiguration, ConversationItem, ConversationStatus, ConversationSummary, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, QueueChangeKind, QueuedMessage } from "../types";
+import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome, BackgroundTaskItem, ChatActionContext, ConversationConfiguration, ConversationItem, ConversationStatus, ConversationSummary, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, QueueChangeKind, QueuedMessage, QueueEdit, QueueEditResult } from "../types";
 import { unverifyWorkerTask } from "../worker-state";
 
 class PrimarySteerOutcomeUnknownError extends OperationOutcomeUnknownError {
@@ -62,8 +62,10 @@ type HeldMessage = QueuedMessage & {
   mode?: string;
   variant?: string;
   unconfirmedSteerId?: string;
+  // Edited out of the agent's inbox: handed back to a turn still running.
+  steerAfterEdit?: true;
 };
-type HeldQueue = HeldMessage[] & { deliveryEpoch?: object; awaitingFreshIdle?: true };
+type HeldQueue = HeldMessage[] & { deliveryEpoch?: object; awaitingFreshIdle?: true; stoppedAtEdit?: true };
 
 function heldDispatchInput(held: HeldMessage) {
   return {
@@ -464,6 +466,7 @@ export class Dock {
       }
       this.scheduleDelivery(conversationId);
     }
+    if (status === "failed" || status === "interrupted") delete this.heldQueues.get(conversationId)?.stoppedAtEdit;
     this.publishPausedChanges(conversationId);
   }
 
@@ -685,9 +688,10 @@ export class Dock {
 
   // The dock is one bound: pending steers and held messages together, by
   // count and by text bytes (D11). Refused before anything changes.
-  private assertDockCapacity(conversationId: string, text: string): void {
+  // `replaced` is the entry whose text this one takes the place of.
+  private assertDockCapacity(conversationId: string, text: string, replaced?: HeldMessage): void {
     const steers = this.pendingSteers.get(conversationId) ?? [];
-    const queue = this.heldQueues.get(conversationId) ?? [];
+    const queue = (this.heldQueues.get(conversationId) ?? []).filter(entry => entry !== replaced);
     const count = steers.length + queue.length;
     const bytes = steers.reduce((total, entry) => total + Buffer.byteLength(entry.text), 0)
       + queue.reduce((total, entry) => total + Buffer.byteLength(entry.text), 0);
@@ -723,34 +727,7 @@ export class Dock {
         if (held) return { messageId, delivery: "queue" as const };
         throw this.notPendingError(conversationId, messageId);
       }
-      // Prepare the held configuration before asking for withdrawal.
-      // A failed configuration read must leave the native instruction
-      // untouched; after confirmed cancellation, holding it must
-      // not depend on another asynchronous read. Freeze once for this action.
-      const configuration = await this.ctx.configuration(conversationId);
-      // A fresh id: the agent's cancelled inbox id must not be reused by a
-      // later dispatch. Allocate before the destructive operation as well.
-      const heldId = this.ctx.id();
-      await this.withdrawSteer(conversationId, steer);
-      const held: HeldMessage = {
-        id: heldId,
-        submissionId: steer.submissionId,
-        submissionOrder: steer.submissionOrder,
-        text: steer.text,
-        queuedAt: steer.queuedAt,
-        delivery: "queue",
-        requestId: steer.requestId ?? requestId,
-        ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
-        ...(configuration.model ? { model: configuration.model } : {}),
-        ...(configuration.mode ? { mode: configuration.mode } : {}),
-        ...(configuration.variant ? { variant: configuration.variant } : {}),
-      };
-      const queue = this.heldQueues.get(conversationId) ?? [];
-      const index = queue.findIndex(entry => entry.submissionOrder > held.submissionOrder);
-      queue.splice(index < 0 ? queue.length : index, 0, held);
-      this.heldQueues.set(conversationId, queue);
-      this.publishQueue(conversationId, { kind: "switched", messageId: held.id });
-      this.publishPausedChanges(conversationId);
+      const held = await this.holdSteer(conversationId, steer, requestId);
       this.scheduleDelivery(conversationId);
       return { messageId: held.id, delivery: "queue" as const };
     }));
@@ -808,6 +785,7 @@ export class Dock {
       const index = queue.findIndex(entry => entry.id === messageId);
       if (index < 0) throw this.notPendingError(conversationId, messageId);
       const held = queue[index]!;
+      if (held.editId) throw new QueuedMessageBeingEditedError();
       await this.ctx.dispatch(conversationId, projection, session, heldDispatchInput(held));
       const current = this.heldQueues.get(conversationId);
       const currentIndex = current?.indexOf(held) ?? -1;
@@ -819,11 +797,97 @@ export class Dock {
     }));
   }
 
+  // Withdraws a steer from the agent and holds it at its submission-order
+  // position, under an edit when one is given. The caller releases delivery.
+  private async holdSteer(conversationId: string, steer: PendingSteer, requestId: string, edit?: Pick<HeldMessage, "editId" | "steerAfterEdit">): Promise<HeldMessage> {
+    // Prepare the held configuration before asking for withdrawal.
+    // A failed configuration read must leave the native instruction
+    // untouched; after confirmed cancellation, holding it must
+    // not depend on another asynchronous read. Freeze once for this action.
+    const configuration = await this.ctx.configuration(conversationId);
+    // A fresh id: the agent's cancelled inbox id must not be reused by a
+    // later dispatch. Allocate before the destructive operation as well.
+    const heldId = this.ctx.id();
+    await this.withdrawSteer(conversationId, steer);
+    const held: HeldMessage = {
+      id: heldId,
+      submissionId: steer.submissionId,
+      submissionOrder: steer.submissionOrder,
+      text: steer.text,
+      queuedAt: steer.queuedAt,
+      delivery: "queue",
+      requestId: steer.requestId ?? requestId,
+      ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
+      ...(configuration.model ? { model: configuration.model } : {}),
+      ...(configuration.mode ? { mode: configuration.mode } : {}),
+      ...(configuration.variant ? { variant: configuration.variant } : {}),
+      ...edit,
+    };
+    const queue = this.heldQueues.get(conversationId) ?? [];
+    const index = queue.findIndex(entry => entry.submissionOrder > held.submissionOrder);
+    queue.splice(index < 0 ? queue.length : index, 0, held);
+    this.heldQueues.set(conversationId, queue);
+    this.publishQueue(conversationId, { kind: "switched", messageId: held.id });
+    this.publishPausedChanges(conversationId);
+    return held;
+  }
+
+  /**
+   * Edit a pending message where it stands. While an edit is open the message
+   * keeps its place and nothing is delivered from it onwards, so neither it
+   * nor a later message goes out meanwhile. A steer is withdrawn first: the
+   * agent's inbox cannot hold one still. It goes back as a steer when the
+   * edit ends with a turn running, and otherwise stays queued.
+   *
+   * Beginning takes over an edit left open elsewhere, whose save is then
+   * refused. `validate` checks new content inside the receipt and the lane.
+   */
+  edit(conversationId: string, messageId: string, requestId: string, edit: QueueEdit, validate: (text: string, attachments?: MessageAttachment[]) => Promise<MessageAttachment[]>): Promise<QueueEditResult> {
+    return this.steerActionReceipt(this.actionReceiptKey(`edit-${edit.action}`, conversationId, requestId), () => this.ctx.admit(conversationId, async (): Promise<QueueEditResult> => {
+      await this.ctx.requireSession(conversationId);
+      const find = () => this.heldQueues.get(conversationId)?.find(entry => entry.id === messageId);
+      if (edit.action === "begin") {
+        const editId = crypto.randomUUID();
+        let held = find();
+        if (held?.unconfirmedSteerId) throw new PrimarySteerOutcomeUnknownError(held.unconfirmedSteerId);
+        if (held) {
+          held.editId = editId;
+          this.publishQueue(conversationId, { kind: "editing", messageId });
+        } else {
+          const steer = this.pendingSteers.get(conversationId)?.find(entry => entry.id === messageId);
+          if (!steer) throw this.notPendingError(conversationId, messageId);
+          held = await this.holdSteer(conversationId, steer, requestId, { editId, steerAfterEdit: true });
+        }
+        return { messageId: held.id, editId, text: held.text, ...(held.attachments?.length ? { attachments: held.attachments } : {}), ...(held.model ? { model: held.model } : {}) };
+      }
+      const attachments = edit.action === "save" ? await validate(edit.text, edit.attachments) : [];
+      const held = find();
+      if (!held) throw this.notPendingError(conversationId, messageId);
+      if (held.editId !== edit.editId) throw new QueuedMessageEditEndedError();
+      if (edit.action === "save") {
+        this.assertDockCapacity(conversationId, edit.text, held);
+        held.text = edit.text;
+        if (attachments.length) held.attachments = attachments; else delete held.attachments;
+      }
+      const steer = held.steerAfterEdit && !this.deliveryPaused(conversationId)
+        && this.ctx.turnActive(conversationId, this.ctx.projection(conversationId));
+      delete held.editId;
+      delete held.steerAfterEdit;
+      this.publishQueue(conversationId, { kind: "edited", messageId });
+      // The edit itself is done: a steer the agent does not take stays queued,
+      // and one it does not answer for shows as unconfirmed in the dock.
+      const steered = steer ? await this.steerHeld(conversationId, held).catch(() => undefined) : undefined;
+      this.resumeAfterEdit(conversationId);
+      return { messageId: steered?.id ?? messageId };
+    }));
+  }
+
   // A held message leaves the queue and goes to the agent as a steer with
   // its attachments; its frozen configuration is not applied (D8). Refused
   // for a command: the inbox cannot run Uatu's built-ins.
   private async steerHeld(conversationId: string, held: HeldMessage): Promise<PendingSteer> {
     if (held.unconfirmedSteerId) throw new PrimarySteerOutcomeUnknownError(held.unconfirmedSteerId);
+    if (held.editId) throw new QueuedMessageBeingEditedError();
     if (held.text.startsWith("/") && !held.attachments?.length && parsePromptSlashCommand(held.text, await this.ctx.provider.listCommands()) !== undefined) throw new CommandSteeringError();
     const steer = await this.admitSteer(conversationId, held.requestId, held.text, held.attachments ?? [], held.queuedAt, held);
     const queue = this.heldQueues.get(conversationId) ?? [];
@@ -1265,6 +1329,14 @@ export class Dock {
     }));
   }
 
+  /** Delivery that stopped at an open edit goes on once the edit is over. After
+   * a failed or interrupted turn it was not the edit that stopped it: the queue waits for the
+   * user's next message, which can have come while the edit was open. */
+  private resumeAfterEdit(conversationId: string): void {
+    const { status } = this.ctx.projection(conversationId);
+    if (status !== "failed" && status !== "interrupted" || this.heldQueues.get(conversationId)?.stoppedAtEdit) this.scheduleDelivery(conversationId);
+  }
+
   async removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: true }> {
     // Removal runs through the same per-conversation admission lane as
     // dispatch, so it can never race a delivery: when it runs, the message is
@@ -1286,10 +1358,11 @@ export class Dock {
         this.publishPausedChanges(conversationId);
         return { removed: true as const };
       }
-      queue.splice(index, 1);
+      const [removed] = queue.splice(index, 1);
       if (queue.length === 0) this.heldQueues.delete(conversationId);
       this.publishQueue(conversationId, { kind: "removed", messageId });
       this.publishPausedChanges(conversationId);
+      if (removed!.editId) this.resumeAfterEdit(conversationId);
       return { removed: true as const };
     }));
   }
@@ -1434,11 +1507,12 @@ export class Dock {
     }));
     const queue = this.heldQueues.get(conversationId) ?? [];
     const blockedAt = queue.findIndex(entry => entry.unconfirmedSteerId !== undefined);
-    const held = queue.map(({ id, submissionId, text, queuedAt, requestId, attachments, unconfirmedSteerId, admissionUncertaintyId }, index): QueuedMessage => ({
+    const held = queue.map(({ id, submissionId, text, queuedAt, requestId, attachments, unconfirmedSteerId, admissionUncertaintyId, editId }, index): QueuedMessage => ({
       id, submissionId, text, queuedAt, delivery: "queue",
       ...(heldPaused || blockedAt >= 0 && index >= blockedAt ? { paused: true as const } : {}),
       ...(unconfirmedSteerId ? { unconfirmed: true as const } : {}),
       ...(unconfirmedSteerId && admissionUncertaintyId ? { admissionUncertaintyId } : {}),
+      ...(editId ? { editId } : {}),
       requestId,
       ...(attachments?.length ? { attachments } : {}),
     }));
@@ -1507,7 +1581,10 @@ export class Dock {
     const queue = this.heldQueues.get(conversationId);
     const held = queue?.[0];
     if (!queue || !held) return;
+    // Neither an unconfirmed handoff nor an open edit is overtaken.
     if (held.unconfirmedSteerId) return;
+    if (held.editId) { queue.stoppedAtEdit = true; return; }
+    delete queue.stoppedAtEdit;
     // Re-held, not lost: a conversation that reports busy again before this
     // ran keeps the message queued, and the next end-of-turn retries. A
     // straggling duplicate completion can still release a head early; that

@@ -68,10 +68,19 @@ out the broker's placeholder for a workspace it has not read yet) to awaiting.
 The page's first report per workspace is its baseline, and reconnects keep what
 the page knew. Open goes to `/s/<ws>/?awaiting=1`. Chat asks its own workspace
 through the internal `GET /api/chat/awaiting`, which returns the newest
-unanswered request's conversation id or null, then continues as for
+unanswered request's conversation id or null (`conversationId`) and every
+waiting conversation (`conversationIds`), then continues as for
 `?conversation=`, with the URL rewritten to that id. On null it shows the list
-with an "already answered" note. The `activity` summary itself stays four
-booleans.
+with an "already answered" note. The Hub dashboard's Needs your answer
+is the same link, and its Working goes to `/s/<ws>/?working=1`, for which Chat
+picks the running conversation from its own inventory. The `activity` summary itself stays four
+booleans. The same class passes the page's own workspace on to Chat, whose
+collapsed strip, sidebar and rail toggles and touch tab say that a conversation
+waits or works, or that a reply is new, before Chat has opened
+(`renderConversationInventoryAwareness` draws all four from one state). Once it has, `conversationIds` is read with every inventory: a request
+raised or answered ticks the inventory stream, and the chooser marks those
+conversations. The first opening of Chat goes to a waiting one, except on a
+reload; later requests only mark.
 
 The hub serves `pwa/push-worker.js` at origin scope. It handles push and clicks,
 with no fetch handler or offline content cache. `notification-client.js` is a
@@ -90,9 +99,8 @@ checked-in pixels. `pwa/icons.ts` versions manifest and Apple touch-icon URLs,
 and the static session manifest carries the same revision.
 
 Notification URLs carry an agent-qualified `conversation` parameter (or the
-notice's `awaiting=1`) through login and document history changes
+notice's `awaiting=1`, or the dashboard's `working=1`) through login and document history changes
 (`carryNotificationTarget`). Chat opens that exact target or shows its
 read error. A matching window is focused without navigating another workspace's
-draft. A desktop window too narrow for the split uses a temporary Chat view
-that the existing collapse control dismisses; it does not change the stored UI
-mode.
+draft. A desktop window too narrow for the split shows Chat over Preview, as the
+Chat strip does there ([desktop-layout.md](./desktop-layout.md)); the stored preferences do not change.

@@ -28,7 +28,8 @@ export type SplitInsets = { top: number; right: number; bottom: number; left: nu
 export const SPLIT_DEFAULT_CHOICE: SplitChoice = { side: true, stacked: false };
 export const SPLIT_DEFAULT_RATIOS: SplitRatios = { side: 0.5, stacked: 0.5 };
 
-/** Neither pane gets smaller than this along the split axis. */
+/** Neither pane gets smaller than this along the split axis. A surface that
+ *  works only in a taller one asks for more (`SplitInput.primaryMinHeight`). */
 export const SPLIT_MIN_PANE = 320;
 /** While typing in a stacked split, both panes keep this or Preview hides. */
 export const SPLIT_MIN_TYPING_PANE = 300;
@@ -53,6 +54,8 @@ export type SplitInput = {
   choice: SplitChoice;
   /** The divider's place as a fraction of the viewport along the split axis. */
   ratios: SplitRatios;
+  /** The least height the active surface works in, at rest under Preview. Preview's own minimum comes first. */
+  primaryMinHeight?: number;
   /** The bottom edge of the visible area while the software keyboard is open, measured from the visible area's top. Absent with no keyboard. */
   keyboardTop?: number;
   /** Which pane holds the field the keyboard is open for. Absent with no keyboard, and read as the active surface. */
@@ -226,7 +229,10 @@ export function splitLayout(input: SplitInput): SplitLayout {
   }
   if (cramped) return single(roomy, true, "keyboard");
   const min = visible.top + floor;
-  const max = bottom(visible) - floor;
+  // At rest the active surface gets the height it works in, as far as Preview
+  // keeps its own minimum.
+  const primaryFloor = keyboardTop === undefined ? Math.max(floor, Math.min(input.primaryMinHeight ?? 0, visible.height - floor)) : floor;
+  const max = bottom(visible) - primaryFloor;
   // Under two floors, as under an expanded player, the middle is the only
   // place for it, and at exactly two floors the one place is where it is:
   // there is nowhere to move it to, so a drag must not begin and store it.

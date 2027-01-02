@@ -129,19 +129,19 @@ function absolutePath(value: unknown, field: string): string {
   return normalizeAbsolutePath(value);
 }
 
-// The whole control category (Cc — the C0 range, DEL, and the C1 range
-// U+0080–U+009F) AND Unicode format characters (Cf — the zero-width family,
-// the bidi embedding and override controls, and the BOM) are rejected: the
-// same class validateWorkspaceDisplayName holds a display name to. None of
-// them survive a nonempty check — trim() leaves them in place — so a name
-// made only of them would create a directory that renders blank, and one
-// containing a bidi control can make the created folder display a name
-// other than the path it occupies.
-const INVISIBLE_NAME_CHARACTER = /[\p{Cc}\p{Cf}]/u;
-
 /**
  * The name rule itself, exported so the published `FolderName` pattern is
  * checked against this predicate rather than against a copy of it.
+ * Self-contained: the Hub's Add workspace page embeds its source.
+ *
+ * The whole control category (Cc — the C0 range, DEL, and the C1 range
+ * U+0080–U+009F) AND Unicode format characters (Cf — the zero-width family,
+ * the bidi embedding and override controls, and the BOM) are rejected: the
+ * same class validateWorkspaceDisplayName holds a display name to. None of
+ * them survive a nonempty check — trim() leaves them in place — so a name
+ * made only of them would create a directory that renders blank, and one
+ * containing a bidi control can make the created folder display a name
+ * other than the path it occupies.
  */
 export function isVisibleFolderName(value: string): boolean {
   return !(
@@ -151,7 +151,7 @@ export function isVisibleFolderName(value: string): boolean {
     || value.startsWith(".")
     || value.includes("/")
     || value.includes("\\")
-    || INVISIBLE_NAME_CHARACTER.test(value)
+    || /[\p{Cc}\p{Cf}]/u.test(value)
   );
 }
 
@@ -892,7 +892,7 @@ export class FolderManager {
     } catch (error) {
       throw new FolderManagerError(
         "conflict",
-        "Uatu could not establish whether moving this folder would break Git worktree links, so the rename was refused. Nothing was moved.",
+        "UatuCode could not establish whether moving this folder would break Git worktree links, so the rename was refused. Nothing was moved.",
         { cause: error },
       );
     }

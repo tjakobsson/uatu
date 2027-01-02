@@ -121,17 +121,18 @@ export function writeTerminalHeightPreference(storage: StorageLike, height: numb
 // Clamp a candidate panel height against the floor (`TERMINAL_HEIGHT_MIN`)
 // and a ceiling derived from the viewport (`TERMINAL_HEIGHT_MAX_FRACTION`
 // of the available height). The viewport height is passed in so tests
-// don't need a real `window`.
-export function clampTerminalHeight(value: number, viewportHeight: number): number {
-  const max = Math.max(TERMINAL_HEIGHT_MIN, Math.floor(viewportHeight * TERMINAL_HEIGHT_MAX_FRACTION));
+// don't need a real `window`. `room` is the height the surfaces above leave
+// the panel (terminalRoom), when that is less.
+export function clampTerminalHeight(value: number, viewportHeight: number, room = Infinity): number {
+  const max = Math.max(TERMINAL_HEIGHT_MIN, Math.min(Math.floor(viewportHeight * TERMINAL_HEIGHT_MAX_FRACTION), Math.floor(room)));
   return Math.max(TERMINAL_HEIGHT_MIN, Math.min(max, Math.round(value)));
 }
 
 // Right-dock width clamp; analogous to clampTerminalHeight but on the
 // horizontal axis with its own floor/ceiling derived from the viewport
 // width.
-export function clampTerminalWidth(value: number, viewportWidth: number): number {
-  const max = Math.max(TERMINAL_WIDTH_MIN, Math.floor(viewportWidth * TERMINAL_WIDTH_MAX_FRACTION));
+export function clampTerminalWidth(value: number, viewportWidth: number, room = Infinity): number {
+  const max = Math.max(TERMINAL_WIDTH_MIN, Math.min(Math.floor(viewportWidth * TERMINAL_WIDTH_MAX_FRACTION), Math.floor(room)));
   return Math.max(TERMINAL_WIDTH_MIN, Math.min(max, Math.round(value)));
 }
 
@@ -140,12 +141,16 @@ export function clampTerminalWidth(value: number, viewportWidth: number): number
 // nor the minimized header strip ever renders in touch mode — WITHOUT
 // overwriting the stored preference, mirroring the right-dock →
 // bottom-dock fallback. Outside touch-terminal the stored mode passes
-// through untouched (that's what desktop mode renders).
+// through untouched (that's what desktop mode renders), except where the
+// normal size and Chat do not both fit: there `crowded` says which of the two
+// the window shows, the terminal filling it or folded to its header.
 export function resolveEffectiveDisplayMode(
   stored: TerminalDisplayMode,
   touchTerminalActive: boolean,
+  crowded: "terminal" | "work" | null = null,
 ): TerminalDisplayMode {
   if (touchTerminalActive) return "fullscreen";
+  if (stored === "normal" && crowded) return crowded === "terminal" ? "fullscreen" : "minimized";
   return stored;
 }
 
@@ -273,10 +278,14 @@ export function writeTerminalFontSizeOverride(storage: StorageLike, value: numbe
   }
 }
 
-// Precedence: per-device override → `.uatu.json` config → built-in 13.
-export function resolveTerminalFontSize(override: number | null): number {
+// The smallest default text on a page that rests below scale 1, in points.
+const TERMINAL_FONT_POINTS_MIN = 12;
+
+// Precedence: per-device override → built-in 13, or what makes 12 points on a
+// page the device shows smaller (an iPhone Duo rests at 0.75: 16).
+export function resolveTerminalFontSize(override: number | null, restScale = 1): number {
   if (override !== null) return clampTerminalFontSize(override);
-  return 13;
+  return Math.max(13, Math.ceil(TERMINAL_FONT_POINTS_MIN / restScale));
 }
 
 export function defaultTerminalPanelState(): TerminalPanelState {
@@ -373,6 +382,9 @@ export function writeTerminalPanelState(storage: StorageLike, state: TerminalPan
 
 export type OwnPaneRecords = {
   panes: TerminalPaneRecord[];
+  // The terminal this window had selected, one of `panes`: a reload shows it
+  // again, whatever another window has selected since.
+  activeSessionId?: string;
 };
 
 export function readOwnPaneRecords(storage: StorageLike): OwnPaneRecords | null {
@@ -389,7 +401,8 @@ export function readOwnPaneRecords(storage: StorageLike): OwnPaneRecords | null 
       ? parsed.panes.map(coercePane).filter((p): p is TerminalPaneRecord => p !== null)
       : [];
     if (panes.length === 0) return null;
-    return { panes };
+    const active = panes.find(pane => pane.sessionId === parsed.activeSessionId);
+    return active ? { panes, activeSessionId: active.sessionId } : { panes };
   } catch {
     return null;
   }

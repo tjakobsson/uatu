@@ -15,7 +15,7 @@ import { signalActiveDocumentUpdated } from "../preview/file-facts-strip";
 import { documentDiffCache, forgetDocumentCache, learnEmbeddedImages, loadDocument, refreshPreviewImages } from "../preview/mount";
 import { embeddedImageMembership, type EmbeddedImageMembership } from "../preview/embedded-images";
 import { applyDiffForActiveDocument, diffInputsMoved, dropStaleDiffs, forgetAllDiffs } from "../preview/diff";
-import { renderEmptyPreview } from "../preview/empty";
+import { renderDocumentNotFound, renderEmptyPreview, renderNoDocumentPreview } from "../preview/empty";
 import { renderSidebar, renderSidebarPatch } from "../sidebar/shell";
 import { documentIndex, resetDocumentIndex, documentRevisionKey } from "./document-state";
 import { enrichDocumentFacts, forgetDocumentFacts } from "../preview/facts-enrichment";
@@ -118,9 +118,8 @@ function scopesEqual(left: StatePayload["scope"], right: StatePayload["scope"]):
 function renderPendingDocument(): boolean {
   const path = getPendingDocumentPath();
   if (!path) return false;
-  const complete = appState.discovery.status === "ready";
-  renderEmptyPreview(complete ? "Document not found" : "Document indexing",
-    complete ? `Document not found at ${path}.` : `Waiting for indexing to resolve ${path}.`);
+  if (appState.discovery.status === "ready") renderDocumentNotFound(path);
+  else renderEmptyPreview("Document indexing", `Waiting for indexing to resolve ${path}.`);
   return true;
 }
 
@@ -333,6 +332,7 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
   if (repositoryChanged) dropStaleDiffs();
   const attributesChanged = [...contentUpserts, ...patch.removals].some(doc => /(^|\/)\.gitattributes$/.test(doc.id));
   if (attributesChanged) forgetAllDiffs();
+  const discoveryMoved = appState.discovery.status !== payload.discovery.status;
   appState.discovery = payload.discovery;
   appState.repositoryFreshness = payload.repositoryState;
   appState.unscopedFingerprint = payload.unscopedFingerprint ?? null;
@@ -366,19 +366,7 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
     if (doc) replaceSelection(next, doc.relativePath);
   }
   renderSidebarPatch(patch);
-  if (patch.repositoryState && appState.selectedId && appState.viewMode !== "diff") {
-    const id = appState.selectedId;
-    const cached = documentViewCache.get(id);
-    const payload = cached?.[appState.viewMode] ?? cached?.source ?? cached?.rendered;
-    const key = documentRevisionKey(id);
-    if (payload && patch.repositoryState.status === "ready") {
-      void enrichDocumentFacts(payload, () => appState.selectedId === id && appState.viewMode !== "diff" && documentRevisionKey(id) === key);
-    } else if (payload?.fileFacts && payload.fileFacts.gitState !== "non-git") {
-      forgetDocumentFacts(id);
-      payload.fileFacts = { ...payload.fileFacts, gitState: patch.repositoryState.status === "error" ? "unavailable" : payload.fileFacts.git ? "stale" : "pending" };
-      syncFileFactsStrip({ kind: "document", facts: payload.fileFacts });
-    }
-  }
+  if (patch.repositoryState) syncShownGitFacts(patch.repositoryState);
   const current = next ? documentIndex.find(next) : undefined;
   const reload = next !== selected || previousDocument?.revision !== current?.revision
     || Boolean(previousDocument) !== Boolean(current);
@@ -387,7 +375,23 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
     if (presented && next === selected && appState.selectedId === next && current) signalActiveDocumentUpdated();
   } else if (next && !mediaSelection(next) && appState.viewMode === "diff" && (attributesChanged || repositoryChanged && diffInputsMoved(next))) {
     await applyDiffForActiveDocument(next);
-  } else if (!next && !renderPendingDocument() && reload) renderEmptyPreview("No document selected", "Waiting for viewable files");
+  } else if (!next && !renderPendingDocument() && (reload || discoveryMoved)) renderNoDocumentPreview();
+}
+
+/** The shown file's Git facts follow the repository: read again when it is ready, marked as waiting until then. */
+function syncShownGitFacts(repository: DocumentSnapshot["repositoryState"]): void {
+  const id = appState.selectedId;
+  if (!id || appState.viewMode === "diff") return;
+  const cached = documentViewCache.get(id);
+  const payload = cached?.[appState.viewMode] ?? cached?.source ?? cached?.rendered;
+  const key = documentRevisionKey(id);
+  if (payload && repository.status === "ready") {
+    void enrichDocumentFacts(payload, () => appState.selectedId === id && appState.viewMode !== "diff" && documentRevisionKey(id) === key);
+  } else if (payload?.fileFacts && payload.fileFacts.gitState !== "non-git") {
+    forgetDocumentFacts(id);
+    payload.fileFacts = { ...payload.fileFacts, gitState: repository.status === "error" ? "unavailable" : payload.fileFacts.git ? "stale" : "pending" };
+    syncFileFactsStrip({ kind: "document", facts: payload.fileFacts });
+  }
 }
 
 async function applyDocumentFrame(payload: StatePayload, generation: number): Promise<void> {
@@ -501,12 +505,15 @@ async function applyDocumentFrame(payload: StatePayload, generation: number): Pr
     return;
   }
 
+  // A snapshot can bring a newer repository than the facts on screen, or than
+  // the ones still being read, whose answer is then dropped.
+  if (repositoryChanged) syncShownGitFacts(appState.repositoryFreshness);
   if (appState.selectedId && !hasDocument(payload.roots, appState.selectedId) && !retainMediaPreview(appState.selectedId, previousDocument)) {
     await loadDocument(appState.selectedId);
   } else if (appState.selectedId && !mediaSelection(appState.selectedId, previousDocument) && appState.viewMode === "diff" && (takeAttributesRefetch() || repositoryChanged && diffInputsMoved(appState.selectedId))) {
     await applyDiffForActiveDocument(appState.selectedId);
   } else if (!appState.selectedId) {
-    if (!renderPendingDocument()) renderEmptyPreview("No document selected", "Waiting for viewable files");
+    if (!renderPendingDocument()) renderNoDocumentPreview();
   }
 }
 
@@ -595,9 +602,11 @@ const stateReconciler = createStateReconciler<StatePayload>({
         // silent.
         if (presented && appState.selectedId === selectedId && hasDocument(appState.roots, selectedId)) signalActiveDocumentUpdated();
       });
+    } else if (activeId && repositoryChanged && appState.viewMode !== "diff") {
+      syncShownGitFacts(appState.repositoryFreshness);
     } else if (activeId && !mediaSelection(activeId, previousDocument) && appState.viewMode === "diff" && (takeAttributesRefetch() || repositoryChanged && diffInputsMoved(activeId))) {
       void applyDiffForActiveDocument(activeId);
-    } else if (!activeId && !renderPendingDocument() && reconcileFollow) renderEmptyPreview("No document selected", "Waiting for viewable files");
+    } else if (!activeId && !renderPendingDocument() && reconcileFollow) renderNoDocumentPreview();
   },
 });
 

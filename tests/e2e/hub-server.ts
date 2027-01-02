@@ -77,6 +77,7 @@ import {
   type CredentialContextResolver,
 } from "../../src/hub/credential-context";
 import { PersonalWorkspaceStateStore } from "../../src/hub/personal-state";
+import { HubPreferencesStore } from "../../src/hub/preferences";
 import { PersonalChatPreferencesStore } from "../../src/hub/personal-chat-preferences";
 import { WorkerDismissalsStore } from "../../src/hub/worker-dismissals";
 import { ReviewCommentStore } from "../../src/hub/review-comments";
@@ -314,6 +315,8 @@ const personalState = new PersonalWorkspaceStateStore(path.join(tempRoot, "perso
 await personalState.load();
 const personalChatPreferences = new PersonalChatPreferencesStore(path.join(tempRoot, "personal-chat-preferences.json"));
 await personalChatPreferences.load();
+const preferences = new HubPreferencesStore(path.join(tempRoot, "preferences.json"));
+await preferences.load();
 const workerDismissalsPath = path.join(tempRoot, "worker-dismissals.json");
 let workerDismissals = WORKER_DISMISSALS ? new WorkerDismissalsStore(workerDismissalsPath) : undefined;
 await workerDismissals?.load();
@@ -473,9 +476,11 @@ const accountsControl = fakeAccounts ? Bun.serve({
   },
 }) : null;
 
-const startServer = () => startHubServer({ config, registry, sessions, sessionStore, personalState, personalChatPreferences, notifications, reviewComments,
+const startServer = () => startHubServer({ config, registry, sessions, sessionStore, personalState, personalChatPreferences, preferences, notifications, reviewComments,
   ...(workerDismissals ? { workerDismissals } : {}),
   ...(agentAccounts ? { agentAccounts } : {}),
+  // Production watches from start (main.ts); specs that count upstreams keep the default.
+  ...(process.env.UATU_E2E_HUB_WATCH_ACTIVITY === "1" ? { watchActivityFromStart: true } : {}),
   ...(PUSH ? { presenceGraceMs: PRESENCE_GRACE_MS } : {}),
   ...(WORKTREES ? { onboarding, worktrees: worktreesService,
     worktreeReconcilerOptions: { minIntervalMs: 100, periodMs: 500 } } : {}),

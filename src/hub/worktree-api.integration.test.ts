@@ -432,7 +432,7 @@ describe("worktree operations over JSON", () => {
     expect(refused.ok).toBe(false);
     if (refused.ok) return;
     expect(refused.error.code).toBe("invalid-input");
-    expect(refused.error.message).toBe("Branch names are limited to 64 characters in Uatu.");
+    expect(refused.error.message).toBe("Branch names are limited to 64 characters in UatuCode.");
     expect(await git(path.join(root, "atlas"), ["branch", "--list", longBranch])).toBe("");
     expect(existsSync(path.join(root, "atlas.worktrees", `feature-${"x".repeat(60)}`))).toBe(false);
     expect((await inventory()).checkouts.some(checkout => checkout.branch === longBranch)).toBe(false);
@@ -549,7 +549,7 @@ describe("fetch, preflight-delete, register and forget over JSON (8.1)", () => {
     expect(unknown.error.code).toBe("not-found");
   });
 
-  test("register brings an externally created tree under Uatu, invalidating the family; re-registering it is refused", async () => {
+  test("register brings an externally created tree under UatuCode, invalidating the family; re-registering it is refused", async () => {
     await git(path.join(root, "atlas"), ["worktree", "add", path.join(root, "atlas.worktrees", "external"), "-b", "feature/external"]);
     const page = await openLive(atlasId);
     await page.waitFor(() => page.worktrees().length === 1, "fresh invalidation on subscribe");
@@ -602,7 +602,7 @@ describe("fetch, preflight-delete, register and forget over JSON (8.1)", () => {
 // deleted outside Uatu stay listed, and "Remove from Uatu" must still clear
 // them. Forgetting never touches the filesystem, so a repository Git can no
 // longer read must not block it; deletion's guards are unchanged.
-describe("removing registrations whose files were deleted outside Uatu (#504)", () => {
+describe("removing registrations whose files were deleted outside UatuCode (#504)", () => {
   async function onboardFamily(name: string): Promise<{ folder: string; parentId: string; children: string[] }> {
     const folder = await repository(name);
     const parentId = (await onboarding.configureExisting({ path: folder, displayName: name, authentication: [], signing: null, init: false, start: false })).entry.id;
@@ -650,7 +650,7 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
     const parentFirst = await result(await post("forget", { sourceWorkspaceId: parentId, reference: parentId }));
     expect(parentFirst.ok).toBe(false);
     if (parentFirst.ok) return;
-    expect(parentFirst.error.message).toContain("worktrees from Uatu first");
+    expect(parentFirst.error.message).toContain("worktrees from UatuCode first");
     expect(registry.byId(parentId)).toBeDefined();
 
     // A child's dashboard row names its own id; the API maps it to the parent.
@@ -702,7 +702,7 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
     expect(gone.branch).toBeUndefined();
   });
 
-  test("a plain folder deleted outside Uatu is reported missing, and a present one is not", async () => {
+  test("a plain folder deleted outside UatuCode is reported missing, and a present one is not", async () => {
     const folder = path.join(path.dirname(registry.byId(atlasId)!.path), "plain-docs");
     await mkdir(folder, { recursive: true });
     const entry = await registry.register(folder);
@@ -718,7 +718,7 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
   // running row. Remove from Uatu must stop it and then unregister it, with
   // no Git and no prior Stop; the inventory names it neutrally, because
   // the Hub cannot tell a deleted repository from a deleted docs folder.
-  test("a running workspace whose folder was deleted is stopped, then removed from Uatu", async () => {
+  test("a running workspace whose folder was deleted is stopped, then removed from UatuCode", async () => {
     const docs = path.join(root, "running-docs");
     await mkdir(docs);
     const plain = await registry.register(docs);
@@ -730,7 +730,7 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
       expect(await stateOf(id)).toMatchObject({ running: true, availability: "missing" });
 
       const listing = parseWorktreeInventory((await (await fetch(`${origin}${WORKTREE_API_PATH}?source=${id}`, withSession())).json() as { inventory: unknown }).inventory);
-      expect(listing.error).toMatchObject({ code: "not-found", message: "This workspace's folder no longer exists, so Uatu cannot read it." });
+      expect(listing.error).toMatchObject({ code: "not-found", message: "This workspace's folder no longer exists, so UatuCode cannot read it." });
 
       const forgotten = await result(await post("forget", { sourceWorkspaceId: id, reference: id }));
       expect(forgotten.ok).toBe(true);
@@ -840,7 +840,7 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
     expect(registry.byId(localId)).toBeDefined();
   });
 
-  test("with the main checkout intact, a deleted worktree is removed from Uatu while its sibling stays guarded", async () => {
+  test("with the main checkout intact, a deleted worktree is removed from UatuCode while its sibling stays guarded", async () => {
     const { folder, parentId, children } = await onboardFamily("partial");
     const [goneId, keptId] = children as [string, string];
     const gonePath = registry.byId(goneId)!.path;

@@ -63,7 +63,7 @@ describe("checkoutRow", () => {
 
   test("a worktree is named by its branch, which line 2 doesn't repeat; line 2 holds one state", () => {
     expect(checkoutRow(all, child, awaiting))
-      .toEqual({ name: "fix/pane-heights", facts: [], spokenFacts: [], state: { text: "Awaiting you", tone: "awaiting" }, mark: "live" });
+      .toEqual({ name: "fix/pane-heights", facts: [], spokenFacts: [], state: { text: "Needs your answer", tone: "awaiting" }, mark: "live" });
     expect(checkoutRow(all, child, new Map())).toMatchObject({ name: "fix/pane-heights", facts: [], state: null });
   });
 
@@ -105,22 +105,32 @@ describe("groupCheckouts", () => {
     expect(view(groupCheckouts([main, child], new Map(), "uatu"))).toEqual({ headings: false, groups: [["uatu", "uatu-x"]] });
   });
 
-  test("several repositories: the current one first, then the others by name, folders outside any repository last", () => {
+  test("several repositories: who needs you first, then the current one, the others by name, and folders outside any repository", () => {
     const awaiting = new Map([["docs-y", { running: true, working: false, awaiting: true, finished: false }]]);
-    expect(view(groupCheckouts([plain, docs, docsOther, atlas, docsChild, main, child], awaiting, "uatu-x"))).toEqual({
+    const all = [plain, docs, docsOther, atlas, docsChild, main, child];
+    expect(view(groupCheckouts(all, awaiting, "uatu-x"))).toEqual({
       headings: true,
-      groups: [["uatu", "uatu"], ["atlas", "atlas"], ["docs-site", "docs-y", "docs", "docs-z"], ["Other folders", "notes"]],
+      groups: [["docs-site", "docs-y", "docs", "docs-z"], ["uatu", "uatu"], ["atlas", "atlas"], ["Other folders", "notes"]],
     });
+    expect(view(groupCheckouts(all, new Map(), "uatu-x")).groups.map(([name]) => name)).toEqual(["uatu", "atlas", "docs-site", "Other folders"]);
+    // Stopped repositories follow the running ones, whatever their names.
+    const stopped = { ...atlas, running: false };
+    expect(view(groupCheckouts([docs, docsChild, stopped, main, child], new Map(), "uatu-x")).groups.map(([name]) => name)).toEqual(["uatu", "docs-site", "atlas"]);
+  });
+
+  test("a repository whose only row is its own name has no heading; its worktree's row needs one", () => {
+    expect(groupCheckouts([main, child, atlas, docs, docsChild], new Map(), "uatu").groups.map(group => [group.name, group.heading]))
+      .toEqual([["uatu", true], ["atlas", false], ["docs-site", true]]);
   });
 
   test("the current repository counts even with no row of its own", () => {
     expect(view(groupCheckouts([main, docs, docsChild], new Map(), "uatu"))).toEqual({ headings: true, groups: [["docs-site", "docs-y", "docs"]] });
   });
 
-  test("folders outside any repository come last, also when the current workspace is one of them", () => {
-    expect(view(groupCheckouts([plain, summary("other", true, "Other"), docs, atlas], new Map(), "notes"))).toEqual({
+  test("folders outside any repository come after repositories as urgent, also when the current workspace is one of them", () => {
+    expect(view(groupCheckouts([plain, summary("other", true, "Other"), docs, docsOther, atlas], new Map(), "notes"))).toEqual({
       headings: true,
-      groups: [["atlas", "atlas"], ["docs-site", "docs"], ["Other folders", "other"]],
+      groups: [["atlas", "atlas"], ["Other folders", "other"], ["docs-site", "docs", "docs-z"]],
     });
   });
 
@@ -162,6 +172,14 @@ describe("layoutCheckouts", () => {
       ["uatu-x", "uatu"],
       ["gone", null],
     ]);
+  });
+
+  test("repositories of one row each are one flat list by who needs you, without headings", () => {
+    const docs = { ...summary("docs", false, "docs"), repositoryId: "d", createWorktree: true, branch: "main" };
+    const atlas = { ...summary("zebra", true, "zebra"), repositoryId: "z", createWorktree: true, branch: "main" };
+    const layout = layoutCheckouts([main, docs, atlas], new Map([["zebra", { running: true, working: false, awaiting: true, finished: false }]]), "uatu");
+    expect(layout.headings).toBe(false);
+    if (!layout.headings) expect(layout.rows.map(row => row.workspace.id)).toEqual(["zebra", "docs"]);
   });
 
   test("with headings, the groups are groupCheckouts'", () => {
@@ -364,8 +382,8 @@ describe("switcher activity", () => {
       ["four", facts(true, true, true, true)],
     ]);
     expect(checkoutStateWord(summary("two", true), activity, [])).toEqual({ text: "Working", tone: "working" });
-    expect(checkoutStateWord(summary("three", true), activity, [])).toEqual({ text: "Awaiting you", tone: "awaiting" });
-    expect(checkoutStateWord(summary("four", true), activity, [])).toEqual({ text: "Awaiting you", tone: "awaiting" });
+    expect(checkoutStateWord(summary("three", true), activity, [])).toEqual({ text: "Needs your answer", tone: "awaiting" });
+    expect(checkoutStateWord(summary("four", true), activity, [])).toEqual({ text: "Needs your answer", tone: "awaiting" });
     expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "awaiting", count: 2 });
     activity.delete("three");
     activity.delete("four");
@@ -395,7 +413,7 @@ describe("switcher activity", () => {
 
   test("Checkouts rows name stopped, awaiting, working, and finished; idle running entries stay quiet", () => {
     const activity = new Map([["a", facts(true, true, true)], ["b", facts(true, true, false)], ["c", facts(true)], ["e", facts(true, false, false, true)]]);
-    expect(checkoutStateWord(summary("a", true), activity, [])).toEqual({ text: "Awaiting you", tone: "awaiting" });
+    expect(checkoutStateWord(summary("a", true), activity, [])).toEqual({ text: "Needs your answer", tone: "awaiting" });
     expect(checkoutStateWord(summary("b", true), activity, [])).toEqual({ text: "Working", tone: "working" });
     expect(checkoutStateWord(summary("c", true), activity, [])).toBeNull();
     expect(checkoutStateWord(summary("d", true), activity, [])).toBeNull();

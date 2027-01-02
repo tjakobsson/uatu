@@ -42,7 +42,7 @@ import {
   readCredentialJson,
   type CredentialApiServices,
 } from "./credential-api";
-import { cloneTargetName, gitInit, probeGitRepository, validCloneFolderName } from "./git";
+import { cloneSourceCanExist, cloneTargetName, gitInit, probeGitRepository, validCloneFolderName } from "./git";
 import { FolderManagerError, reconcileRegisteredAliasPaths, type FolderManager } from "./folder-manager";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
 import { hubUserScope } from "./hub-return";
@@ -418,8 +418,8 @@ export function createHubFetchHandler(deps: HubDeps) {
     // Every HTML failure renders through here. Passing the target at four
     // separate call sites is how it came to be dropped at all four; one
     // helper means a branch added later cannot quietly lose it again.
-    const errorPage = (error: string, status: number): Response =>
-      htmlResponse(loginPage({ error, next: formTarget(returnTarget) }), status);
+    const errorPage = (error: string, status: number, name?: string): Response =>
+      htmlResponse(loginPage({ error, next: formTarget(returnTarget), name }), status);
     // JSON logins are the native-client path (no page to render, no
     // Origin header sent) — their failures answer as JSON so a client can
     // distinguish "wrong password" from transport trouble.
@@ -427,7 +427,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     if (!isSameOriginRequest(request)) {
       return isJson
         ? json(403, { error: "cross-origin login rejected" }, NO_STORE_HEADERS)
-        : errorPage("cross-origin login rejected", 403);
+        : errorPage("This sign-in came from another site, so it was refused. Open the Hub at its own address and sign in there.", 403);
     }
 
     const ip = clientKeyForRateLimit(
@@ -437,7 +437,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     if (!limiter.allow(ip)) {
       return isJson
         ? json(429, { error: "too many attempts — wait a minute and try again" }, NO_STORE_HEADERS)
-        : errorPage("too many attempts — wait a minute and try again", 429);
+        : errorPage("Too many attempts. Wait a minute, then try again.", 429);
     }
 
     let name = "";
@@ -468,7 +468,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     } catch {
       return isJson
         ? json(400, { error: "malformed login request" }, NO_STORE_HEADERS)
-        : errorPage("malformed login request", 400);
+        : errorPage("The sign-in could not be read. Try again.", 400);
     }
 
     const user = await verifyLogin(config, name, password);
@@ -477,7 +477,7 @@ export function createHubFetchHandler(deps: HubDeps) {
       // Deliberately identical for wrong password and unknown user.
       return isJson
         ? json(401, { error: "invalid credentials" }, NO_STORE_HEADERS)
-        : errorPage("invalid credentials", 401);
+        : errorPage("Wrong user name or password.", 401, name);
     }
     limiter.reset(ip);
 
@@ -596,6 +596,9 @@ export function createHubFetchHandler(deps: HubDeps) {
           path: entry.path,
           backend: entry.backend,
           running: running !== undefined,
+          // Present only when true: what the activity topic says about the
+          // running workspace's agent, for the dashboard's rows.
+          ...(running !== undefined ? deps.liveBroker?.agentState(entry.id) : undefined),
           credentialRestartRequired: sessions.credentialRestartRequired(entry.id),
           // A linked worktree's OWN assignment rows — normally none. Its
           // effective credentials are its parent's, inherited live through
@@ -661,15 +664,23 @@ export function createHubFetchHandler(deps: HubDeps) {
       ?? (await deps.preferences?.resolveDefaultWorkspaceParent())?.effective
       ?? os.homedir();
     if (!path.isAbsolute(requested)) {
-      return json(400, { error: "path must be absolute" });
+      return json(400, { error: "Enter the folder's full path, such as /srv/projects." });
     }
     let resolved = path.resolve(requested);
     let dirents;
     try {
       resolved = await fs.realpath(resolved);
       dirents = await fs.readdir(resolved, { withFileTypes: true });
-    } catch {
-      return json(404, { error: `cannot read directory: ${resolved}` });
+    } catch (error) {
+      // Missing or refused, as the folder routes tell apart too. A folder
+      // hidden behind an unreadable one is "may not read", never "missing".
+      const code = (error as NodeJS.ErrnoException).code;
+      const reason = code === "ENOENT" || code === "ENOTDIR"
+        ? "This folder does not exist"
+        : code === "EACCES" || code === "EPERM"
+          ? "UatuCode may not read this folder"
+          : "This folder could not be read";
+      return json(404, { error: `${reason}: ${path.resolve(requested)}` });
     }
     const dirs = await Promise.all(
       dirents
@@ -1073,7 +1084,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     }
     const url = typeof body.url === "string" ? body.url.trim() : "";
     if (url === "" || cloneTargetName(url) === null) {
-      return json(400, { error: "a git clone URL is required" });
+      return json(400, { error: "a git clone URL is required", field: "url" });
     }
     const dest = typeof body.dest === "string" ? body.dest : "";
     if (dest === "" || !path.isAbsolute(dest)) {
@@ -1081,7 +1092,10 @@ export function createHubFetchHandler(deps: HubDeps) {
     }
     const requestedFolderName = typeof body.folderName === "string" ? body.folderName.trim() : "";
     if (requestedFolderName !== "" && !validCloneFolderName(requestedFolderName)) {
-      return json(400, { error: "checkout folder name must be a single folder name" });
+      return json(400, { error: "checkout folder name must be a single folder name", field: "folderName" });
+    }
+    if (!(await cloneSourceCanExist(url, path.resolve(dest)))) {
+      return json(400, { error: "This is not a Git address, and no repository was found on this machine under that name. Use an https or ssh address, or a folder's path.", field: "url" });
     }
     if (body.credentialId !== undefined && (typeof body.credentialId !== "string" || body.credentialId.trim() === "")) {
       return json(400, { error: "credentialId must be a non-empty string" });
@@ -1761,11 +1775,14 @@ export function createHubFetchHandler(deps: HubDeps) {
       const running = sessions.get(workspaceId);
       if (!running) {
         const registered = registry.byId(workspaceId);
+        const policyOwner = registry.policyWorkspaceId(workspaceId);
+        const assigned = deps.credentialApi?.metadata.snapshot().assignments.some(item => item.workspaceId === policyOwner);
         return htmlResponse(stoppedSessionPage(
           workspaceId,
           registered !== undefined,
           registered?.displayName,
           registered ? { user: session.user, path: registered.path } : undefined,
+          assigned ? undefined : policyOwner,
         ), 503);
       }
       if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {

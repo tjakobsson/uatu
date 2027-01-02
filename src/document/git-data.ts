@@ -8,6 +8,8 @@ import path from "node:path";
 
 import type {
   ChangedFileSummary,
+  CommitFile,
+  CommitFiles,
   CommitLogEntry,
   CompareBase,
   CompareTarget,
@@ -100,7 +102,7 @@ async function detectRepositoryGroups(
         watchedRootIds: [rootId],
         configRoots: entry.kind === "dir" ? [entry.absolutePath] : [],
         status: "non-git",
-        message: "No git repository is available for this watched root.",
+        message: "This folder is not in a Git repository, so there are no changes to show.",
       });
       continue;
     }
@@ -233,6 +235,15 @@ async function collectMetadata(group: RepositoryGroup): Promise<RepositoryMetada
   ]);
 
   if (!commitResult.ok) {
+    // A branch Git names but holds no commit for: `git init` and nothing more.
+    const unborn = branchResult.ok ? branchResult.stdout.trim() : "";
+    if (unborn && dirtyResult.ok && !(await safeGit(group.rootPath, ["show-ref", "--verify", "--quiet", `refs/heads/${unborn}`])).ok) {
+      return {
+        ...unavailableMetadata(group, "unavailable", "No commits yet. Changes and history appear after the first commit."),
+        branch: unborn,
+        noCommits: true,
+      };
+    }
     return unavailableMetadata(group, "unavailable", "Git metadata could not be read.");
   }
 
@@ -577,4 +588,52 @@ async function collectCommitLog(repoRoot: string): Promise<CommitLogEntry[]> {
     });
   }
   return commits;
+}
+
+// The files a commit of the log changed, a merge against its first parent. Read
+// on demand: a hundred commits' files would weigh on every refresh of the log.
+const MAX_COMMIT_FILES = 200;
+
+// Git reports physical paths, but the document index keeps the user's spelling.
+// Resolve only the watch directories, never individual paths from a commit.
+export async function commitRootPrefixes(
+  repository: Pick<RepositorySnapshot, "rootPath" | "watchedRootIds">,
+  entries: readonly WatchEntry[],
+): Promise<Record<string, string>> {
+  const prefixes: Record<string, string> = {};
+  const repo = await fs.realpath(repository.rootPath).catch(() => null);
+  if (!repo) return prefixes;
+  const watched = new Set(repository.watchedRootIds);
+  for (const entry of entries) {
+    if (!watched.has(entry.absolutePath)) continue;
+    const directory = entry.kind === "dir" ? entry.absolutePath : entry.parentDir;
+    const resolved = await fs.realpath(directory).catch(() => null);
+    if (!resolved) continue;
+    const offset = path.relative(repo, resolved);
+    if (path.isAbsolute(offset) || offset === ".." || offset.startsWith(`..${path.sep}`)) continue;
+    prefixes[entry.absolutePath] = offset ? `${offset.split(path.sep).join("/")}/` : "";
+  }
+  return prefixes;
+}
+
+export async function collectCommitFiles(repoRoot: string, sha: string): Promise<CommitFiles | null> {
+  const result = await safeGit(repoRoot, [
+    "show", "--format=", "--diff-merges=first-parent", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--end-of-options", sha,
+  ], { maxBuffer: 1024 * 1024 });
+  return result.ok ? parseCommitFiles(result.stdout) : null;
+}
+
+// `added TAB removed TAB path NUL`; a rename leaves the path empty and has its
+// old and its new one as two records after it. A binary file counts "-".
+export function parseCommitFiles(numstat: string): CommitFiles {
+  const records = numstat.split("\0");
+  const files: CommitFile[] = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const [added = "", removed = "", ...rest] = records[index]!.replace(/^\n+/, "").split("\t");
+    if (rest.length === 0) continue;
+    let path = rest.join("\t");
+    if (!path) path = records[index += 2] ?? "";
+    if (path) files.push({ path, lines: added === "-" ? null : { added: Number(added), removed: Number(removed) } });
+  }
+  return { files: files.slice(0, MAX_COMMIT_FILES), total: files.length };
 }

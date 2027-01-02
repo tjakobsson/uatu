@@ -33,8 +33,8 @@ The standard workspace contains only the E2E sample README/files. Model names, c
 Overview/configuration/question use the scripted chat-service fixture so all model metadata can be selected without inference. The other chat captures run the production adapter/provider against the local scripted OpenCode 2.x HTTP server. Side-reader responses use deterministic Markdown (the desktop request completes against the native fixture first; mobile is browser-stubbed). Desktop gallery widens the actual chat split to demonstrate its container-based single-line density. Screenshots show rendered application states, not mock HTML.
 
 Worker effort is OpenCode execution-reported metadata, not a downstream-provider
-behavior guarantee or the parent's configured reasoning choice. A dash has an
-accessible “not reported” label. Cost uses the child's authoritative native
+behavior guarantee or the parent's configured reasoning choice. What is not
+reported has an empty place with an accessible “not reported” label. Cost uses the child's authoritative native
 `SessionInfo.cost` / `session.usage.updated.cost` cumulative USD snapshots, including
 compaction and reverted spend, not latest-call prices or message sums. Parent and
 descendant totals are not added. A reported zero shows as a dash labeled “No price

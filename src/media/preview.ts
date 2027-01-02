@@ -1,7 +1,7 @@
 import type { DocumentMeta } from "../shared/types";
 import { mediaUrl } from "../shared/media";
 import { mediaPlayer, mediaSource } from "./controller";
-import { clearPreviewType, previewPathElement, previewTitleElement, setPreviewBase } from "../preview/header";
+import { clearPreviewType, setFileHeading, setPreviewBase } from "../preview/header";
 import { hideViewToggle } from "../preview/view-mode";
 import { mountLayoutToolbar } from "../preview/layout";
 import { refreshOutline } from "../preview/outline";
@@ -24,8 +24,7 @@ export function releaseMediaPreview(): void {
 export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): void {
   releaseMediaPreview();
   const preview = document.querySelector<HTMLElement>("#preview")!;
-  previewTitleElement.textContent = doc.name;
-  previewPathElement.textContent = doc.relativePath;
+  setFileHeading(doc.name, doc.relativePath);
   setPreviewBase(doc.relativePath); clearPreviewType(); hideViewToggle(); mountLayoutToolbar(false); refreshOutline(null);
   preview.classList.remove("empty", "is-split", "is-split-h", "is-split-v");
   const card = document.createElement("section"); card.className = "media-preview";

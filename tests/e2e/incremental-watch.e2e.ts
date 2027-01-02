@@ -4,6 +4,7 @@ import { workspacePath } from "./config";
 import { recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { openTreeFile, revealTreeRow } from "./tree-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.afterEach(async ({ page, request }) => { await page.close(); await request.post("/__e2e/reset"); });
 
@@ -36,9 +37,9 @@ test("a multi-file batch refreshes the selected file and all its representations
   await fs.writeFile(workspacePath("guides/setup.md"), "# Setup\n\nAnother file saved last.\n");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
   await expect(page).toHaveURL(/\/README\.md$/);
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(page.locator("#preview")).toContainText("Fresh pinned bytes after a multi-file save.");
 });
 
@@ -82,6 +83,14 @@ test("manual navigation cancels a deferred Follow catch-up", async ({ page, requ
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
 });
 
+test("a failed file list is not shown as one still loading", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { failDiscovery: true, nativeWatch: true } });
+  await page.goto("/");
+  await expect(page.locator("#index-status")).toContainText("Indexing failed");
+  await expect(page.locator("#preview-title")).toHaveText("No document selected");
+  await expect(page.locator("#preview")).not.toHaveAttribute("aria-busy", "true");
+});
+
 test("failed discovery has an actionable recovery without restarting the workspace", async ({ page, request }, info) => {
   await request.post("/__e2e/reset", { data: { failDiscovery: true, nativeWatch: true } });
   await page.goto("/indexing-gate.unknown");
@@ -123,7 +132,7 @@ test("held Git provenance does not block fresh content or overwrite a newer sele
     await openTreeFile(page, "guides/setup.md");
     await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
     await expect(page.locator("#file-facts-strip")).toContainText("Uatu Test");
-    await expect(page.locator("#file-facts-strip")).not.toContainText(/Git (pending|refreshing)/);
+    await expect(page.locator("#file-facts-strip")).not.toContainText(/(Reading|Refreshing) Git/);
     const facts = await page.locator("#file-facts-strip").textContent();
     release.resolve();
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -149,7 +158,7 @@ test("a late split-pane response cannot restore the previous file revision", asy
   try {
     await page.goto("/README.md");
     await expect(page.locator("#preview")).toContainText("OLD-SPLIT-MARKER");
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await chooseLayout(page, "split-h");
     await expect.poll(() => held).toBe(true);
     await fs.writeFile(workspacePath("README.md"), "# After\n\nNEW-SPLIT-MARKER\n");
     await expect.poll(() => page.locator("#preview").textContent().then(text => text?.split("NEW-SPLIT-MARKER").length)).toBe(3);

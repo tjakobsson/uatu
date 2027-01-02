@@ -102,7 +102,7 @@ async function awaitLazyObservation(page: Page): Promise<void> {
     .toBe(0);
 }
 
-test.describe("lazy rendering where the page scrolls", () => {
+test.describe("lazy rendering in every layout", () => {
   // Regression for #186. The observer used to derive its own root by walking
   // up for a computed overflow of `auto`, which selects `<body>` in every
   // page-scrolling layout — and `<body>` is a `height: 100%` box pinned to the
@@ -147,12 +147,11 @@ test.describe("lazy rendering where the page scrolls", () => {
     });
   });
 
-  test.describe("≤900px stacked layout", () => {
-    // Desktop mode, narrow window — the released layout that scrolls the page
-    // through the same `body { overflow: auto }` rule as touch mode.
+  test.describe("narrow desktop window", () => {
+    // Desktop mode at the drawer's width: the preview shell stays the scroller.
     test.use({ viewport: { width: 800, height: 800 }, hasTouch: false, isMobile: false });
 
-    test("renders every diagram on scroll in the stacked layout", async ({ page, request }) => {
+    test("renders every diagram on scroll", async ({ page, request }) => {
       await request.post("/__e2e/reset", {
         data: { dirty: { "many-diagrams.md": manyDiagramsDoc(DIAGRAMS) } },
       });
@@ -161,6 +160,7 @@ test.describe("lazy rendering where the page scrolls", () => {
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
 
+      await page.locator("#sidebar-expand").click();
       await openTreeFile(page, "many-diagrams.md");
       await expect(page.locator("#preview-title")).toHaveText("Many Diagrams");
       await expect(page.locator("#preview .mermaid")).toHaveCount(DIAGRAMS);
@@ -168,20 +168,16 @@ test.describe("lazy rendering where the page scrolls", () => {
         .poll(async () => page.locator("#preview .mermaid.mermaid-pending").count())
         .toBeGreaterThan(0);
 
-      await expectPageSweepRendersAll(page, DIAGRAMS);
+      await expectAllDiagramsRendered(page, DIAGRAMS);
     });
   });
 
-  test.describe("crossing the stacked breakpoint by resize", () => {
-    // Desktop mode throughout — no UI-mode event fires here at all. Crossing
-    // 900px restyles `.preview-shell` from a scroller to `overflow: visible;
-    // height: auto`, so a stale observer still rooted at the shell sees a box
-    // that now spans the whole document and reports every pending diagram as
-    // intersecting at once. Measured before the fix: 2 of 12 rendered wide,
-    // all 12 immediately after the resize.
+  test.describe("narrowing a desktop window past 900px", () => {
+    // Desktop mode throughout. The shell scrolls at every width, so narrowing
+    // must neither render the off-screen batch at once nor strand it.
     test.use({ viewport: { width: 1200, height: 800 }, hasTouch: false, isMobile: false });
 
-    test("a resize across 900px re-roots observation instead of dumping the batch", async ({
+    test("off-screen diagrams stay lazy, and still render on scroll", async ({
       page,
       request,
     }) => {
@@ -201,24 +197,18 @@ test.describe("lazy rendering where the page scrolls", () => {
       expect(pendingWide).toBeGreaterThan(0);
 
       await page.setViewportSize({ width: 800, height: 800 });
-      // The shell has genuinely stopped scrolling — this is the condition that
-      // makes a stale root dangerous, so assert it rather than assume it.
       await expect
         .poll(async () =>
           page.evaluate(
             () => getComputedStyle(document.querySelector(".preview-shell")!).overflowY,
           ),
         )
-        .toBe("visible");
-      // The rebuilt observer has fired and rendered what it should; a stale
-      // observer would have fired its batch in the same step.
+        .toBe("auto");
       await awaitLazyObservation(page);
 
       expect(await page.locator("#preview .mermaid.mermaid-pending").count()).toBeGreaterThan(0);
 
-      // Still lazy AND still reachable: the rebuilt root is the viewport, so
-      // scrolling the page renders the rest.
-      await expectPageSweepRendersAll(page, DIAGRAMS);
+      await expectAllDiagramsRendered(page, DIAGRAMS);
     });
   });
 
@@ -347,6 +337,54 @@ test.describe("desktop layout", () => {
     await expect(bottom.locator("svg")).toBeVisible();
     await expect(bottom).not.toHaveClass(/mermaid-pending/);
     await expect(bottom.locator("button.mermaid-trigger")).toBeVisible();
+  });
+
+  test("a diagram is drawn before the reader gets to it, and its slot keeps its size the next time", async ({ page, request }) => {
+    const filler = (name: string) => Array.from({ length: 45 }, (_, index) => `${name} ${index}.`);
+    const chart = "graph TD; A-->B; B-->C; C-->D; D-->E;";
+    await request.post("/__e2e/reset", { data: { extras: { "ahead.md": ["# Ahead", ...filler("Before"), `\`\`\`mermaid\n${chart}\n\`\`\``, ...filler("After")].join("\n\n") } } });
+    // The slot's heights, from its first frame to its last.
+    await page.addInitScript(() => {
+      const heights: number[] = [];
+      Object.assign(window, { slotHeights: heights });
+      const look = () => {
+        const height = document.querySelector<HTMLElement>("#preview .mermaid")?.offsetHeight;
+        if (height && heights.at(-1) !== height) heights.push(height);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await page.goto("/ahead.md");
+    const diagram = page.locator("#preview .mermaid");
+    // Two windows below, with no scroll at all.
+    expect(await diagram.evaluate(slot => slot.getBoundingClientRect().top)).toBeGreaterThan(1.5 * page.viewportSize()!.height);
+    await expect(diagram.locator("svg").first()).toBeAttached();
+    const heights = () => page.evaluate(() => (window as unknown as { slotHeights: number[] }).slotHeights);
+    const drawn = await diagram.evaluate(slot => (slot as HTMLElement).offsetHeight);
+    expect(drawn).toBeGreaterThan(250);
+    await expect.poll(async () => (await heights()).at(-1)).toBe(drawn);
+    expect((await heights())[0]).toBeLessThan(drawn);
+
+    await page.reload();
+    await expect(diagram.locator("svg").first()).toBeAttached();
+    expect((await heights()).every(height => Math.abs(height - drawn) <= 1)).toBe(true);
+  });
+
+  test("a diagram drawn above the reader leaves them where they were", async ({ page, request }) => {
+    const filler = (name: string) => Array.from({ length: 60 }, (_, index) => `${name} ${index}.`);
+    await request.post("/__e2e/reset", { data: { extras: { "above.md": ["# Above", ...filler("Before"), "```mermaid\ngraph TD; A-->B; B-->C; C-->D; D-->E;\n```", ...filler("After")].join("\n\n") } } });
+    // The library arrives when the test says so.
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/assets/mermaid.min.js", async route => { await held; await route.continue(); });
+    await page.goto("/above.md");
+    const line = page.locator("#preview p", { hasText: "After 30." });
+    await line.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    await expect(page.locator("#preview .mermaid.mermaid-pending")).toHaveCount(1);
+    const before = (await line.boundingBox())!.y;
+    release();
+    await expect(page.locator("#preview .mermaid svg").first()).toBeAttached();
+    expect(Math.abs((await line.boundingBox())!.y - before)).toBeLessThan(2);
   });
 
   test("renders GFM content and Mermaid diagrams", async ({ page }) => {

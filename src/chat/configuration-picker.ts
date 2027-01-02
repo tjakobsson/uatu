@@ -1,4 +1,5 @@
 import { onUiModeChange, uiMode, type UiMode } from "../shell/ui-mode";
+import { attachOverflowCue, syncOverflowCue } from "../shared/overflow-cue";
 import { layoutViewportSize, mayBeTyping, pageMagnification, screenViewportFrom } from "../shared/visual-viewport";
 import { loginActionElement, type LoginAction } from "./login-action";
 import type {
@@ -42,8 +43,9 @@ export function groupChatModels(models: ChatModel[]): ModelGroup[] {
   return [...groups.values()];
 }
 
-export function modelIdentityLabel(model: ChatModel): string {
-  const detail = model.detail ?? `${model.provider} · ${model.selection.providerId}/${model.selection.modelId}`;
+/** `grouped`: for a row under its provider's heading, which need not repeat the provider. */
+export function modelIdentityLabel(model: ChatModel, grouped = false): string {
+  const detail = model.detail ?? (grouped ? model.selection.modelId : `${model.provider} · ${model.selection.providerId}/${model.selection.modelId}`);
   if (!model.contextWindow) return detail;
   if (model.contextLimit === undefined) return `${detail} · Limit unavailable`;
   if (detail.includes("estimated context")) return detail;
@@ -51,8 +53,33 @@ export function modelIdentityLabel(model: ChatModel): string {
   return `${detail} · ${label}: ${model.contextLimit.toLocaleString()} tokens`;
 }
 
+// Mode and reasoning share a row, where a longer label would lose its end.
+const AGENT_DECIDES = "Agent decides";
+
 export function agentControlledModelLabel(agentName?: string): string {
   return `Let ${agentName || "the agent"} choose`;
+}
+
+/** What the composer says for {@link agentControlledModelLabel}: its header names the agent already. */
+export const AUTO_MODEL_LABEL = "Auto";
+
+/**
+ * Touch's one-line summary of [model, mode, reasoning, scope]. The parts after
+ * the model drop out, last first, where the line is too narrow, and only then
+ * is the model's name shortened (styles.css, .chat-inline-configuration).
+ */
+export function renderInlineConfiguration(element: HTMLElement, [model = "", ...rest]: string[]): void {
+  const parts = rest.filter(Boolean);
+  const text = [model, ...parts].filter(Boolean).join(" · ");
+  if (element.textContent === text) return;
+  const part = (className: string, content: string) => {
+    const span = element.ownerDocument.createElement("span");
+    span.className = className;
+    span.textContent = content;
+    return span;
+  };
+  element.replaceChildren(...model ? [part("chat-inline-model", model)] : [],
+    ...parts.map((value, index) => part("chat-inline-part", model || index ? ` · ${value}` : value)));
 }
 
 export function modelResultCountLabel(count: number): string {
@@ -82,8 +109,12 @@ export type PickerGeometryInput = {
   surfacePadding?: { top: number; right: number; left: number };
   trigger: Rect;
   layoutHeight: number;
+  /** The root's text size, which the dialog's own heights follow. */
+  rootFontSize?: number;
   visualTop: number;
   visualHeight: number;
+  /** The bar along the screen's bottom edge, if one shows. A sheet that stands on it covers it. */
+  bottomBar?: Pick<Rect, "top" | "bottom">;
 };
 
 export type PickerGeometry = {
@@ -92,11 +123,16 @@ export type PickerGeometry = {
   width: number;
   bottom: number;
   maxHeight: number;
+  /** The touch sheet reaches the screen's bottom edge, and with it the device's inset there. */
+  coversBar?: boolean;
 };
 
 const DIALOG_GAP = 8;
 const DESKTOP_WIDTH = 420;
-const DESKTOP_MAX_HEIGHT = 480;
+const DESKTOP_MAX_REM = 30;
+// The search, the footer and about three models. A Chat too short for that, as
+// beside a tall terminal, does not bound the dialog: it stands on the window.
+const DESKTOP_MIN_REM = 26;
 
 export function chatConfigurationPickerGeometry(input: PickerGeometryInput): PickerGeometry {
   const surfaceLeft = Math.max(0, input.surface.left);
@@ -107,13 +143,16 @@ export function chatConfigurationPickerGeometry(input: PickerGeometryInput): Pic
     const contentRight = Math.max(contentLeft, surfaceRight - Math.max(0, padding.right));
     const visualBottom = input.visualTop + input.visualHeight;
     const usableTop = Math.max(input.visualTop, input.surface.top + Math.max(0, padding.top));
-    const usableBottom = Math.max(usableTop, Math.min(visualBottom, input.surface.bottom));
+    const bar = input.bottomBar;
+    const coversBar = bar !== undefined && bar.bottom > bar.top && Math.abs(bar.top - input.surface.bottom) <= 2 && bar.bottom <= visualBottom + 1;
+    const usableBottom = Math.max(usableTop, Math.min(visualBottom, coversBar ? bar.bottom : input.surface.bottom));
     return {
       presentation: "touch",
       left: contentLeft,
       width: contentRight - contentLeft,
       bottom: Math.max(0, input.layoutHeight - usableBottom),
       maxHeight: Math.max(0, usableBottom - usableTop),
+      ...(coversBar ? { coversBar } : {}),
     };
   }
 
@@ -121,13 +160,13 @@ export function chatConfigurationPickerGeometry(input: PickerGeometryInput): Pic
   const minimumLeft = surfaceLeft + DIALOG_GAP;
   const maximumLeft = Math.max(minimumLeft, surfaceRight - DIALOG_GAP - width);
   const left = Math.min(maximumLeft, Math.max(minimumLeft, input.trigger.right - width));
-  return {
-    presentation: "desktop",
-    left,
-    width,
-    bottom: Math.max(0, input.layoutHeight - input.trigger.top + DIALOG_GAP),
-    maxHeight: Math.min(DESKTOP_MAX_HEIGHT, Math.max(0, input.trigger.top - input.surface.top - DIALOG_GAP * 2)),
-  };
+  const rem = input.rootFontSize ?? 16;
+  const above = input.trigger.top - input.surface.top - DIALOG_GAP * 2;
+  const room = above >= DESKTOP_MIN_REM * rem ? above : Math.max(0, input.layoutHeight - DIALOG_GAP * 2);
+  const maxHeight = Math.min(DESKTOP_MAX_REM * rem, room);
+  // On the control, or lower where the window's top would cut it.
+  const bottom = Math.min(input.layoutHeight - input.trigger.top + DIALOG_GAP, input.layoutHeight - DIALOG_GAP - maxHeight);
+  return { presentation: "desktop", left, width, bottom: Math.max(0, bottom), maxHeight };
 }
 
 export type ChatConfigurationPickerState = {
@@ -135,6 +174,9 @@ export type ChatConfigurationPickerState = {
   models: ChatModel[];
   modes: ChatMode[];
   configuration: ConversationConfiguration;
+  // What the conversation already runs. Such a value stays with it: a prompt
+  // that names none keeps it, so the agent cannot be left to choose again.
+  effective?: ConversationConfiguration;
   // What an empty model list says instead of "No models are available":
   // why it is empty, and how to fix it.
   emptyNotice?: { message: string; action?: LoginAction };
@@ -150,6 +192,8 @@ export type ChatConfigurationPickerElements = {
   resultStatus: HTMLElement;
   empty: HTMLElement;
   done: HTMLButtonElement;
+  /** The touch tab bar. */
+  bottomBar?: HTMLElement;
   modeSection?: HTMLElement;
   modeSelect?: HTMLSelectElement;
   variantSection?: HTMLElement;
@@ -222,6 +266,7 @@ export function createChatConfigurationPicker(
   callbacks: ChatConfigurationPickerCallbacks,
   options: ChatConfigurationPickerOptions = {},
 ): ChatConfigurationPickerController {
+  attachOverflowCue([elements.models]);
   const browser = typeof window === "undefined" ? null : window;
   const environment: PickerEnvironment = {
     mode: options.environment?.mode ?? uiMode,
@@ -258,7 +303,7 @@ export function createChatConfigurationPicker(
 
   const makeModelRow = (
     primary: string,
-    secondary: string,
+    secondary: string | { shown: string; spoken: string },
     value: string,
     selected: boolean,
     disabled: boolean,
@@ -277,7 +322,7 @@ export function createChatConfigurationPicker(
     name.textContent = primary;
     const identity = button.ownerDocument.createElement("span");
     identity.className = "chat-configuration-model-identity";
-    identity.textContent = secondary;
+    identity.textContent = typeof secondary === "string" ? secondary : secondary.shown;
     button.append(name, identity);
     if (selected) {
       const marker = button.ownerDocument.createElement("span");
@@ -285,7 +330,7 @@ export function createChatConfigurationPicker(
       marker.textContent = "Selected";
       button.append(marker);
     }
-    button.setAttribute("aria-label", [primary, secondary, selected ? "selected" : ""].filter(Boolean).join(", "));
+    button.setAttribute("aria-label", [primary, typeof secondary === "string" ? secondary : secondary.spoken, selected ? "selected" : ""].filter(Boolean).join(", "));
     if (title) button.title = title;
     if (title) button.title = title;
     if (onSelect) button.addEventListener("click", onSelect);
@@ -336,10 +381,8 @@ export function createChatConfigurationPicker(
       input.removeAttribute("aria-invalid");
       const selection: ModelSelection = { providerId: typedProviderId(), modelId };
       const changed = !sameModel(state.configuration.model, selection);
-      const hadVariant = changed && state.configuration.variant !== undefined;
       state = { ...state, configuration: { ...state.configuration, model: selection, variant: changed ? undefined : state.configuration.variant } };
       callbacks.onModel(selection);
-      if (hadVariant) callbacks.onVariant(undefined);
       input.value = "";
       renderModels();
     });
@@ -354,7 +397,7 @@ export function createChatConfigurationPicker(
       elements.modeSelect.replaceChildren();
       if (modeAvailable) {
         const defaultMode = state.modes.find(mode => mode.default);
-        if (!state.configuration.mode && !defaultMode) addOption(elements.modeSelect, `Let ${state.agent?.name || "the agent"} choose`, "");
+        if (!defaultMode && (!state.configuration.mode || !state.effective?.mode)) addOption(elements.modeSelect, AGENT_DECIDES, "");
         for (const mode of state.modes) {
           const option = addOption(elements.modeSelect, configurationOptionLabel(mode.name), mode.name);
           if (mode.description) option.title = mode.description;
@@ -378,7 +421,8 @@ export function createChatConfigurationPicker(
     if (elements.variantSelect) {
       elements.variantSelect.replaceChildren();
       if (variantAvailable) {
-        if (!state.configuration.variant) addOption(elements.variantSelect, `Let ${state.agent?.name || "the agent"} choose reasoning`, "");
+        const kept = state.effective?.variant && sameModel(state.configuration.model, state.effective.model);
+        if (!state.configuration.variant || !kept) addOption(elements.variantSelect, AGENT_DECIDES, "");
         for (const variant of variants) addOption(elements.variantSelect, configurationOptionLabel(variant), variant);
         const selectedVariant = state.configuration.variant;
         if (selectedVariant && !variants.includes(selectedVariant)) {
@@ -389,7 +433,22 @@ export function createChatConfigurationPicker(
     }
   };
 
+  // Rows are rebuilt on every change; the one that held focus gets it back.
   const renderModels = (): void => {
+    const active = elements.dialog.ownerDocument.activeElement as HTMLElement | null;
+    const focused = active && elements.models.contains(active) ? active.dataset.modelValue : undefined;
+    const top = elements.models.scrollTop;
+    renderModelRows();
+    if (focused === undefined) return;
+    elements.models.scrollTop = top;
+    const row = selectableRows().find(candidate => candidate.dataset.modelValue === focused);
+    if (!row) return;
+    for (const candidate of selectableRows()) candidate.tabIndex = candidate === row ? 0 : -1;
+    activeModelValue = focused;
+    row.focus({ preventScroll: true });
+  };
+
+  const renderModelRows = (): void => {
     const modelAvailable = declares(state, "models");
     setSectionVisible(elements.modelsSection, modelAvailable);
     elements.models.replaceChildren();
@@ -420,14 +479,25 @@ export function createChatConfigurationPicker(
             renderModels();
           },
         ));
-      } else if (!selected) {
+      } else if (!state.effective?.model || !selected) {
         elements.models.append(makeModelRow(
           agentControlledModelLabel(state.agent?.name),
-          "Agent-controlled model",
+          "Auto · agent-controlled model",
           "",
-          true,
+          !selected,
           false,
+          () => {
+            state = { ...state, configuration: { ...state.configuration, model: undefined, variant: undefined } };
+            callbacks.onModel(undefined);
+            renderModels();
+          },
         ));
+      } else if (state.models.length > 0) {
+        // Where the row would be: why it is not offered.
+        const note = elements.dialog.ownerDocument.createElement("p");
+        note.className = "chat-configuration-note";
+        note.textContent = `To let ${state.agent?.name ?? "the agent"} choose, start a new conversation.`;
+        elements.models.append(note);
       }
     }
 
@@ -456,14 +526,13 @@ export function createChatConfigurationPicker(
         const value = `${model.selection.providerId}/${model.selection.modelId}`;
         section.append(makeModelRow(
           model.name,
-          modelIdentityLabel(model),
+          { shown: modelIdentityLabel(model, true), spoken: modelIdentityLabel(model) },
           value,
           sameModel(model.selection, selected),
           false,
           () => {
             const changed = !sameModel(state.configuration.model, model.selection);
-            const hadVariant = changed && state.configuration.variant !== undefined;
-            state = {
+                  state = {
               ...state,
               configuration: {
                 ...state.configuration,
@@ -472,7 +541,6 @@ export function createChatConfigurationPicker(
               },
             };
             callbacks.onModel(model.selection);
-            if (hadVariant) callbacks.onVariant(undefined);
             renderModels();
           },
           model.resolvesTo ? `${model.selection.providerId}/${model.selection.modelId} → ${model.resolvesTo.modelId}` : `${model.selection.providerId}/${model.selection.modelId}`,
@@ -507,6 +575,7 @@ export function createChatConfigurationPicker(
     rows.forEach((row, index) => { row.tabIndex = index === Math.max(0, activeIndex) ? 0 : -1; });
     activeModelValue = rows[Math.max(0, activeIndex)]?.dataset.modelValue ?? "";
     renderFooter();
+    syncOverflowCue(elements.models);
   };
 
   const applyGeometry = (): void => {
@@ -536,14 +605,19 @@ export function createChatConfigurationPicker(
       },
       trigger: elements.trigger.getBoundingClientRect(),
       layoutHeight,
+      rootFontSize: surfaceStyle ? px(getComputedStyle(document.documentElement).fontSize) || 16 : 16,
       visualTop: screen.top,
       visualHeight: screen.height,
+      bottomBar: elements.bottomBar?.getBoundingClientRect(),
     });
     elements.dialog.dataset.presentation = geometry.presentation;
     elements.dialog.style.setProperty("--chat-configuration-left", `${geometry.left}px`);
     elements.dialog.style.setProperty("--chat-configuration-width", `${geometry.width}px`);
     elements.dialog.style.setProperty("--chat-configuration-bottom", `${geometry.bottom}px`);
     elements.dialog.style.setProperty("--chat-configuration-max-height", `${geometry.maxHeight}px`);
+    elements.dialog.style.setProperty("--chat-configuration-inset-bottom", geometry.coversBar ? "var(--usable-bottom)" : "0px");
+    elements.dialog.toggleAttribute("data-covers-bar", geometry.coversBar === true);
+    syncOverflowCue(elements.models);
   };
 
   const finishClose = (): void => {
@@ -551,6 +625,7 @@ export function createChatConfigurationPicker(
     open = false;
     elements.search.value = "";
     activeModelValue = "";
+    elements.dialog.style.removeProperty("--chat-configuration-held-height");
     elements.trigger.setAttribute("aria-expanded", "false");
     renderModels();
     // Focus goes back to the trigger only if it has nowhere else to be. The
@@ -600,6 +675,11 @@ export function createChatConfigurationPicker(
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       focusRow(event.key === "ArrowDown" ? 0 : selectableRows().length - 1);
+    } else if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      if (!elements.search.value.trim() || selectableRows().length === 0) return;
+      focusRow(0);
+      selectableRows()[0]!.click();
     }
   };
 
@@ -624,7 +704,15 @@ export function createChatConfigurationPicker(
   const onBackdropClick = (event: MouseEvent): void => {
     if (event.target === elements.dialog) close();
   };
-  const onSearch = (): void => { activeModelValue = ""; renderModels(); };
+  const onSearch = (): void => {
+    // The dialog stands on its bottom edge: fewer matches must not move the
+    // field being typed in, so it keeps the height it had.
+    if (!elements.dialog.style.getPropertyValue("--chat-configuration-held-height")) {
+      elements.dialog.style.setProperty("--chat-configuration-held-height", `${elements.dialog.clientHeight}px`);
+    }
+    activeModelValue = "";
+    renderModels();
+  };
   const onMode = (): void => {
     const mode = selectedValue(elements.modeSelect);
     if (mode && !state.modes.some(candidate => candidate.name === mode)) return;

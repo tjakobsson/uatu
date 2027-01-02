@@ -48,7 +48,7 @@ for (const engine of ["chromium", "webkit"] as const) {
     await expect(page.locator("#document-count")).toHaveAttribute("aria-label", "1 file");
     await expect(page.locator("#document-count")).toHaveAccessibleName("1 file");
     await expect(page.locator("#recent-files button")).toHaveCount(1);
-    await expect(recentRow(page, "guides/setup.md")).toHaveAccessibleName(/last written .*T/);
+    await expect(recentRow(page, "guides/setup.md")).toHaveAccessibleName(/written .+ ago/);
     await page.locator("#files-pane-filter-all").click();
     await expect(treeRow(page, "guides/setup.md")).toBeVisible();
     await expect(page.locator("#document-count")).toHaveText("1");
@@ -126,14 +126,16 @@ for (const engine of ["chromium", "webkit"] as const) {
     await browser.close();
   });
 
-  test(`${engine}: Changed query counts eligible files and the temporary active inclusion`, async ({ launchBrowser, serverPort, request }) => {
+  test(`${engine}: Changed query counts changed files only, not the temporary active inclusion`, async ({ launchBrowser, serverPort, request }) => {
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL: `http://127.0.0.1:${serverPort}` });
     await boot(page, request, true);
     await page.locator("#files-query").fill("setup.md");
     await treeRow(page, "guides/setup.md").click();
     await page.locator("#files-pane-filter-changed").click();
-    await expect(page.locator("#document-count")).toHaveText("1");
+    // setup.md has not changed: it stays listed because it is open.
+    await expect(page.locator("#document-count")).toHaveText("0");
+    await expect(page.locator("#tree-empty-message")).toContainText("No changed files match “setup.md”.");
     await expect(treeRow(page, "guides/setup.md")).toBeVisible();
     await page.locator("#files-query").fill("not-a-file");
     await expect(page.locator("#document-count")).toHaveAttribute("aria-label", "0 files");
@@ -190,20 +192,22 @@ for (const engine of ["chromium", "webkit"] as const) {
     await expect.poll(() => page.evaluate(() => (window as any).__recentWrites["guides/setup.md"] ?? 0)).toBeCloseTo(written.getTime(), -1);
     await page.locator("#files-query").fill("setup");
     await expect(treeRow(page, "guides/setup.md")).toBeVisible();
-    await expect(page.locator('#tree [title^="Latest write."]')).toBeAttached();
+    // Not the newest of all files, so its age carries no latest-write mark.
+    const age = page.locator('#tree [title^="Written "]');
+    await expect(age).toBeAttached();
     const requests: string[] = [];
     page.on("request", req => { if (/\/api\/(document|media|state|search)(?:\?|$)/.test(req.url())) requests.push(req.url()); });
     await page.clock.fastForward(30000);
-    await expect(page.locator('#tree [title^="Latest write."]')).toHaveText(/1m/);
+    await expect(age).toHaveText(/1m/);
     await page.locator("#files-pane-filter-recent").click();
     await expect(recentRow(page, "guides/setup.md").locator("time")).toHaveText("1m");
     await page.clock.fastForward(86400000);
     await expect(recentRow(page, "guides/setup.md").locator("time")).toHaveText("1d");
     await page.locator("#files-pane-filter-all").click();
-    await expect(page.locator('#tree [title^="Latest write."]')).toHaveText("◷");
+    await expect(age).toHaveCount(0);
     await page.locator("#files-query").fill("does not exist");
     await expect(page.locator("#document-count")).toHaveText("0");
-    await expect(page.locator("#tree-empty-message")).toHaveText("No matching files.");
+    await expect(page.locator("#tree-empty-message")).toHaveText("No files match “does not exist”. Search in files instead");
     await page.locator("#files-query-clear").click();
     expect(requests).toEqual([]);
     await browser.close();
@@ -241,7 +245,7 @@ for (const engine of ["chromium", "webkit"] as const) {
 
     // A phone-width window switched to touch layout with the mode toggle.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("#ui-mode-toggle").click();
+    await page.locator("#rail-ui-mode-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await page.locator('[data-tab="files"]').click();
     await expect(recentRow(page, "README.md")).toBeVisible();
@@ -272,3 +276,33 @@ for (const engine of ["chromium", "webkit"] as const) {
     await browser.close();
   });
 }
+
+test("a Recent row has the icon, Git letter and colours of its row in All", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { follow: false, git: true, dirty: { "guides/setup.md": "# Setup\n\nEdited.\n" } } });
+  await page.goto("/");
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await treeRow(page, "guides/").click();
+  const inTree = treeRow(page, "guides/setup.md");
+  await inTree.click();
+  await expect(inTree.locator('[data-item-section="git"]')).toHaveText("M");
+  await page.mouse.move(0, 0);
+  const tree = await inTree.evaluate(row => ({
+    background: getComputedStyle(row).backgroundColor,
+    letter: getComputedStyle(row.querySelector('[data-item-section="git"]')!).color,
+    icon: row.querySelector('[data-item-section="icon"] use')!.getAttribute("href"),
+  }));
+
+  await page.locator("#files-pane-filter-recent").click();
+  const open = recentRow(page, "guides/setup.md");
+  await expect(open).toHaveAttribute("aria-label", /modified/i);
+  await page.mouse.move(0, 0);
+  const recent = await open.evaluate(button => {
+    return {
+      background: getComputedStyle(button).backgroundColor,
+      letter: getComputedStyle(button.querySelector(".recent-file-status")!).color,
+      icon: button.querySelector("use")!.getAttribute("href"),
+      text: button.querySelector(".recent-file-status")!.textContent,
+    };
+  });
+  expect(recent).toEqual({ ...tree, text: "M" });
+});

@@ -4,10 +4,15 @@
 import {
   reobserveMermaidDiagrams,
   rerenderMermaidDiagrams,
+  setMermaidSettle,
   type MermaidThemeInputs,
 } from "../render/preview";
 import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
+import { keepReading } from "../shell/reading-anchor";
 import { onUiModeChange } from "../shell/ui-mode";
+
+// A diagram above the reader takes another height than its slot had.
+setMermaidSettle(keepReading);
 
 // Mermaid's stock "dark" theme is nearly grayscale. The "base" theme with
 // explicit variables echoes the light default's lavender/amber hues on
@@ -48,9 +53,8 @@ onColorSchemeChange(() => {
 // live observer stays bound to whatever region was effective at mount. Rebuild
 // it, for the diagrams that have not rendered yet.
 //
-// Two events move it, and both must be handled: switching UI mode swaps the
-// scroller outright, and crossing the ≤900px stacked breakpoint by resizing or
-// rotating in desktop mode does the same with no mode change to subscribe to.
+// Two events can move it: switching UI mode swaps the scroller outright, and a
+// resize can do the same with no mode change to subscribe to.
 // This is the same pair `outline.ts` subscribes to, for the same reason and
 // with the same no-op-unless-changed guard inside.
 //

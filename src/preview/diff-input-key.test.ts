@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ChangedFileSummary, RepositorySnapshot } from "../shared/types";
-import { diffInputKey } from "./diff-input-key";
+import { diffInputKey, listedChange } from "./diff-input-key";
 
 const file = (path: string, additions = 1): ChangedFileSummary => ({ path, oldPath: null, status: "M", additions, deletions: 0, hunks: 1 });
 
@@ -95,4 +95,13 @@ test("a single-file root finds the file's own change entry", () => {
     expect(keyOf([file("README.md")])).not.toBe(keyOf([{ ...file("README.md"), status: "D" }]));
     expect(keyOf([file("README.md")])).not.toBe(keyOf([]));
   }
+});
+
+test("the change list says whether a file has changes, or that it cannot say", () => {
+  const list = (documentId: string, snapshots: RepositorySnapshot[]) => listedChange(documentId, snapshots, "base");
+  expect(list(A, [repository()])).toBe("changed");
+  expect(list("/work/repo/docs/c.md", [repository()])).toBe("unchanged");
+  expect(list(A, [])).toBe("unknown");
+  expect(listedChange(A, [repository()], "last-commit")).toBe("unknown");
+  expect(list(A, [{ ...repository(), status: "non-git" } as RepositorySnapshot])).toBe("unchanged");
 });

@@ -37,7 +37,7 @@ A hub on your own machine takes four steps.
    uatu hub
    ```
 
-4. Open the URL, sign in, and choose **Add Folder**. The folder becomes a
+4. Open the URL, sign in, and choose **Add workspace**. The folder becomes a
    workspace, and its session opens at `/s/<workspace-id>/`.
 
 To reach the hub from other devices, give it a certificate
@@ -83,7 +83,7 @@ with an error.
   agents, unset that configuration, and use a credential assigned elsewhere.
   Restart a running workspace after changing its assignments.
 - **Signed-in users can browse the daemon user's filesystem.** The
-  dashboard's Add Folder browser lists directories so users can pick any
+  Add workspace page lists directories so users can pick any
   folder to serve. This adds nothing to the threat model — the embedded
   terminal already grants a full shell as the daemon user — but be aware
   that the login is the *only* boundary.
@@ -126,14 +126,16 @@ printf '%s' 'your-password-here' | uatu hub hash-password
 
 Paste the printed `$argon2id$…` string into `users[].passwordHash`.
 
-**Workspaces are folders you add**, anywhere on the machine: the dashboard's
-Add Folder pane is a directory browser (starting at the daemon user's home)
+**Workspaces are folders you add**, anywhere on the machine: the
+Add workspace page has a directory browser (starting at the daemon user's home)
 — drill to a folder and add it, and `git clone` checks out into whichever
-directory you have browsed to. There is no configured workspaces root; a
+directory you have browsed to; **Change folder** beside the destination takes
+you back to the browser. There is no configured workspaces root; a
 `workspacesDir` key in the config is rejected at startup (it existed only in
 pre-release edge builds — delete the key).
 
-Clone credentials are selected in the dashboard's clone panel. The Hub runs
+Clone credentials are selected under **More options** in Add workspace's clone
+section, once the Hub has a credential that fits the URL. The Hub runs
 Git in a dedicated pseudo-terminal and disables ambient Git/SSH askpass
 programs, credential helpers, and agent sockets for that clone. Select a
 compatible Hub credential or answer Git and OpenSSH prompts in the browser.
@@ -159,7 +161,7 @@ configuration change. Without this setting, normal use continues and the
 Notifications form explains that sender configuration is required.
 
 Each browser profile or Home Screen installation enrolls independently through
-**Notifications** in the Hub's Settings (a workspace reaches Settings through
+**Manage notifications** in the Hub's Settings (a workspace reaches Settings through
 its switcher). Users choose needs-answer and successful turn-completion
 alerts, and either **All workspaces** or a list of workspaces. All workspaces is
 a standing rule: a workspace registered later is covered from the moment the
@@ -628,9 +630,9 @@ tail -f /tmp/uatu-hub.log
 
 ## Day-2 notes
 
-- **Dashboard**: running sessions show live shell detail (count,
-  attached/detached, foreground process) — an agent chewing away in a
-  session is visible at a glance. Jump-in URLs and bookmarks are stable per
+- **Dashboard**: running workspaces show their terminals (how many are open or
+  running in the background, and what runs in each) and whether an agent is
+  **Working**. Jump-in URLs and bookmarks are stable per
   workspace.
 - **Losing connectivity is fine**: closing the iPad's lid, a train tunnel, a
   hub-reachability blip — terminal sessions detach and reattach with their
@@ -639,7 +641,10 @@ tail -f /tmp/uatu-hub.log
   must explicitly attach or take it over; saved last-active state never causes
   an automatic cross-client attachment.
 - **Stopping a session** from the dashboard terminates its shells — the
-  dashboard asks for confirmation naming the workspace.
+  dashboard asks for confirmation naming the workspace, and says when terminals
+  or running agents will be ended. On a phone, **Stop workspace** is in the
+  row's **More**. A row says **Needs your answer** while its agent waits for
+  you, and **Working** while one runs; select either to open that conversation.
 - **Login lockout**: five failed attempts per minute per address; wait a
   minute. Revoke a single device from the dashboard's Devices pane; rotate
   everyone's sessions by deleting `sessions.json` in the state dir.

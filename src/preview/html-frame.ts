@@ -462,11 +462,24 @@ if (ObserverClass) {
   }).observe(previewElement, { childList: true });
 }
 
+let htmlDocument = false;
+
+/** Whether an HTML file is shown, in any view: its buttons keep their places. */
+export function setHtmlDocument(shown: boolean): void {
+  if (htmlDocument === shown) return;
+  htmlDocument = shown;
+  syncControls();
+}
+
 function syncControls(): void {
   const frame = current;
-  for (const button of [externalToggle, scriptsToggle]) button.hidden = !frame;
+  // In place but unavailable in the file's other views, as the outline's button.
+  for (const button of [externalToggle, scriptsToggle, openTabButton]) {
+    button.hidden = !frame && !htmlDocument;
+    button.disabled = !frame;
+  }
   // A page outside the workspace has no page URL to open.
-  openTabButton.hidden = !frame || frame.outside;
+  if (frame?.outside) openTabButton.disabled = true;
   externalToggle.setAttribute("aria-pressed", String(frame?.prefs.external ?? false));
   scriptsToggle.setAttribute("aria-pressed", String(frame?.prefs.scriptsOff ?? false));
   externalToggle.title = frame?.prefs.external ? "External resources allowed (click to block)" : "Allow external resources";

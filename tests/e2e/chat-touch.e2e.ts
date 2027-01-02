@@ -180,7 +180,8 @@ test("four tabs preserve chat state and keyboard navigation", async ({ page, req
   await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
   await expect(page.locator("#touch-tab-bar .touch-tab-label")).toHaveText(["Files", "Preview", "Chat", "Terminal"]);
   await page.locator("#chat-input").fill("persistent touch draft");
-  await expect(page.locator("#touch-tab-bar")).toBeHidden();
+  // Typing without a software keyboard keeps the way to the other surfaces.
+  await expect(page.locator("#touch-tab-bar")).toBeVisible();
   await page.locator("#chat-input").blur();
   await expect(page.locator("#touch-tab-bar")).toBeVisible();
   for (const tab of ["files", "preview", "chat"] as const) {
@@ -243,11 +244,12 @@ test("composer stays flush with separate Send and Stop on a stable narrow action
   await page.locator("#chat-input").press("Enter");
   await expect(page.locator("#chat-input")).toHaveValue("Idle first line\n");
   await page.locator("#chat-input").fill("");
-  const idleActions = await page.locator("#chat-send-group").boundingBox();
+  const idleSend = await page.locator("#chat-send").boundingBox();
+  await expect(page.locator("#chat-stop")).toBeHidden();
   await control(request, { action: "status", conversationId: id, status: "running" });
   await expect(page.locator("#chat-stop")).toBeEnabled();
-  await expect(page.locator("#chat-send")).toHaveText("Send");
-  expect(await page.locator("#chat-send-group").boundingBox()).toEqual(idleActions);
+  await expect(page.locator("#chat-send")).toHaveText("Queue");
+  expect(await page.locator("#chat-send").boundingBox()).toEqual(idleSend);
   await page.locator("#chat-input").focus();
   await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
 
@@ -411,12 +413,14 @@ test("software-keyboard geometry keeps the composer in the visual viewport", asy
   await expect(page.locator("#chat-configuration-dialog")).toHaveAttribute("data-presentation", "touch");
   const closedKeyboardBounds = await page.evaluate(() => {
     const dialog = document.querySelector("#chat-configuration-dialog")!.getBoundingClientRect();
-    const surface = document.querySelector("#chat-surface")!.getBoundingClientRect();
     const tabs = document.querySelector("#touch-tab-bar")!.getBoundingClientRect();
-    return { dialogBottom: dialog.bottom, surfaceBottom: surface.bottom, tabTop: tabs.top };
+    return { dialogBottom: dialog.bottom, tabBottom: tabs.bottom };
   });
-  expect(closedKeyboardBounds.dialogBottom).toBeLessThanOrEqual(closedKeyboardBounds.surfaceBottom + 1);
-  expect(closedKeyboardBounds.dialogBottom).toBeLessThanOrEqual(closedKeyboardBounds.tabTop + 1);
+  // The switcher's sheet: over the tab bar, with a handle and a cross.
+  expect(closedKeyboardBounds.dialogBottom).toBeCloseTo(closedKeyboardBounds.tabBottom, 0);
+  await expect(page.locator(".chat-configuration-grab")).toBeVisible();
+  await expect(page.locator("#chat-configuration-done")).toHaveAccessibleName("Close");
+  await expect(page.locator("#chat-configuration-done svg")).toBeVisible();
   await page.locator("#chat-configuration-search").focus();
   await page.evaluate(() => {
     const viewport = window.visualViewport as VisualViewport & { height: number };
@@ -467,8 +471,8 @@ test("the surface recovers its height when the page returns with no viewport eve
   await installFakeVisualViewport(page);
   await boot(page, request, { items: messages("loaded", 12) });
   await page.locator("#chat-input").focus();
-  // Editing, so the bar contributes no inset: every `--chat-visual-height`
-  // below is the whole visual viewport, which is the tabBarInset = 0 assertion.
+  // Editing, so the bar contributes no inset: `--chat-visual-height` is the
+  // whole visual viewport until the keyboard is gone.
   await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
 
   await setVisualViewport(page, { height: 460 });
@@ -486,11 +490,15 @@ test("the surface recovers its height when the page returns with no viewport eve
 
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   // The resync applies across a frame and a settle timer, so this is polled.
-  await expect(page.locator("#chat-surface")).toHaveCSS("--chat-visual-height", "844px");
+  // With the keyboard gone the tab bar is back, and the surface ends at it.
+  await expect(page.locator("#touch-tab-bar")).toBeVisible();
+  const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+  expect(bar.y + bar.height).toBe(844);
+  await expect(page.locator("#chat-surface")).toHaveCSS("--chat-visual-height", `${bar.y}px`);
   await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard", "");
   await expect.poll(() => page.evaluate(() => {
     const composer = document.querySelector("#chat-composer")!.getBoundingClientRect();
-    return Math.round(composer.bottom - window.visualViewport!.height);
+    return Math.round(composer.bottom - document.querySelector("#touch-tab-bar")!.getBoundingClientRect().top);
   })).toBeLessThanOrEqual(1);
 });
 
@@ -786,6 +794,8 @@ test("the transcript holds still while an answer is typed", async ({ page, reque
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await expect(page.locator("html")).not.toHaveAttribute("data-chat-answering", "");
   await expect(page.locator("#chat-composer")).toBeVisible();
+  // The composer takes its height back first: a scroll without input in that same frame is the layout's.
+  await expect.poll(stillScrollTop(timeline)).toBe(true);
   await timeline.evaluate(element => { element.scrollTop = 0; element.dispatchEvent(new Event("scroll")); });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
   expect(await timeline.evaluate(element => element.scrollTop)).toBe(0);
@@ -853,7 +863,7 @@ for (const drilldown of [false, true]) {
         await control(request, { action: "removeItem", conversationId: owner, itemId: "question:resolve-focus" });
       } else {
         await card.locator(resolution === "answer" ? "[data-question-primary]" : "[data-question-reject]").tap();
-        await expect(card).toContainText(resolution === "answer" ? "Answered" : "Rejected");
+        await expect(card).toContainText(resolution === "answer" ? "Answered" : "Declined");
       }
       await expect(card.locator("[data-question-custom-input]")).toHaveCount(0);
       await expect(page.locator("html")).not.toHaveAttribute("data-chat-answering", "");
@@ -1234,8 +1244,8 @@ test("day separators and wrapped slash-command descriptions fit the touch layout
   // which shares the browser's zone.
   const now = new Date();
   const at = (offset: number, hour: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, hour, 0).getTime();
-  // Each prompt gets a full-width reply, so there is transcript text beside
-  // the pinned label.
+  // Each prompt gets a full-width reply, so there is transcript text beneath
+  // the pinned strip.
   const withReplies = (prompts: ConversationItem[]): ConversationItem[] => prompts.flatMap(prompt => [prompt, {
     id: `${prompt.id}-reply`, type: "assistant_message" as const, createdAt: prompt.createdAt, markdown: `Reply ${"to the prompt above, at full width ".repeat(3)}`,
   }]);
@@ -1246,8 +1256,8 @@ test("day separators and wrapped slash-command descriptions fit the touch layout
   await boot(page, request, { items });
   const separators = page.locator("#chat-items > .chat-day-separator");
   await expect(separators).toHaveText(["Yesterday", "Today"]);
-  // Yesterday pinned over one of its replies: only the label covers it; the
-  // reply shows and takes taps on either side of the label.
+  // Yesterday pinned over one of its replies: the strip hides what is beneath
+  // it, so no line of text shows beside the label.
   await page.locator('[data-chat-item-id="message:yesterday-3-reply"]').evaluate(element => {
     const timeline = element.closest<HTMLElement>(".chat-timeline")!;
     timeline.scrollTop += element.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 2;
@@ -1257,15 +1267,15 @@ test("day separators and wrapped slash-command descriptions fit the touch layout
     const row = element.getBoundingClientRect();
     const label = element.querySelector("time")!.getBoundingClientRect();
     const y = label.top + label.height / 2;
-    const hit = (x: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-chat-item-id]")?.dataset.chatItemId ?? null;
+    const covered = (x: number) => !!document.elementFromPoint(x, y)?.closest(".chat-day-separator");
     return {
       withinWidth: row.left >= timeline.left - 1 && row.right <= timeline.right + 1,
       stuck: Math.abs(row.top - timeline.top) <= 1,
-      left: hit(label.left - 16),
-      right: hit(label.right + 16),
+      left: covered(label.left - 16),
+      right: covered(label.right + 16),
     };
   });
-  await expect.poll(pinned).toEqual({ withinWidth: true, stuck: true, left: "message:yesterday-3-reply", right: "message:yesterday-3-reply" });
+  await expect.poll(pinned).toEqual({ withinWidth: true, stuck: true, left: true, right: true });
   await captureScreenshot(page, testInfo, "touch-day-separators");
 
   const hintText = "[path/to/a/long/argument] [--comment] [--effort=low|medium|high] [--base=origin/main]";

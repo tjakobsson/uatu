@@ -495,6 +495,13 @@ export class LiveBroker implements PresenceSource {
     }
   }
 
+  /** What the workspace's agent is doing, as last observed: only the facts
+   *  that are true, and none while the broker is not watching. */
+  agentState(workspaceId: string): { working?: true; awaiting?: true } {
+    const observed = this.observed.get(workspaceId);
+    return { ...(observed?.working ? { working: true } : {}), ...(observed?.awaiting ? { awaiting: true } : {}) };
+  }
+
   // What the previous hub left behind. `observed` is deliberately not among
   // it: the hub has heard nothing yet, so the first frame after startup has
   // no predecessor and cannot be read as a transition (D3/D12). The stamp

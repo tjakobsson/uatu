@@ -156,7 +156,8 @@ for (const engine of ["chromium", "webkit"] as const) {
       // Keep the press held across layout frames. A blur on mousedown used to
       // restore the tab bar, move Reload by its height and lose the click.
       const composer = page.locator("#chat-input");
-      await composer.focus();
+      // A tap says that typing resumes; focus kept after a send does not.
+      await composer.tap();
       await expect(composer).toBeFocused();
       const reload = dock(page).getByRole("button", { name: "Reload", exact: true });
       const bounds = (await reload.boundingBox())!;

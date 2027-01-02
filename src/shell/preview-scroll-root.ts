@@ -1,21 +1,20 @@
 // Which element actually scrolls the preview.
 //
-// Three layouts answer this differently, and until this module existed six
+// Its layouts answer this differently, and until this module existed six
 // call sites answered it identically and wrongly. `.preview-shell` is the
 // scroller in the desktop layout, so everything captured it once at module
 // load — but touch mode lays it out `overflow: visible; height: auto`
-// (`html[data-ui-mode="touch"] .preview-shell`) and the ≤900px stacked layout
-// does the same, handing scrolling to the page in both. A `scrollTop`
+// (`html[data-ui-mode="touch"] .preview-shell`), handing scrolling to the
+// page. A `scrollTop`
 // assignment on a non-scrolling element is not an error; it is silence, which
 // is why the resulting bugs read as "the highlight paints but nothing moves".
 //
-// Resolved per call, never cached: the UI mode switches live, the stacked
-// breakpoint is crossed by a rotation or a window drag, and docking the
+// Resolved per call, never cached: the UI mode switches live, and docking the
 // terminal changes the shell's geometry. The resolution is one computed-style
 // read, so caching would buy nothing and cost correctness.
 //
 // The test is behavioural rather than a mode lookup — "can this element
-// scroll?" instead of "are we in touch mode?" — so a fourth layout that hands
+// scroll?" instead of "are we in touch mode?" — so another layout that hands
 // scrolling to the page is handled without touching this file.
 
 import { pageScroller } from "../shared/page-scroller";
@@ -73,6 +72,14 @@ export function previewScrollRoot(): HTMLElement {
   );
 }
 
+// The element that scrolls `node`, which is in the preview. In Both each pane
+// scrolls its own, and only the rendered one is what scrolls "the preview".
+export function previewScrollRootOf(node: Node): HTMLElement {
+  const element = node.nodeType === 1 ? node as Element : node.parentElement;
+  const pane = element?.closest<HTMLElement>(".preview-pane");
+  return pane && isScrollContainer(pane) ? pane : previewScrollRoot();
+}
+
 // Where to listen for that element's scroll events.
 //
 // Not the same thing as the element. When the viewport scroller scrolls, the
@@ -95,8 +102,7 @@ export function previewScrollEventTarget(): EventTarget {
 // either does not merely mis-report; it clips every target below the first
 // screenful out of the root permanently. Those targets never intersect, at any
 // scroll position, so a lazy consumer never acts on them at all (#186 — in
-// touch mode AND in the ≤900px stacked layout, both of which hand scrolling to
-// the page through `body { overflow: auto }`).
+// touch mode, which hands scrolling to the page through `body { overflow: auto }`).
 //
 // Note what that means for a walk-up that looks for a scrolling overflow
 // value: `<body>` matches, and is wrong. "Has an overflow" and "is the thing

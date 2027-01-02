@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { test, expect } from "./hub-fixtures";
+import { chooseMore, chooseNewWorktree, test, expect } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["nav-bounds"] });
@@ -18,10 +18,14 @@ for (const width of [320, 390, 1440]) test.describe(`Hub navigation at ${width}p
   test.use({ viewport: { width, height: width === 320 ? 568 : 900 }, isMobile: width < 600, hasTouch: width < 600 });
   test("notifications, navigation and worktree dialogs fit the visible viewport", async ({ hub, hubContext }, info) => {
     const page = await hubContext.newPage();
-    // Settings' navigation is the widest: it alone carries Notifications.
+    // Settings alone carries Notifications, in its own pane: the navigation
+    // is the same on every Hub page.
     await page.goto(`${hub.origin}/settings`);
     const nav = page.getByRole("navigation", { name: "Hub", exact: true });
-    await expect(nav.getByRole("button", { name: "Notifications", exact: true })).toBeVisible();
+    const notifications = page.getByRole("button", { name: "Manage notifications", exact: true });
+    await expect(notifications).toBeVisible();
+    await expect(nav.getByRole("button", { name: "Manage notifications", exact: true })).toHaveCount(0);
+    await withinViewport(page, notifications);
     await page.evaluate(() => document.fonts.ready);
     const metrics = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, visibleWidth: visualViewport!.width }));
     await saveEvidence(info, "bounds.json", JSON.stringify(metrics, null, 2));
@@ -38,23 +42,23 @@ for (const width of [320, 390, 1440]) test.describe(`Hub navigation at ${width}p
     }
 
     await page.goto(hub.origin);
-    await page.getByRole("button", { name: "Add worktree to nav-bounds", exact: true }).click();
-    await page.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+    await chooseNewWorktree(page, "nav-bounds");
+    await page.getByRole("menuitem", { name: "From a new branch", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByLabel("Name", { exact: true })).toBeVisible();
-    await dialog.getByLabel("Name", { exact: true }).fill(`bounds-${width}`);
+    await expect(dialog.getByLabel("New branch name", { exact: true })).toBeVisible();
+    await dialog.getByLabel("New branch name", { exact: true }).fill(`bounds-${width}`);
     // Keep a visible gutter for the dialog shadow as well as its border.
     await withinViewport(page, dialog, 8);
     for (const control of await dialog.locator("button:visible, input:visible").all()) await withinViewport(page, control);
     await captureScreenshot(page, info, `hub-create-${width}`);
-    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    await dialog.getByRole("button", { name: "Create worktree", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.locator("[data-worktree-confirmation]")).toContainText(`Created bounds-${width}`);
     const row = page.locator(".row[data-workspace]", { hasText: `bounds-${width}` });
     await expect(row).toBeAttached();
     for (const disclosure of await page.locator("[data-disclosure]:not([open])").all()) await disclosure.locator("summary").click();
-    await row.getByRole("button", { name: "Delete worktree", exact: true }).click();
-    await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+    await chooseMore(row, "Delete worktree");
+    await expect(dialog.getByRole("button", { name: "Delete worktree", exact: true })).toBeVisible();
     await withinViewport(page, dialog, 8);
     for (const control of await dialog.locator("button:visible, input:visible").all()) await withinViewport(page, control);
     await captureScreenshot(page, info, `hub-delete-${width}`);

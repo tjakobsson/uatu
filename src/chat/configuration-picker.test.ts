@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import {
   agentControlledModelLabel,
   chatConfigurationPickerGeometry,
+  renderInlineConfiguration,
   createChatConfigurationPicker,
   configurationOptionLabel,
   filterChatModels,
@@ -52,6 +53,8 @@ describe("configuration picker model helpers", () => {
 
   it("uses explicit human and agent-controlled labels", () => {
     expect(modelIdentityLabel(models[0]!)).toBe("Anthropic · anthropic/claude-sonnet-4");
+    // Under its provider's heading a row names the model only.
+    expect(modelIdentityLabel(models[0]!, true)).toBe("claude-sonnet-4");
     expect(agentControlledModelLabel("OpenCode")).toBe("Let OpenCode choose");
     expect(agentControlledModelLabel()).toBe("Let the agent choose");
     expect(modelResultCountLabel(0)).toBe("0 models");
@@ -111,6 +114,39 @@ describe("chatConfigurationPickerGeometry", () => {
       visualTop: 10,
       visualHeight: 500,
     })).toEqual({ presentation: "touch", left: 0, width: 390, bottom: 290, maxHeight: 500 });
+  });
+
+  it("covers a tab bar the surface stands on, and only that", () => {
+    const touch = { ...base, mode: "touch" as const, surface: { top: 0, right: 390, bottom: 750, left: 0, width: 390, height: 750 } };
+    expect(chatConfigurationPickerGeometry({ ...touch, bottomBar: { top: 750, bottom: 800 } }))
+      .toEqual({ presentation: "touch", left: 0, width: 390, bottom: 0, maxHeight: 800, coversBar: true });
+    // A hidden bar, a rail beside the surface, and a bar behind the keyboard.
+    for (const over of [{ bottomBar: { top: 0, bottom: 0 } }, { bottomBar: { top: 0, bottom: 800 } }, { bottomBar: { top: 750, bottom: 800 }, visualHeight: 500 }]) {
+      expect(chatConfigurationPickerGeometry({ ...touch, ...over }).coversBar).toBeUndefined();
+    }
+  });
+
+  it("leaves a Chat too short for the model list and stays within the window", () => {
+    const short = { mode: "desktop" as const, surface: { left: 600, top: 0, right: 1024, bottom: 300, width: 424, height: 300 }, trigger: { left: 640, top: 230, right: 860, bottom: 262, width: 220, height: 32 }, layoutHeight: 768, visualTop: 0, visualHeight: 768 };
+    const { bottom, maxHeight } = chatConfigurationPickerGeometry(short);
+    expect(maxHeight).toBe(480);
+    expect(short.layoutHeight - bottom! - maxHeight!).toBe(8);
+    // Enlarged text asks for more room, and the window is the limit.
+    const large = chatConfigurationPickerGeometry({ ...short, rootFontSize: 32 });
+    expect([large.bottom, large.maxHeight]).toEqual([8, 752]);
+  });
+});
+
+describe("renderInlineConfiguration", () => {
+  it("leads with the model, and marks what may drop out after it", () => {
+    const { document } = parseHTML("<!doctype html><html><body><span id='pill'></span></body></html>");
+    const pill = document.querySelector<HTMLElement>("#pill")!;
+    renderInlineConfiguration(pill, ["Deep Model", "Plan", "High", ""]);
+    expect(pill.textContent).toBe("Deep Model · Plan · High");
+    expect(pill.querySelector(".chat-inline-model")!.textContent).toBe("Deep Model");
+    expect([...pill.querySelectorAll(".chat-inline-part")].map(part => part.textContent)).toEqual([" · Plan", " · High"]);
+    renderInlineConfiguration(pill, ["", "Plan", "", ""]);
+    expect(pill.textContent).toBe("Plan");
   });
 });
 
@@ -184,6 +220,7 @@ const readyState = (): ChatConfigurationPickerState => ({
   models,
   modes: [{ name: "build", description: "Build changes" }, { name: "plan", description: "Plan changes" }],
   configuration: { model: models[0]!.selection, mode: "build", variant: "deep" },
+  effective: { model: models[0]!.selection, mode: "build", variant: "deep" },
 });
 
 function setSelectValue(select: HTMLSelectElement, value: string): void {
@@ -363,6 +400,46 @@ describe("configuration picker controller", () => {
   });
 });
 
+describe("choosing by keyboard and letting the agent choose", () => {
+  it("Enter in the search takes the first match and does nothing without one", () => {
+    const { elements, controller, calls, active, event, window } = fixture();
+    controller.update(readyState());
+    controller.open();
+    elements.search.dispatchEvent(event("keydown", "Enter"));
+    expect(calls.models).toEqual([]);
+    const type = (value: string) => { elements.search.value = value; elements.search.dispatchEvent(new window.Event("input", { bubbles: true })); };
+    type("no such model");
+    elements.search.dispatchEvent(event("keydown", "Enter"));
+    expect(calls.models).toEqual([]);
+    type("haiku");
+    elements.search.dispatchEvent(event("keydown", "Enter"));
+    expect(calls.models).toEqual([models[1]!.selection]);
+    // The rebuilt list keeps focus on the model just chosen.
+    expect((active() as HTMLElement).getAttribute("aria-pressed")).toBe("true");
+    expect((active() as HTMLElement).textContent).toContain("Haiku");
+    controller.destroy();
+  });
+
+  it("offers the agent's own choice until the conversation runs a model, then says why not", () => {
+    const { elements, controller, calls, window } = fixture();
+    const { effective: _effective, ...staged } = readyState();
+    controller.update(staged);
+    controller.open();
+    const row = elements.models.querySelector("button")!;
+    expect(row.textContent).toContain("Let OpenCode choose");
+    expect(row.getAttribute("aria-pressed")).toBe("false");
+    row.dispatchEvent(new window.Event("click", { bubbles: true }));
+    expect(calls.models).toStrictEqual([undefined]);
+    expect(calls.variants).toHaveLength(0);
+    expect(elements.models.querySelector("button")!.getAttribute("aria-pressed")).toBe("true");
+
+    controller.update(readyState());
+    expect(elements.models.textContent).not.toContain("Let OpenCode choose");
+    expect(elements.models.querySelector(".chat-configuration-note")!.textContent).toBe("To let OpenCode choose, start a new conversation.");
+    controller.destroy();
+  });
+});
+
 describe("typed model ids", () => {
   const submitTyped = (harness: ReturnType<typeof fixture>, value: string) => {
     const input = harness.elements.models.querySelector<HTMLInputElement>("[data-custom-model-input]")!;
@@ -385,9 +462,9 @@ describe("typed model ids", () => {
 
     submitTyped(harness, "  claude-opus-4-9  ");
     expect(harness.calls.models).toEqual([{ providerId: "anthropic", modelId: "claude-opus-4-9" }]);
-    // The change from a listed model with a variant clears the variant, as
-    // any model change does; the typed id has no known variants to offer.
-    expect(harness.calls.variants).toEqual([undefined]);
+    // The model callback owns the effort choice. The picker must not send
+    // a separate variant reset, even for an id with no known variants.
+    expect(harness.calls.variants).toHaveLength(0);
     // The selection shows as the user's own entry, not a vanished model.
     const current = harness.elements.models.querySelector<HTMLButtonElement>('button[data-model-value="anthropic/claude-opus-4-9"]')!;
     expect(current.querySelector(".chat-configuration-model-name")?.textContent).toBe("claude-opus-4-9");

@@ -119,7 +119,7 @@ test.describe("conversation configuration and rename", () => {
     await page.getByRole("button", { name: "New conversation", exact: true }).click();
     await expect(page.locator("#chat-configuration-trigger")).toHaveAttribute("aria-label", /Model: Claude Sonnet.*Mode: Build.*Reasoning: chosen by Fixture Agent/);
     await expect(page.locator("#chat-input")).toBeFocused();
-    await expect(page.locator("#chat-state")).toHaveText("Started new conversation with Fixture Agent. Model: Claude Sonnet. Mode: Build.");
+    await expect(page.locator("#chat-state")).toHaveText("Started new conversation with Fixture Agent. Claude Sonnet · Build");
     await openChatConfiguration(page);
     await expect(page.locator("#chat-configuration-variant option").filter({ hasText: "current, unavailable" })).toHaveCount(0);
   });
@@ -159,6 +159,46 @@ test.describe("conversation configuration and rename", () => {
     await page.reload();
     await openChatPanel(page);
     await expect(page.locator("#chat-configuration-trigger")).toHaveAttribute("aria-label", /Model: Claude Sonnet.*Mode: Build.*Reasoning: High/);
+  });
+
+  test("keeps a reasoning level across models that offer it, and says where it cannot", async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    const model = (modelId: string, name: string, variants?: string[]): ChatModel => ({ selection: { providerId: "p", modelId }, provider: "Provider", name, ...(variants ? { variants } : {}) });
+    await control(request, { action: "models", models: [model("review", "Review Model", ["medium", "high"]), model("swift", "Swift Model", ["high"]), model("deep", "Deep Model", ["medium"]), model("plain", "Plain Model")] });
+    await control(request, { action: "seed", title: "Levels", items: [], configuration: { model: { providerId: "p", modelId: "review" }, mode: "build", variant: "medium" } });
+    await boot(page, await token(request));
+    await openChatConfiguration(page);
+    const level = page.locator("#chat-configuration-variant"), note = page.locator("#chat-configuration-reasoning-note");
+    const pick = (name: string) => page.locator(".chat-configuration-model", { hasText: name }).click();
+    await level.selectOption("high");
+    await pick("Swift Model");
+    await expect(level).toHaveValue("high");
+    await expect(note).toBeEmpty();
+    await pick("Deep Model");
+    await expect(level).toHaveValue("");
+    await expect(note).toHaveText("Reasoning is no longer High: Deep Model does not offer it.");
+    await expect(note).toHaveRole("status");
+    await pick("Plain Model");
+    await expect(level).toBeHidden();
+    await expect(note).toHaveText("Reasoning is no longer High: Plain Model does not offer it.");
+    await pick("Review Model");
+    await expect(level).toHaveValue("high");
+    await expect(note).toBeEmpty();
+    // A level the user leaves to the agent does not come back.
+    await level.selectOption("medium");
+    await pick("Plain Model");
+    await pick("Deep Model");
+    await level.selectOption("");
+    await expect(note).toBeEmpty();
+    await pick("Swift Model");
+    await expect(level).toHaveValue("");
+    await pick("Deep Model");
+    await level.selectOption("medium");
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator("#chat-input").fill("run with it");
+    const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
+    await page.keyboard.press("Enter");
+    expect((await accepted).request().postDataJSON()).toMatchObject({ model: { modelId: "deep" }, variant: "medium" });
   });
 
   test("filters a large grouped inventory across every identity field with keyboard selection", async ({ page, request }) => {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  parseRememberedSearch,
   LINE_WINDOW,
   MIN_QUERY_LENGTH,
   countMatches,
@@ -55,6 +56,10 @@ describe("describeSearchSummary", () => {
       state: "searching",
       label: "Searching…",
     });
+  });
+
+  test("a remembered query that has not been searched for yet gives no verdict", () => {
+    expect(summary({ pending: true, matches: 0 })).toEqual({ state: "idle", label: "" });
   });
 
   test("a finished sweep with nothing is a verdict", () => {
@@ -210,5 +215,15 @@ describe("replaceResultsMarkup", () => {
     expect(replaceResultsMarkup(results, hit("/w/gamma.md", 1, 0), focused)).toBeNull();
     expect(replaceResultsMarkup(results, "", null)).toBeNull();
     expect(results.querySelectorAll(".search-hit")).toHaveLength(0);
+  });
+});
+
+describe("parseRememberedSearch", () => {
+  test("reads back what was kept, and takes nothing from anything else", () => {
+    const kept = { query: "needle", toggles: { caseSensitive: true, wholeWord: false, regex: true }, allRoots: true, openedHit: "a" };
+    expect(parseRememberedSearch(JSON.stringify(kept))).toEqual(kept);
+    for (const raw of [null, "", "{", "null", "[]", '{"query":""}', '{"query":3}']) expect(parseRememberedSearch(raw)).toBeNull();
+    expect(parseRememberedSearch('{"query":"x","toggles":null}'))
+      .toEqual({ query: "x", toggles: { caseSensitive: false, wholeWord: false, regex: false }, allRoots: false, openedHit: null });
   });
 });

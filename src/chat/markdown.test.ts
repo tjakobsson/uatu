@@ -1,7 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { renderChatMarkdown } from "./markdown";
+import { renderChatMarkdown, withoutUnsettledTable } from "./markdown";
 import { parseHTML } from "linkedom";
 const VISUAL_ID = "a".repeat(64);
+
+describe("a streaming reply's last table", () => {
+  const table = "Done.\n\n| Check | Result |\n| --- | :-: |\n| Type | Passed |\n";
+
+  test("a header never shows as text, whatever chunk the reply ends in", () => {
+    for (let end = 1; end <= table.length; end++) {
+      const html = renderChatMarkdown(table.slice(0, end), { streaming: true });
+      expect(html.replace(/<table[\s\S]*<\/table>/, "")).not.toContain("|");
+    }
+    expect(renderChatMarkdown(table, { streaming: true })).toContain("<td>Type</td>");
+  });
+
+  test("a line with pipes shows once the next line says that it is no table", () => {
+    expect(withoutUnsettledTable("| a | b |\nno")).toBe("| a | b |\nno");
+    expect(withoutUnsettledTable("| a | b |\n\n")).toBe("| a | b |\n\n");
+    expect(withoutUnsettledTable("Text\n| a |")).toBe("Text\n");
+    expect(withoutUnsettledTable("| a \\| b | c |\n| - | - |")).toBe("| a \\| b | c |\n| - | - |");
+  });
+
+  test("the rows below a header and a finished reply are left alone", () => {
+    const rows = "| a |\n| - |\n| b";
+    expect(withoutUnsettledTable(rows)).toBe(rows);
+    expect(renderChatMarkdown("| a | b |")).toContain("| a | b |");
+  });
+});
 
 describe("chat Markdown security", () => {
   test("unchanged sanitized markdown is reused and the count limit evicts old entries", () => {

@@ -341,3 +341,19 @@ test("an inter-document cross-reference to a non-heading block lands the block c
     return blockRect.y >= headerRect.y + headerRect.height - 2;
   }, { timeout: 3000 }).toBe(true);
 });
+
+test("an AsciiDoc checklist shows checkboxes without bullets, and a slightly wide table keeps to the column", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openTreeFile(page, "asciidoc-cheatsheet.adoc");
+  const items = page.locator("#preview li.task-list-item");
+  await expect(items).toHaveCount(2);
+  await expect(items.filter({ hasText: "completed task" }).locator("input[type=checkbox]")).toBeChecked();
+  await expect(items.locator("input[type=checkbox]:checked")).toHaveCount(1);
+  expect(await items.first().evaluate(element => getComputedStyle(element).listStyleType)).toBe("none");
+
+  await expect.poll(() => page.evaluate(() => {
+    const table = document.querySelector("#preview table.tableblock")!.getBoundingClientRect();
+    const heading = document.querySelector("#preview h2")!.getBoundingClientRect();
+    return Math.max(heading.left - table.left, table.right - heading.right);
+  })).toBeLessThanOrEqual(1);
+});

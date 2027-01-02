@@ -18,6 +18,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `attachment-view.ts` — the one contract for the attributes that let an attachment open in the media viewer.
 - `capability-control.ts` — takes a control off the page while the agent lacks its capability and puts it back in place.
 - `chat-context.ts` — what a feature module may read from `initChat`: the projection, the capabilities and the models. A new feature takes the members it needs and adds its own.
+- `choices-below.ts` — cues the choices of a waiting question that run on below its answer row.
 - `claude/` — the Claude Code stack; see [its README](./claude/README.md).
 - `client.ts` — client transport.
 - `composer.ts` — the browser Composer workflow.
@@ -36,6 +37,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `pending-interactions.ts` — holds the permission and question requests an agent waits on through callbacks (settle once, cancellation, abandonment, reconnect lists).
 - `plan-usage-readout.ts` — the plan-usage chip, its rate limits and the cost receipt.
 - `prompt-rail.ts` — the rail of the reader's prompts beside the timeline.
+- `prompt-snippet.ts` — a prompt's opening words on one line.
 - `provider.ts` — the seam (with `types.ts`).
 - `push-queue.ts` — the async queue behind a provider's `events()`.
 - `quote-chip.ts` — Renders draft, sent and queued quotes as chips and opens them read-only.
@@ -46,6 +48,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 - `replay.ts` — the event replay ring and its bounded subscriptions, which resume a client from its cursor.
 - `scheduled-wakeups-pane.ts` — the pending and paused wakeups above the composer, with cancel and release.
 - `service.ts` — the lazy service.
+- `stopped-turns.ts` — closes an interrupted turn in the transcript (its marker and its unfinished steps), from the status and the turns this device saw stopped.
 - `surface-visibility.ts` — says whether the chat is the surface in front, which the hub switcher's viewed acknowledgement also reads; it imports nothing, so reading it does not load the chat panel.
 - `surface.ts` — the desktop chat panel: open state, split fraction, divider drag and what is stored.
 - `tab-label.ts` — Composes the accessible name of the touch Chat tab.

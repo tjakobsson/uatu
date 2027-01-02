@@ -11,7 +11,8 @@ import { appDocumentRelativePath, appUrl } from "../shared/app-url";
 import { carryNotificationTarget } from "../chat/notification-navigation";
 import { findDocumentById, findDocumentByRelativePath } from "./storage";
 import { loadDocument } from "../preview/mount";
-import { renderEmptyPreview } from "../preview/empty";
+import { restoreDocumentScroll } from "../preview/scroll-memory";
+import { renderDocumentNotFound, renderEmptyPreview, renderNoDocumentPreview } from "../preview/empty";
 import { renderSidebar } from "../sidebar/shell";
 import { setFollowEnabled, syncFollowToggle } from "./follow";
 import { defaultDocumentId, isPreviewableFile } from "../shared/types";
@@ -22,7 +23,9 @@ import {
   commitPreviewParamsFromUrl,
 } from "./url";
 import { previewScrollRoot } from "./preview-scroll-root";
+import { goTo } from "./reading-anchor";
 import { setSessionUrl } from "./hub-return";
+import { followChatReturn } from "./chat-return";
 
 // Local query for the preview body. We can't import this from `../app`
 // without widening the type to `HTMLElement | null` for consumers — the
@@ -102,7 +105,7 @@ export function scrollToFragment(rawId: string) {
   for (const candidate of candidates) {
     const element = previewElement.querySelector(`[id="${cssEscape(candidate)}"]`);
     if (element instanceof HTMLElement) {
-      element.scrollIntoView({ behavior: "smooth", block: "start" });
+      goTo(element);
       return;
     }
   }
@@ -159,17 +162,20 @@ export function attachPopstateHandler() {
     for (const interceptor of [...backInterceptors].reverse()) {
       if (interceptor(event)) return;
     }
+    const surfaceChanged = followChatReturn(event.state);
     // Same-document hash-only navigation: the user clicked an in-page anchor
     // (e.g. a TOC entry) which pushed a `#fragment` history entry, then hit
     // back. Pathname is unchanged so we MUST NOT reload the document, and we
     // MUST NOT disable follow mode — TOC navigation is not a document switch.
     if (isSameDocumentHashOnlyNavigation()) {
+      // Only the surface in front of this document changed: Preview stays where it was.
+      if (surfaceChanged) return;
       if (window.location.hash) {
         scrollToFragment(window.location.hash.slice(1));
       } else {
         // Whichever element is the actual scrollable viewport — `#preview` is
         // only the inner article, and `.preview-shell` stops scrolling in
-        // touch mode and the ≤900px stacked layout. Scrolling a non-scroller
+        // touch mode. Scrolling a non-scroller
         // is silent, not an error, which is how this class of bug hides.
         previewScrollRoot().scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -193,7 +199,7 @@ export function attachPopstateHandler() {
       clearDocumentSelection();
       setPreviewMode({ kind: "empty" });
       renderSidebar();
-      renderEmptyPreview("No document selected", "Waiting for viewable files");
+      renderNoDocumentPreview();
       return;
     }
     resumeDocumentSelection();
@@ -204,12 +210,14 @@ export function attachPopstateHandler() {
         setSelectedId(fallbackId);
         setPreviewMode({ kind: "document" });
         renderSidebar();
-        void loadDocument(fallbackId);
+        void loadDocument(fallbackId).then(presented => {
+          if (presented && appState.selectedId === fallbackId) restoreDocumentScroll(fallbackId);
+        });
       } else {
         setSelectedId(null);
         setPreviewMode({ kind: "empty" });
         renderSidebar();
-        renderEmptyPreview("No document selected", "Waiting for viewable files");
+        renderNoDocumentPreview();
       }
       return;
     }
@@ -226,7 +234,9 @@ export function attachPopstateHandler() {
       // this one landed (#698).
       void loadDocument(requestedDoc.id).then(presented => {
         if (!presented || appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
-        if (window.location.hash) {
+        // Where the reader left it; a document not shown before has only the
+        // address's fragment to go by.
+        if (!restoreDocumentScroll(requestedDoc.id) && window.location.hash) {
           scrollToFragment(window.location.hash.slice(1));
         }
       });
@@ -248,6 +258,6 @@ export function attachPopstateHandler() {
     setSelectedId(null);
     setPreviewMode({ kind: "empty" });
     renderSidebar();
-    renderEmptyPreview("Document not found", `Document not found at ${urlRelativePath}.`);
+    renderDocumentNotFound(urlRelativePath);
   });
 }

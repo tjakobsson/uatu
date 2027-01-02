@@ -1,4 +1,5 @@
 import { appUrl } from "../shared/app-url";
+import { knownDiagramSize, rememberDiagramSize } from "./diagram-sizes";
 
 type MermaidRuntime = {
   initialize: (options: { startOnLoad: boolean; securityLevel: string; theme: string; themeVariables?: Record<string, string | boolean> }) => void;
@@ -26,7 +27,12 @@ export type ObserverRootResolver = () => Element | null;
 // invisible to the network panel. The queue renders ONE diagram per pass
 // with a paint yield in between, and rendered SVGs are reused from an
 // in-memory cache keyed by source + theme.
-const OBSERVER_ROOT_MARGIN = "50% 0px";
+const OBSERVER_ROOT_MARGIN = "300% 0px";
+// Drawing one diagram is one piece of work, up to 150 ms for the first, and no
+// yield makes it shorter. So a diagram within this share of the window's height
+// is drawn at once, and one further off waits for a pause in the scrolling.
+const NEAR_SHARE = 0.5;
+const SCROLL_PAUSE_MS = 150;
 const SVG_CACHE_MAX_ENTRIES = 200;
 const PENDING_CLASS = "mermaid-pending";
 
@@ -101,6 +107,7 @@ function renderedFrom(svg: SVGElement | null): RenderedDiagram {
 
 // Every render path says what its render came to.
 function notifyRendered(node: HTMLElement, rendered: RenderedDiagram): void {
+  if (rendered.outcome === "none") node.removeAttribute("data-find-skip");
   diagramRenderedListener?.(node, rendered);
 }
 
@@ -111,6 +118,14 @@ let skipsViewportDeferral: ((node: HTMLElement) => boolean) | null = null;
 
 export function setMermaidSkipViewportDeferral(skips: ((node: HTMLElement) => boolean) | null): void {
   skipsViewportDeferral = skips;
+}
+
+// Runs the step that puts a drawing in its slot, which can change the slot's
+// height: the preview keeps the reader's place across it.
+let settleInPlace: (change: () => void) => void = change => change();
+
+export function setMermaidSettle(settle: ((change: () => void) => void) | null): void {
+  settleInPlace = settle ?? (change => change());
 }
 
 // Install lazy rendering for every `.mermaid` node in the container.
@@ -144,7 +159,9 @@ export async function renderMermaidDiagrams(
     if (node.dataset.mermaidSource === undefined) {
       node.dataset.mermaidSource = (node.textContent ?? "").trim();
     }
-    node.classList.add(PENDING_CLASS);
+    markPending(node);
+    // A picture, drawn or not yet: Find would count its source only until then.
+    node.setAttribute("data-find-skip", "");
   }
 
   if (!installObserver(nodes, generation, themeInputs)) {
@@ -154,7 +171,67 @@ export async function renderMermaidDiagrams(
     for (const node of nodes) {
       enqueueDiagram({ node, generation, themeInputs });
     }
+  } else {
+    warmMermaidRuntime();
+    watchScrolling();
   }
+}
+
+// A slot is as high as its drawing was the last time, at any column width.
+function markPending(node: HTMLElement): void {
+  node.classList.add(PENDING_CLASS);
+  const size = knownDiagramSize((node.dataset.mermaidSource ?? "").trim());
+  if (!size) return;
+  node.dataset.sized = "";
+  node.style.setProperty("--diagram-width", `${size[0]}px`);
+  node.style.setProperty("--diagram-ratio", `${size[0]} / ${size[1]}`);
+}
+
+function clearPending(node: HTMLElement): void {
+  node.classList.remove(PENDING_CLASS);
+  delete node.dataset.sized;
+  node.style?.removeProperty("--diagram-width");
+  node.style?.removeProperty("--diagram-ratio");
+}
+
+let lastScrollAt = Number.NEGATIVE_INFINITY;
+let watchingScroll = false;
+
+function watchScrolling(): void {
+  if (watchingScroll || typeof globalThis.document?.addEventListener !== "function") return;
+  watchingScroll = true;
+  document.addEventListener("scroll", () => { lastScrollAt = performance.now(); }, { capture: true, passive: true });
+}
+
+function isNear(node: HTMLElement): boolean {
+  const windowHeight = globalThis.innerHeight;
+  if (!windowHeight || typeof node.getBoundingClientRect !== "function") return true;
+  const { top, bottom } = node.getBoundingClientRect();
+  return bottom >= -windowHeight * NEAR_SHARE && top <= windowHeight * (1 + NEAR_SHARE);
+}
+
+// The next diagram to draw: the first that is near or that an open viewer
+// waits for, or else, while the page is at rest, the first in the queue.
+async function nextEntry(): Promise<QueueEntry | undefined> {
+  for (;;) {
+    const index = renderQueue.findIndex(({ node, generation }) =>
+      generation !== renderGeneration || skipsViewportDeferral?.(node) || isNear(node));
+    if (index >= 0) return renderQueue.splice(index, 1)[0];
+    if (renderQueue.length === 0) return undefined;
+    if (performance.now() - lastScrollAt >= SCROLL_PAUSE_MS) return renderQueue.shift();
+    await nextAnimationFrame();
+  }
+}
+
+// Reading and starting the library is most of the first diagram's work, and it
+// used to land in the middle of the scroll that brought the diagram near. A
+// document with diagrams gets it over with while the reader is still at the
+// top. This draws nothing: far-off diagrams stay deferred.
+function warmMermaidRuntime(): void {
+  if (globalThis.mermaid || mermaidLoadPromise) return;
+  const load = () => void getMermaidRuntime().catch(() => {});
+  if (typeof globalThis.requestIdleCallback === "function") globalThis.requestIdleCallback(load, { timeout: 2_000 });
+  else setTimeout(load, 500);
 }
 
 // Build the observer over `nodes` against a freshly resolved root. Returns
@@ -187,8 +264,8 @@ function installObserver(
     return false;
   }
   // Generous ahead-of-viewport margin: diagrams normally finish rendering
-  // before they scroll into actual view, so pop-in and placeholder-height
-  // layout shift stay off-screen. The margin expands whatever the root
+  // while the reader is still on the text before them, so the work, pop-in and
+  // placeholder-height layout shift stay out of the scroll that reaches them. The margin expands whatever the root
   // clips, so it is only meaningful once the root is the right region.
   const root = resolveObserverRootNow();
   const observer = new Observer(entries => {
@@ -272,11 +349,11 @@ async function drainRenderQueue(): Promise<void> {
   if (draining) return;
   draining = true;
   try {
+    // Emptiness is checked here, in one step with the end: a diagram queued
+    // between the two would wait for a drain that never comes.
     while (renderQueue.length > 0) {
-      const entry = renderQueue.shift();
-      if (!entry) {
-        continue;
-      }
+      const entry = await nextEntry();
+      if (!entry) continue;
       if (entry.generation !== renderGeneration) {
         queuedNodes.delete(entry.node);
         continue;
@@ -308,9 +385,11 @@ async function renderSingleDiagram(
     // Cache hit: reuse the normalized SVG without invoking mermaid, then
     // report it like any fresh render (the preview frames it and makes its
     // viewer trigger, see onMermaidDiagramRendered).
-    node.innerHTML = cachedSvg;
-    node.classList.remove(PENDING_CLASS);
-    notifyRendered(node, settleDrawing(node));
+    settleInPlace(() => {
+      node.innerHTML = cachedSvg;
+      clearPending(node);
+      notifyRendered(node, settleDrawing(node));
+    });
     return;
   }
 
@@ -322,7 +401,7 @@ async function renderSingleDiagram(
     return;
   }
   if (!mermaid) {
-    node.classList.remove(PENDING_CLASS);
+    clearPending(node);
     // No runtime: nothing drawn.
     notifyRendered(node, { outcome: "none", svg: null });
     return;
@@ -341,16 +420,19 @@ async function renderSingleDiagram(
   // rejecting — Mermaid logs the error, paints its built-in syntax-error
   // indicator on the node, and resolves. The catch is belt-and-braces for
   // runtime versions that reject anyway.
+  // Mermaid puts the drawing in by itself, so the slot is held at its height
+  // until the drawing is settled in one step.
+  if (node.offsetHeight) node.style.height = `${node.offsetHeight}px`;
   try {
     await mermaid.run({ nodes: [node], suppressErrors: true });
   } catch {
     // Leave the node as-is; the pending affordance is cleared below.
   }
-  node.classList.remove(PENDING_CLASS);
 
   // The drawing, found once: sized, classified, and cached if valid.
   const rendered = settleDrawing(node);
   if (rendered.outcome === "drawing") {
+    rememberDiagramSize(source, rendered.svg);
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
     renderedSvgCache.set(cacheKey, rendered.svg.outerHTML);
@@ -368,15 +450,20 @@ async function renderSingleDiagram(
   // new-generation run a silent no-op, leaving the old theme on screen.
   // Undo the stale mutation so the queued re-render starts clean.
   if (generation !== renderGeneration) {
+    node.style?.removeProperty("height");
     const stashedSource = node.dataset.mermaidSource;
     if (stashedSource !== undefined) {
       node.textContent = stashedSource;
       node.removeAttribute("data-processed");
-      node.classList.add(PENDING_CLASS);
+      markPending(node);
     }
     return;
   }
-  notifyRendered(node, rendered);
+  settleInPlace(() => {
+    clearPending(node);
+    node.style?.removeProperty("height");
+    notifyRendered(node, rendered);
+  });
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a

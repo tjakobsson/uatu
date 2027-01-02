@@ -75,12 +75,13 @@ for (const [name, display] of Object.entries(DUO)) {
       expect(await underInsets(page, display, pageEdges), "Preview").toEqual([]);
       expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(top - 0.5);
       await captureScreenshot(page, testInfo, `foldable-${name}-preview`);
-      // Scrolled, the header sticks below the top inset and the document
+      // Scrolled, the filename sticks below the top inset and the document
       // does not show through the status area.
       await scrollPageTo(page, 600);
       await expect.poll(() => pageScrollTop(page)).toBeGreaterThan(0);
       expect(await underInsets(page, display, pageEdges), "Preview, scrolled").toEqual([]);
-      expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(top - 0.5);
+      await expect(page.locator("#preview-path")).toBeInViewport();
+      expect((await box(page, "#preview-path")).top).toBeGreaterThanOrEqual(top - 0.5);
       await captureScreenshot(page, testInfo, `foldable-${name}-preview-scrolled`);
 
       await page.locator("#touch-tab-files").click();
@@ -113,7 +114,7 @@ for (const [name, display] of Object.entries(DUO)) {
       await expect(page.locator("#preview-title")).toHaveText("Long");
       await page.locator("#touch-tab-preview").click();
       await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
-      const before = { tabs: await box(page, "#touch-tab-bar"), header: await box(page, ".preview-header") };
+      const before = { tabs: await box(page, "#touch-tab-bar"), file: await box(page, "#preview-path") };
       const cdp = await page.context().newCDPSession(page);
       const x = Math.round(usableArea(display).left + 120);
       const from = Math.round(display.viewport.height * 0.7);
@@ -123,7 +124,8 @@ for (const [name, display] of Object.entries(DUO)) {
       await expect.poll(() => page.evaluate(() => document.body.scrollTop)).toBeGreaterThan(100);
       expect(await page.evaluate(() => window.scrollY)).toBe(0);
       expect(await box(page, "#touch-tab-bar")).toEqual(before.tabs);
-      expect((await box(page, ".preview-header")).top).toBeCloseTo(before.header.top, 0);
+      await expect(page.locator("#preview-path")).toBeInViewport();
+      expect((await box(page, "#preview-path")).top).toBeCloseTo(before.file.top, 0);
     });
 
     test("sheets and popovers keep their controls inside the usable area", async ({ page, request }, testInfo) => {
@@ -277,4 +279,23 @@ test("in a browser tab the window scrolls the document, as it did", async ({ pag
   await page.evaluate(() => window.scrollTo(0, 600));
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500);
   expect(await page.evaluate(() => document.body.scrollTop)).toBe(0);
+});
+
+test.describe("the Files tab of a folded iPhone Duo in landscape", () => {
+  test("the panes' headers share one row, and Files has the rest for its rows", async ({ page, request }) => {
+    const display = DUO.foldedLandscape;
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    const headers = await page.locator(".pane-stack .pane-header").filter({ visible: true }).evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+    expect(headers.length).toBeGreaterThan(1);
+    for (const top of headers) expect(Math.abs(top - headers[0]!)).toBeLessThanOrEqual(1);
+    const files = await box(page, "#pane-body-files");
+    expect(files.top).toBeGreaterThanOrEqual(headers[0]! + 44);
+    expect(files.bottom).toBeLessThanOrEqual(surfaceArea(display).bottom + 1);
+    // Another pane opens in the same place, and Files comes back.
+    await page.getByRole("button", { name: "Change Overview", exact: true }).click();
+    await expect(page.locator("#change-overview")).toBeVisible();
+    await expect(page.locator("#pane-body-files")).toBeHidden();
+    expect(Math.abs((await box(page, "#change-overview")).top - files.top)).toBeLessThanOrEqual(1);
+  });
 });

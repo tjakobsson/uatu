@@ -59,8 +59,8 @@ function changeEntry(owner: RepositorySnapshot, documentId: string, watchedRoot:
     .sort((a, b) => b.path.length - a.path.length)[0];
 }
 
-export function diffInputKey(documentId: string, repositories: readonly RepositorySnapshot[], compareTarget: CompareTarget): string {
-  // The innermost watched root containing the document picks its repository.
+// The innermost watched root containing the document picks its repository.
+function ownerOf(documentId: string, repositories: readonly RepositorySnapshot[]): { owner: RepositorySnapshot | undefined; ownerRoot: string } {
   let owner: RepositorySnapshot | undefined;
   let ownerRoot = "";
   for (const repository of repositories) {
@@ -69,6 +69,21 @@ export function diffInputKey(documentId: string, repositories: readonly Reposito
       if (rootId.length > ownerRoot.length) { owner = repository; ownerRoot = rootId; }
     }
   }
+  return { owner, ownerRoot };
+}
+
+// What the change list says about a file: `unknown` where no repository data
+// for this compare target has arrived. The list is collected a moment after a
+// write, so a caller with a file written just now cannot take `unchanged` from it.
+export function listedChange(documentId: string, repositories: readonly RepositorySnapshot[], compareTarget: CompareTarget): "changed" | "unchanged" | "unknown" {
+  const { owner, ownerRoot } = ownerOf(documentId, repositories);
+  if (owner?.status === "non-git") return "unchanged";
+  if (owner?.status !== "available" || owner.base.compareTarget !== compareTarget) return "unknown";
+  return changeEntry(owner, documentId, ownerRoot) ? "changed" : "unchanged";
+}
+
+export function diffInputKey(documentId: string, repositories: readonly RepositorySnapshot[], compareTarget: CompareTarget): string {
+  const { owner, ownerRoot } = ownerOf(documentId, repositories);
   if (!owner) return JSON.stringify([compareTarget, null]);
   const entry = changeEntry(owner, documentId, ownerRoot);
   return JSON.stringify([

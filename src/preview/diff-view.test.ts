@@ -61,6 +61,15 @@ describe("renderDocumentDiff state cards", () => {
     expect(__pierreModuleLoadedForTests()).toBe(false);
   });
 
+  test("an unchanged file offers its document", async () => {
+    let shown = 0;
+    await renderDocumentDiff(host, { kind: "unchanged", baseRef: "origin/main" }, null, { onShowDocument: () => { shown += 1; } });
+    const button = host.querySelector<HTMLButtonElement>(".uatu-diff-show-document")!;
+    expect(button.textContent).toBe("Show document");
+    button.click();
+    expect(shown).toBe(1);
+  });
+
   test("renders the 'binary' card with base ref for binary", async () => {
     const payload: DocumentDiffPayload = { kind: "binary", baseRef: "origin/main" };
 

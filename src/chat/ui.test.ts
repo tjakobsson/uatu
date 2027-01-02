@@ -1769,7 +1769,7 @@ describe("chat reversible-history composer", () => {
     }
   });
 
-  for (const mode of ["desktop", "touch"] as const) test(`${mode} sending while reading keeps the paused position until Latest is chosen`, async () => {
+  for (const mode of ["desktop", "touch"] as const) test(`${mode} sending while reading shows the sent message and follows again`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", mode);
@@ -1795,14 +1795,10 @@ describe("chat reversible-history composer", () => {
       timeline.dispatchEvent(Object.assign(new window.Event("wheel"), { deltaY: -100 }));
       timeline.scrollTop = 650;
       timeline.dispatchEvent(new window.Event("scroll"));
-      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, document.querySelector<HTMLTextAreaElement>("#chat-input")!, "Send without losing my place");
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, document.querySelector<HTMLTextAreaElement>("#chat-input")!, "Show me what I sent");
       await waitUntil(() => sent === 1);
-      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      expect(timeline.scrollTop).toBe(650);
-      const latest = document.querySelector<HTMLButtonElement>("#chat-latest")!;
-      expect(latest.hidden).toBe(false);
-      latest.click();
       await waitUntil(() => timeline.scrollTop === 1600);
+      expect(document.querySelector<HTMLButtonElement>("#chat-latest")!.hidden).toBe(true);
     } finally {
       window.dispatchEvent(new window.Event("pagehide"));
       document.documentElement.setAttribute("data-chat-panel", "collapsed");
@@ -2058,8 +2054,9 @@ describe("chat reversible-history composer", () => {
         item: { id: "message:a-tail", type: "assistant_message", createdAt: 3, markdown: "Later A tail" } }, "later-a-tail");
       await waitUntil(() => { drain(); return container.textContent!.includes("Later A tail"); });
       expect({ firstReplyTop, grownReplyTop, restoredATop, laterATop: timeline.scrollTop, aLatestHidden: latest.hidden }).toEqual({
-        firstReplyTop: entry === "pending chooser pause" ? 0 : 400,
-        grownReplyTop: entry === "pending chooser pause" ? 0 : 1200,
+        // The prompt sent into B ends a pause made while B was still loading.
+        firstReplyTop: 400,
+        grownReplyTop: 1200,
         restoredATop: paused ? 950 : 1900,
         laterATop: paused ? 950 : 2300,
         aLatestHidden: !paused,
@@ -2143,9 +2140,11 @@ describe("chat reversible-history composer", () => {
       cardHeight = 600;
       observers.find(value => value.targets.includes(timeline))!.resize();
       if (paused) await frames();
-      else await waitUntil(() => timeline.scrollTop === extent() - 400);
+      // Following keeps the top of a request taller than the view in it.
+      const following = target === "parent" ? extent() - cardHeight : extent() - 400;
+      if (!paused) await waitUntil(() => timeline.scrollTop === following);
       expect(latest.hidden).toBe(!paused);
-      expect(timeline.scrollTop).toBe(paused ? 650 : 2200);
+      expect(timeline.scrollTop).toBe(paused ? 650 : following);
       if (paused) expect(row().getBoundingClientRect().top).toBe(readingTop);
     } finally {
       window.dispatchEvent(new window.Event("pagehide"));
@@ -4438,7 +4437,7 @@ describe("chat reversible-history composer", () => {
       Reflect.set(globalThis, "ResizeObserver", previousObserver);
     }
   });
-  for (const status of ["running", "idle"] as const) test(`immediate steering steers busy text with no Steer entry and keeps the no-steering Send now rule (${status})`, async () => {
+  for (const [status, editId] of [["running"], ["idle"], ["idle", "elsewhere"]] as const) test(`immediate steering steers busy text with no Steer entry and keeps the no-steering Send now rule (${status}${editId ? ", edited elsewhere" : ""})`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
@@ -4449,11 +4448,11 @@ describe("chat reversible-history composer", () => {
     const api = {
       status: async () => [{ agent: { id: "test", name: "Test", login: TEST_LOGIN }, availability: { state: "ready", version: "test", agent: { id: "test", name: "Test", capabilities: ["immediate-steering", "send-now"] } } }],
       conversations: async () => [current], commands: async () => [], models: async () => [], modes: async () => [],
-      snapshot: async () => ({ ...snapshot("one"), conversation: current, queued: [{ id: "held", text: "Held message", queuedAt: 1, delivery: "queue" }] }),
+      snapshot: async () => ({ ...snapshot("one"), conversation: current, queued: [{ id: "held", text: "Held message", queuedAt: 1, delivery: "queue", ...(editId ? { editId } : {}) }] }),
       prompt: async (...args: unknown[]) => { deliveries.push(args[7]); return { messageId: "steered", pending: false, delivery: "steer", configuration: {} }; },
       stream: () => ({ close() {} }), inventoryStream: () => ({ close() {} }), attachmentUrl: () => "",
     } as unknown as ChatApiClient;
-    const { initChat } = await import(`./ui.ts?immediate-steering=${status}-${Date.now()}`);
+    const { initChat } = await import(`./ui.ts?immediate-steering=${status}-${editId}-${Date.now()}`);
     initChat(api);
     try {
       const select = document.querySelector<HTMLSelectElement>("#chat-conversation-select")!;
@@ -4464,13 +4463,13 @@ describe("chat reversible-history composer", () => {
       const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
       type(input, "Steer into the turn");
       const send = document.querySelector<HTMLButtonElement>("#chat-send")!;
-      expect(send.getAttribute("aria-label")).toBe(status === "running" ? "Send as steer; hold 2.5 seconds to queue" : "Send message");
+      expect(send.getAttribute("aria-label")).toBe(status === "running" ? "Send as steer; hold 2.5 seconds to queue" : editId ? "Queue message" : "Queue message and resume the queue");
       expect(document.querySelector(".chat-send-group")!.hasAttribute("data-steering")).toBe(true);
       // The hold-to-queue gesture is offered as for a steering agent.
       expect(document.querySelector("#chat-send-help")!.textContent).toContain("Hold Send or Space: after 0.5 seconds, a 2-second queue countdown starts.");
       // The dock never offers a switch to steer; Send now only while idle.
       expect(document.querySelector('[data-queue-steer="held"]')).toBeNull();
-      expect(!!document.querySelector('[data-queue-send-now="held"]')).toBe(status === "idle");
+      expect(!!document.querySelector('[data-queue-send-now="held"]')).toBe(status === "idle" && !editId);
       if (status === "running") {
         document.querySelector<HTMLFormElement>("#chat-composer")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
         await waitUntil(() => !!document.querySelector('[data-chat-item-id="message:steered"]'));
@@ -4685,6 +4684,8 @@ describe("chat reversible-history composer", () => {
   for (const scenario of ["mode", "reasoning", "unknown", "idle", "unsupported"] as const) test(`configuration scope explains ${scenario} without inventing active settings`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
+    // A staged choice is stored: each scenario starts without another's.
+    Reflect.deleteProperty(window, "localStorage");
     document.documentElement.setAttribute("data-ui-mode", "desktop");
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
@@ -4767,7 +4768,7 @@ describe("chat reversible-history composer", () => {
           if (retry && mutations === 1) return { ...snapshot(id), queued: [] };
           return mutations ? recovery.promise : { ...snapshot(id), conversation: { ...conversation(id), status: scenario === "steer" ? "running" : "idle" }, queued: [entry] };
         },
-        sendNow: transport.sendNow.bind(transport), removeQueued: transport.removeQueued.bind(transport), changeDelivery: transport.changeDelivery.bind(transport),
+        sendNow: transport.sendNow.bind(transport), removeQueued: transport.removeQueued.bind(transport), editQueued: transport.editQueued.bind(transport), changeDelivery: transport.changeDelivery.bind(transport),
         stream: (_id: string, _cursor: string, handlers: typeof events) => { events = handlers; return { close() {} }; }, inventoryStream: () => ({ close() {} }), attachmentUrl: () => "",
       } as unknown as ChatApiClient;
       const { initChat } = await import(`./ui.ts?pending-refusal=${scenario}-${Date.now()}`);
@@ -4878,7 +4879,7 @@ describe("chat reversible-history composer", () => {
       status: async () => [{ agent: { id: "test", name: "Test", login: TEST_LOGIN }, availability: { state: "ready", version: "test", agent: { id: "test", name: "Test", capabilities: ["steering", "send-now"] } } }],
       conversations: async () => [conversation("one"), conversation("two")], commands: async () => [], models: async () => [], modes: async () => [],
       snapshot: async (id: string) => { reads++; return { ...snapshot(id), queued: mutations === 1 && id === "one" ? [] : [{ id: "pending", text: id === "one" ? "Original pending input" : "Other conversation input", queuedAt: 1, delivery: "steer" }] }; },
-      removeQueued: transport.removeQueued.bind(transport), changeDelivery: transport.changeDelivery.bind(transport),
+      removeQueued: transport.removeQueued.bind(transport), editQueued: transport.editQueued.bind(transport), changeDelivery: transport.changeDelivery.bind(transport),
       stream: (_id: string, _cursor: string, handlers: Parameters<ChatApiClient["stream"]>[2]) => { parent = handlers; return { close() {} }; }, inventoryStream: () => ({ close() {} }), attachmentUrl: () => "",
     } as unknown as ChatApiClient;
     const { initChat } = await import(`./ui.ts?withdrawal=${action}-${switched}-${Date.now()}`);
@@ -4935,6 +4936,8 @@ describe("chat reversible-history composer", () => {
         expect(input.value).toBe("Other conversation draft");
         expect(document.querySelector("#chat-action-feedback")!.textContent).not.toContain("withdrawal");
         expect(mutations).toBe(1);
+        // The settled read schedules frames; the DOM globals go when the case ends.
+        for (let frame = 0; frame < 4; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         return;
       }
       await waitUntil(() => document.querySelector("#chat-action-feedback")!.textContent!.includes("withdrawal still unconfirmed"));
@@ -4951,8 +4954,8 @@ describe("chat reversible-history composer", () => {
       retry.dispatchEvent(new window.Event("click", { bubbles: true }));
       retry.dispatchEvent(new window.Event("click", { bubbles: true }));
       await waitUntil(() => mutations === 2);
-      expect(requests.map(request => request.method)).toEqual([action === "queue" ? "PATCH" : "DELETE", "DELETE"]);
-      expect(requests[1]!.url).toBe(requests[0]!.url);
+      expect(requests.map(request => request.method)).toEqual([action === "queue" ? "PATCH" : action === "edit" ? "POST" : "DELETE", "DELETE"]);
+      expect(requests[1]!.url).toBe(requests[0]!.url.replace(/\/edit$/, ""));
       expect(input.value).toBe("Draft typed meanwhile");
       if (action === "queue") {
         retryResponse.resolve(Response.json({ error: "the message was already delivered", code: "steer-already-delivered" }, { status: 409 }));
@@ -5064,6 +5067,8 @@ describe("chat reversible-history composer", () => {
         expect(document.querySelector("#chat-attachments")!.textContent).toContain("private-new.png");
         expect(document.querySelector('[data-model-value="test/B"]')!.getAttribute("aria-pressed")).toBe("true");
         if (outcome.startsWith("refused") || outcome === "programmer-error") expect(document.querySelector("#chat-action-feedback")!.textContent).not.toContain("withdrawal");
+        // The settled read schedules frames; the DOM globals go when the case ends.
+        for (let frame = 0; frame < 4; frame += 1) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       } finally { window.dispatchEvent(new window.Event("pagehide")); }
     });
   }

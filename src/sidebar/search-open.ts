@@ -10,9 +10,11 @@
 // exists, because that is what was searched.
 
 import { applyUserRowClick } from "../shell/follow";
-import { applyViewMode } from "../preview/view-mode";
+import { showSourceOnce } from "../preview/view-mode";
 import { appState } from "../shell/state";
-import { revealExternalMatch } from "../find/reveal";
+import { clearExternalMatch, countOccurrences, keepMarked, revealDiagram, revealExternalMatch, type MarkAgain } from "../find/reveal";
+import { documentSource } from "../preview/mount";
+import { blockSpans } from "../preview/source-map";
 import { refreshServerStateForContext } from "../shell/events";
 import { setClientScope } from "../shell/watch-context";
 
@@ -43,10 +45,23 @@ export type OpenOptions = {
   fromAllRoots: boolean;
 };
 
+// A file id cannot distinguish two hits in the same file. Retire pending
+// reveals as well as the visible mark when Search is cleared or hidden.
+let activation = 0;
+
+export function clearSearchReveal(): void {
+  activation++;
+  clearExternalMatch();
+}
+
 export async function openSearchResult(
   target: SearchResultTarget,
   options?: Partial<OpenOptions>,
 ): Promise<void> {
+  clearSearchReveal();
+  const owner = activation;
+  const isCurrent = () => owner === activation && appState.selectedId === target.documentId
+    && appState.previewMode.kind === "document";
   const matchText = options?.matchText ?? target.query;
   const occurrence = options?.occurrence ?? 0;
 
@@ -58,6 +73,7 @@ export async function openSearchResult(
   // the user already opted out of the scope to find this.
   if (options?.fromAllRoots && !isDocumentInScope(target.documentId)) {
     await widenSessionScope();
+    if (owner !== activation) return;
   }
 
   // Rule A: this is a user navigation, so Follow turns off and history gets an
@@ -66,23 +82,18 @@ export async function openSearchResult(
   // hit's ordinal can point at a different occurrence. Reveal nothing then.
   const presented = await applyUserRowClick(target.documentId);
 
-  if (!presented || matchText.length === 0) {
+  if (!presented || !isCurrent() || matchText.length === 0) {
     return;
   }
 
-  // Try where the reader already is. Forcing Rendered would override a
-  // deliberate global preference on every single result click.
-  //
-  // `sourceTotal` makes the attempt honest: the ordinal is a *source* ordinal,
-  // and rendering can drop occurrences (a match inside a link URL exists in
-  // the file but not in the rendered DOM). If an earlier occurrence was the
-  // dropped one, ordinal n would land on a *different* visible occurrence and
-  // silently highlight the wrong place — so the reveal first checks that the
-  // view holds exactly as many occurrences as the source, and refuses when it
-  // does not. The refusal falls through to Source below, where the ordinal is
-  // exact because source is what was searched. An extra view flip when the
-  // counts diverge is the price of never lying about which hit was opened.
-  if (revealExternalMatch(matchText, occurrence, options?.sourceTotal)) {
+  const reveal = (markAgain?: MarkAgain) => revealHere(target, matchText, occurrence, options?.sourceTotal, isCurrent, markAgain);
+  const keepMarkedHere = () => keepMarked(markAgain => {
+    if (isCurrent()) void reveal(markAgain);
+  });
+  const revealed = await reveal();
+  if (!isCurrent() || revealed === null) return;
+  if (revealed) {
+    keepMarkedHere();
     return;
   }
 
@@ -90,14 +101,89 @@ export async function openSearchResult(
   // occurrence ordinal is exact.
   if (appState.viewMode !== "source") {
     // Observe before triggering: when the source payload is already cached,
-    // `applyViewMode` swaps the preview synchronously, and an observer
+    // `showSourceOnce` swaps the preview synchronously, and an observer
     // installed afterward would miss the mutation and sit out the full
     // fallback timeout.
     const mounted = nextMount();
-    applyViewMode("source");
+    showSourceOnce();
     await mounted;
-    revealExternalMatch(matchText, occurrence);
+    if (isCurrent() && revealExternalMatch(matchText, occurrence)) keepMarkedHere();
   }
+}
+
+// Reveals the hit in the view on screen. False where that view does not show
+// it, null where the activation was superseded. With `markAgain` it only
+// marks one that was revealed before, and leaves the reader where they are.
+async function revealHere(
+  target: SearchResultTarget,
+  matchText: string,
+  occurrence: number,
+  sourceTotal: number | undefined,
+  isCurrent: () => boolean,
+  markAgain?: MarkAgain,
+): Promise<boolean | null> {
+  // A diagram shows none of its source: a match in one is that diagram.
+  const beside = await besideDiagrams(target, matchText);
+  if (!isCurrent()) return null;
+  const again = markAgain !== undefined;
+  const reveal = (): boolean => {
+    if (beside?.diagram) {
+      // Source, where it is on screen as well, marks the text itself.
+      const inSource = document.querySelector("#preview .preview-pane-source") !== null
+        && revealExternalMatch(matchText, occurrence, sourceTotal, again);
+      revealDiagram(beside.diagram, inSource, again);
+      return true;
+    }
+    // Try where the reader already is. Forcing Rendered would override a
+    // deliberate global preference on every single result click.
+    //
+    // `sourceTotal` makes the attempt honest: the ordinal is a *source* ordinal,
+    // and rendering can drop occurrences (a match inside a link URL exists in
+    // the file but not in the rendered DOM). If an earlier occurrence was the
+    // dropped one, ordinal n would land on a *different* visible occurrence and
+    // silently highlight the wrong place — so the reveal first checks that the
+    // view holds exactly as many occurrences as the source, and refuses when it
+    // does not. The refusal falls through to Source, where the ordinal is
+    // exact because source is what was searched. An extra view flip when the
+    // counts diverge is the price of never lying about which hit was opened.
+    return beside && sourceTotal !== undefined
+      ? revealExternalMatch(matchText, occurrence - beside.before, sourceTotal - beside.total, again)
+      : revealExternalMatch(matchText, occurrence, sourceTotal, again);
+  };
+  if (!markAgain) return reveal();
+  markAgain(reveal);
+  return true;
+}
+
+// The drawn diagram that holds the hit or, for a hit beside diagrams, how many
+// occurrences their sources hold before it and altogether: the page shows none
+// of those, so they are not counted there. Null where no diagram on screen
+// holds the text.
+async function besideDiagrams(
+  target: SearchResultTarget,
+  matchText: string,
+): Promise<{ diagram: HTMLElement | null; before: number; total: number } | null> {
+  const preview = document.querySelector<HTMLElement>("#preview");
+  const diagrams = [...preview?.querySelectorAll<HTMLElement>(".mermaid") ?? []];
+  const sources = diagrams.map(diagram => diagram.dataset.mermaidSource ?? diagram.textContent ?? "");
+  if (!sources.some(source => source.includes(matchText))) return null;
+  const text = await documentSource(target.documentId);
+  if (text === null) return null;
+  const lines = text.split("\n");
+  const spans = blockSpans(lines, sources);
+  const at = spans.findIndex(span => span !== null && span.start <= target.line && target.line <= span.end);
+  if (at >= 0) return { diagram: diagrams[at]!, before: 0, total: 0 };
+  // In a split the Source pane is searched, and shows them all.
+  if (preview?.querySelector(".preview-pane-source")) return null;
+  let before = 0;
+  let total = 0;
+  for (const span of spans) {
+    if (!span) continue;
+    const held = countOccurrences(lines.slice(span.start - 1, span.end).join("\n"), matchText);
+    total += held;
+    if (span.end < target.line) before += held;
+  }
+  return { diagram: null, before, total };
 }
 
 function isDocumentInScope(documentId: string): boolean {

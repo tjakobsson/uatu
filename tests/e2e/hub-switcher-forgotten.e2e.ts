@@ -53,12 +53,12 @@ test("a workspace forgotten while the page was hidden leaves no badge and no Che
 
   await expect(badge).toBeHidden();
   await expect(label).toHaveText("Stopped");
-  await expect(page.locator("#hub-toggle")).not.toHaveAttribute("title", /awaiting/);
+  await expect(page.locator("#hub-toggle")).not.toHaveAttribute("title", /your answer/);
   await openWorkspaceSwitcher(page);
   const menu = page.locator("#hub-menu");
   await expect(menu.locator('.hub-menu-item[href="/s/kept/"]')).toHaveCount(1);
   await expect(menu.locator('.hub-menu-item[href="/s/scratch/"]')).toHaveCount(0);
   await expect(menu).not.toContainText("scratch");
-  await expect(menu).not.toContainText("Awaiting you");
+  await expect(menu).not.toContainText("Needs your answer");
   expect(await page.evaluate(() => (window as unknown as { uatuLabels: string[] }).uatuLabels)).not.toContain("Connected");
 });

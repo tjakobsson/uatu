@@ -6,7 +6,7 @@ import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 import { markExternalAnchors } from "../render/external-links";
-import { highlightCodeBlocks, markdownSanitizeSchema, sanitizeSrcsets } from "../render/markdown";
+import { applyGithubMarkup, highlightCodeBlocks, markdownSanitizeSchema, sanitizeSrcsets } from "../render/markdown";
 import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { measureChatWork } from "./performance";
 import type { ChatVisualInput } from "./visual-types";
@@ -156,7 +156,10 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
       return { type: "element", tagName: "span", properties: { "data-uatu-visual": String(index), ...(inSummary ? { "data-uatu-plain": "" } : {}) }, children: [] };
     });
   };
-  if (tree.type === "root") visit(tree);
+  if (tree.type === "root") {
+    visit(tree);
+    if (presentation) applyGithubMarkup(tree);
+  }
   // Capture-only enrichment shares occurrence parsing, not presentation work.
   const result = { html: presentation ? highlightCodeBlocks(toHtml(tree)) : "", visuals };
   const bytes = 2 * (key.length + result.html.length + visuals.reduce((n, visual) => n + visual.source.length + visual.alt.length, 0));

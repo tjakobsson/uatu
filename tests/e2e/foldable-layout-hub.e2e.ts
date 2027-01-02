@@ -13,7 +13,7 @@ import type { BuildInfo } from "../../src/shared/version";
 import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";
 import { captureScreenshot } from "./evidence";
 import { DUO, cssInsets, onDisplay, paintedColour, underInsets, usableArea, type Display } from "./foldable-helpers";
-import { childChatControl, expect, openWorkspaceSwitcher, test, type HubE2EInfo } from "./hub-fixtures";
+import { childChatControl, chooseNewWorktree, expect, openWorkspaceSwitcher, test, type HubE2EInfo } from "./hub-fixtures";
 
 // atlas is the session on screen. borealis is where a question waits.
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "borealis"], hasTouch: true, isMobile: true });
@@ -66,7 +66,7 @@ async function askInBorealis(hub: HubE2EInfo, itemId: string): Promise<() => Pro
  */
 async function quietBaseline(page: Page): Promise<void> {
   await expect(page.locator("#switcher-button")).toBeVisible();
-  await expect(page.locator("#switcher-button")).not.toHaveAttribute("aria-label", /awaiting/);
+  await expect(page.locator("#switcher-button")).not.toHaveAttribute("aria-label", /your answer/);
   await page.waitForTimeout(QUIET_BEFORE_NOTICE_MS + 100);
 }
 
@@ -85,6 +85,12 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedP
     await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/\S/);
     await expect(page.locator("#switcher-footer .switcher-build")).not.toContainText("built");
     await captureScreenshot(page, testInfo, `foldable-${name}-switcher`);
+    if (display.points.right > 0) {
+      // Beside a rail the sheet ends where Chat's picker does: before the rail.
+      const sheet = await rect(page.locator("#hub-menu"));
+      expect(sheet.right).toBeLessThanOrEqual((await rect(page.locator("#touch-tab-bar"))).left);
+      expect(sheet.bottom).toBeLessThan(display.viewport.height);
+    }
     if (name === "folded" || name === "unfoldedLandscape") {
       // The page follows the system's theme as it changes.
       await page.emulateMedia({ colorScheme: "dark" });
@@ -244,7 +250,7 @@ test("iPhone Duo, folded: the switcher button and its badge sit in the rail belo
     await expect(badge).toBeVisible();
     await expect(badge).toHaveClass(/is-awaiting/);
     await expect(badge).toHaveText("1");
-    await expect(button).toHaveAttribute("aria-label", /1 workspace awaiting your reply/);
+    await expect(button).toHaveAttribute("aria-label", /1 other workspace needs your answer/);
     const [terminal, cell, mark] = [await rect(page.locator("#touch-tab-terminal")), await rect(button), await rect(badge)];
     // The last cell of the rail: under the tabs, inside the inset, down to the bottom safe edge.
     expect(cell.top).toBeGreaterThanOrEqual(terminal.bottom - 0.5);
@@ -253,6 +259,8 @@ test("iPhone Duo, folded: the switcher button and its badge sit in the rail belo
     expect(cell.bottom).toBeCloseTo(area.bottom, 0);
     expect(cell.width).toBeGreaterThanOrEqual(44);
     expect(cell.height).toBeGreaterThanOrEqual(44);
+    // The count leaves the branch glyph whole.
+    expect((await rect(button.locator(".switcher-glyph"))).right).toBeLessThanOrEqual(mark.left);
     // The badge is inside its button.
     expect(mark.left).toBeGreaterThanOrEqual(cell.left - 0.5);
     expect(mark.right).toBeLessThanOrEqual(cell.right + 0.5);
@@ -301,17 +309,17 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
     await openSession(page, hub, display);
     await openWorkspaceSwitcher(page);
     await page.getByRole("button", { name: "New worktree in atlas", exact: true }).click();
-    const menu = page.getByRole("menu", { name: "Create worktree" });
+    const menu = page.getByRole("menu", { name: "New worktree" });
     await expectInside(display, { menu, "first item": menu.getByRole("menuitem").first(), "last item": menu.getByRole("menuitem").last() });
-    await menu.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: /New branch/ });
+    await menu.getByRole("menuitem", { name: "From a new branch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /New worktree/ });
     // The dialog's content is in a shadow tree, which a probe of the page
     // does not see into: its box and its buttons are measured themselves.
     await expectInside(display, {
       dialog,
-      Name: dialog.getByLabel("Name", { exact: true }),
+      Name: dialog.getByLabel("New branch name", { exact: true }),
       Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
-      Create: dialog.getByRole("button", { name: "Create", exact: true }),
+      Create: dialog.getByRole("button", { name: "Create worktree", exact: true }),
     });
     expect(await underInsets(page, display, undefined, { overlay: true })).toEqual([]);
     await captureScreenshot(page, testInfo, `overlay-${name}-worktree-dialog`);
@@ -321,16 +329,16 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
     const page = await hubContext.newPage();
     await onDisplay(page, display, { documents: true });
     await page.goto(`${hub.origin}/`);
-    await page.getByRole("button", { name: "Add worktree to atlas", exact: true }).click();
-    const menu = page.getByRole("menu", { name: "Create worktree" });
+    await chooseNewWorktree(page, "atlas");
+    const menu = page.getByRole("menu", { name: "New worktree" });
     await expectInside(display, { menu, "first item": menu.getByRole("menuitem").first(), "last item": menu.getByRole("menuitem").last() });
-    await menu.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: /New branch/ });
+    await menu.getByRole("menuitem", { name: "From a new branch", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /New worktree/ });
     await expectInside(display, {
       dialog,
-      Name: dialog.getByLabel("Name", { exact: true }),
+      Name: dialog.getByLabel("New branch name", { exact: true }),
       Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
-      Create: dialog.getByRole("button", { name: "Create", exact: true }),
+      Create: dialog.getByRole("button", { name: "Create worktree", exact: true }),
     });
     await captureScreenshot(page, testInfo, `overlay-${name}-hub-worktree-dialog`);
   });
@@ -343,11 +351,11 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
     const page = await hubContext.newPage();
     await onDisplay(page, display, { documents: true });
     await page.goto(`${hub.origin}/clone`);
+    await page.getByLabel("New folder name").fill("new");
     await page.locator("#create-workspace-open").click();
     const dialog = page.getByRole("dialog", { name: "Create workspace", exact: true });
     await expectInside(display, {
       dialog,
-      "Folder name": dialog.getByLabel("Folder name", { exact: true }),
       Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
       Create: dialog.locator("#create-workspace-submit"),
     });

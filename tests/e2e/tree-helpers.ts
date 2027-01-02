@@ -113,7 +113,12 @@ export async function openTreeFile(
       await row.locator('[data-item-section="content"]').click();
       clicked = true;
     }
-    await expect(row).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
+    // In touch mode the click leaves the Files tab, and a tree out of sight may
+    // draw no rows: then the document on its way in says that it landed.
+    await expect.poll(async () => {
+      if (await row.count() > 0) return row.getAttribute("aria-selected");
+      return String((await page.locator("#preview-path").textContent()) === (options.previewPath ?? path));
+    }, { timeout: 2_000 }).toBe("true");
   }, `click ${path} in the tree until it is selected`).toPass({ timeout: 10_000 });
   await expect(page.locator("#preview-path")).toHaveText(options.previewPath ?? path);
 }

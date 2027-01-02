@@ -46,6 +46,7 @@ import {
   foldNewerActivity,
   repositoryTitle,
   switcherBadge,
+  switcherBadgeNames,
   workspaceName,
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
@@ -311,13 +312,12 @@ export function initHubNav(): void {
     return {
       repository,
       name: branch ?? (current ? checkoutName(current) : currentId),
-      branchLike: branch !== null,
       running: listedRunning,
       // From the folded list: the stream's word that the child is gone
       // dims the dot before the list confirms the stop.
       live: currentSessionRunning(latest, currentId) === true,
       badge,
-      badgeLabel: switcherBadgeLabel(badge),
+      badgeLabel: switcherBadgeLabel(badge, switcherBadgeNames(latest, activity, currentId, badge)),
       start: rowStart.get(currentId) ?? null,
       unavailable: current?.availability ? checkoutStateWord(current, activity, latest)?.text ?? null : null,
     };

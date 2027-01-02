@@ -1,5 +1,7 @@
+import { ageNow } from "../shared/age-clock";
 import type { DocumentMeta, RootGroup } from "../shared/types";
 import type { DocumentPatch } from "../shared/document-updates";
+import { formatCommitAge } from "../shared/relative-time";
 
 export const fileKey = (doc: Pick<DocumentMeta, "rootId" | "id">): string => `${doc.rootId}\0${doc.id}`;
 export const normalizeFileQuery = (value: string): string => value.trim().replaceAll("\\", "/").toLowerCase();
@@ -11,12 +13,18 @@ export function compareRecent(a: DocumentMeta, b: DocumentMeta): number {
     || compareText(a.rootId, b.rootId) || compareText(a.id, b.id);
 }
 
-export function relativeWriteAge(mtimeMs: number, now = Date.now()): string {
+export function relativeWriteAge(mtimeMs: number, now = ageNow()): string {
   const seconds = Math.max(0, Math.floor((now - mtimeMs) / 1000));
   if (seconds < 60) return "now";
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
   return `${Math.floor(seconds / 86400)}d`;
+}
+
+// The age in words, for names and tooltips. Under a minute the row is not
+// repainted by the second, so the words name none.
+export function writtenAgo(mtimeMs: number, now = ageNow()): string {
+  return now - mtimeMs < 60_000 ? "less than a minute ago" : formatCommitAge(mtimeMs, now);
 }
 
 // Snapshots sort once. Patches remove/reinsert only affected entries, never

@@ -10,7 +10,7 @@ import { openChatConfiguration } from "./chat-helpers";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, PHONE, cssInsets, onDisplay, statusBox, surfaceArea, underInsets, usableArea, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
+import { DUO, PHONE, cssInsets, onDisplay, statusBox, surfaceArea, underInsets, usableArea, paintedColour, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
 import { wavFixture } from "./media-fixtures";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
@@ -135,6 +135,32 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape"] as const) 
       await expect(page.locator("#touch-tab-bar [aria-selected=true]")).toHaveCount(1);
     });
 
+    test("the rail stays while a message is written, and gives way to a software keyboard", async ({ page, request }) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-chat").click();
+      await page.locator("#chat-input").click();
+      await page.keyboard.type("no keyboard on the glass");
+      await expect(page.locator("#touch-tab-files")).toBeVisible();
+      await keyboard(page, display.viewport.height - 300);
+      await expect(page.locator("#touch-tab-files")).toBeHidden();
+      await keyboard(page, null);
+      await expect(page.locator("#touch-tab-files")).toBeVisible();
+    });
+
+    test("the terminal's text is 12 points until a size is chosen, which is kept", async ({ page, request }) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-terminal").click();
+      await waitForTerminalReady(page);
+      const size = () => page.locator("#terminal-panel .xterm-rows, #terminal-panel .xterm-char-measure-element").first().evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+      await expect.poll(size).toBe(16);
+      await page.locator("#terminal-font-decrease").click();
+      await expect.poll(size).toBe(15);
+      await page.reload();
+      await page.locator("#touch-tab-terminal").click();
+      await waitForTerminalReady(page);
+      await expect.poll(size).toBe(15);
+    });
+
     test("typing in Chat and in the terminal keeps both left of the column and above the keyboard", async ({ page, request }) => {
       await boot(page, request, display);
       const visible = Math.round(display.viewport.height * 0.55);
@@ -202,6 +228,49 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape"] as const) 
   });
 }
 
+// WCAG contrast of two `rgb(r, g, b)` colours.
+function contrast(one: string, other: string): number {
+  const luminance = (colour: string) => {
+    const [r, g, b] = colour.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(value => value / 255)
+      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const [light, dark] = [luminance(one), luminance(other)].sort((a, b) => b - a);
+  return (light! + 0.05) / (dark! + 0.05);
+}
+
+for (const colorScheme of ["light", "dark"] as const) for (const name of ["folded", "foldedLandscape", "unfoldedLandscape"] as const) {
+  test(`the rail is readable over the terminal and over a page: iPhone Duo, ${name}, ${colorScheme}`, async ({ page, request }) => {
+    await page.emulateMedia({ colorScheme });
+    await boot(page, request, DUO[name]);
+    for (const tab of ["terminal", "files"]) {
+      await page.locator(`#touch-tab-${tab}`).click();
+      if (tab === "terminal") await waitForTerminalReady(page);
+      for (const label of ["files", "preview", "chat", "terminal"]) {
+        const cell = page.locator(`#touch-tab-${label}`);
+        const text = await cell.evaluate(element => getComputedStyle(element).color);
+        // Beside the glyph, inside the cell: what the label is painted on.
+        const where = await box(page, `#touch-tab-${label}`);
+        const ground = await paintedColour(page, Math.round(where.left + 14), Math.round((where.top + where.bottom) / 2));
+        expect(contrast(text, ground), `${label} on the ${tab} tab: ${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) test(`the selected tab is readable in the bar under a split, ${colorScheme}`, async ({ page, request }) => {
+  await page.emulateMedia({ colorScheme });
+  await boot(page, request, { viewport: { width: 1024, height: 768 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 });
+  await page.locator("#touch-tab-preview").click();
+  if (await page.locator("html").getAttribute("data-split") === "off") await page.locator("#split-toggle").click();
+  await expect(page.locator("html")).toHaveAttribute("data-split", /side|stacked/);
+  const selected = page.locator('.touch-tab[aria-selected="true"]');
+  const text = await selected.evaluate(element => getComputedStyle(element).color);
+  const where = await box(page, '.touch-tab[aria-selected="true"]');
+  const ground = await paintedColour(page, Math.round(where.left + 24), Math.round((where.top + where.bottom) / 2));
+  expect(contrast(text, ground), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+});
+
 test.describe("the rail's marks: iPhone Duo, folded", () => {
   const display = DUO.folded;
   const area = usableArea(display);
@@ -236,15 +305,15 @@ test.describe("the rail's marks: iPhone Duo, folded", () => {
     await expect(page.locator("#touch-tab-terminal")).toHaveAttribute("data-badge", "");
 
     // A question the agent waits on.
-    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
+    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-chat-mark");
     const asked = await request.post("/__e2e/chat", { data: { action: "item", conversationId, item: { id: "permission:mark", type: "permission", createdAt: 10, requestId: "mark", action: "bash", resources: ["rm -rf build"], status: "pending" } } });
     expect(asked.ok()).toBe(true);
-    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("data-badge", "");
+    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("data-chat-mark", "waiting");
     await expect(page.locator("#touch-tab-chat")).toHaveAttribute("aria-description", "Needs your answer");
 
-    for (const tab of ["#touch-tab-terminal", "#touch-tab-chat"]) {
-      await expect(page.locator(`${tab} .touch-tab-badge`), tab).toBeVisible();
-      const [cell, mark] = [await box(page, tab), await box(page, `${tab} .touch-tab-badge`)];
+    for (const [tab, badge] of [["#touch-tab-terminal", ".touch-tab-badge"], ["#touch-tab-chat", ".chat-entry-mark"]] as const) {
+      await expect(page.locator(`${tab} ${badge}`), tab).toBeVisible();
+      const [cell, mark] = [await box(page, tab), await box(page, `${tab} ${badge}`)];
       expect(mark.width, tab).toBeGreaterThan(0);
       // Inside its tab, which is inside the rail.
       expect(mark.left, tab).toBeGreaterThanOrEqual(cell.left - 0.5);
@@ -263,12 +332,14 @@ test.describe("the rail's marks: iPhone Duo, folded", () => {
 });
 
 test.describe("the tab bar's placement", () => {
-  test("a rail on a short screen keeps each tab's name inside a 44 px cell", async ({ page, request }, testInfo) => {
+  test("a rail on a short screen keeps each tab's name inside a 44 point cell", async ({ page, request }, testInfo) => {
     await boot(page, request, DUO.folded);
     await expect(page.locator("html")).toHaveAttribute("data-tab-bar", "rail-right");
     // As short as a window gets with a keyboard up: 480 px.
     await page.setViewportSize({ width: DUO.folded.viewport.width, height: 480 });
-    await expect.poll(async () => (await box(page, "#touch-tab-files")).height).toBeCloseTo(44, 0);
+    await expect.poll(async () => (await box(page, "#touch-tab-files")).height).toBeCloseTo(44 / DUO.folded.rest, 0);
+    // The whole rail fits.
+    expect((await box(page, TABS.at(-1)!)).bottom).toBeLessThanOrEqual(480);
     for (const selector of TABS) {
       const cell = await box(page, selector);
       expect(cell.width, selector).toBeGreaterThanOrEqual(44);
@@ -447,19 +518,20 @@ test.describe("a rounded corner no inset covers", () => {
     expect((await shown(".sidebar")).top).toBe(0);
     // Files keeps its own 12 px gutter above its header and nothing more.
     expect(await padding(page, ".sidebar", "Top")).toBe(12);
-    await expectAtTop(".sidebar-header", ".brand-wordmark", "#ui-mode-toggle", 12);
+    await expectAtTop(".sidebar-top", ".brand-logo", "#ui-mode-toggle", 12);
     expect(await underInsets(page, tab), "Files").toEqual([]);
 
     await page.locator("#touch-tab-terminal").click();
     await waitForTerminalReady(page);
     expect(await padding(page, ".terminal-panel", "Top")).toBe(0);
-    await expectAtTop(".terminal-panel-header", ".terminal-panel-title", "#terminal-fullscreen");
+    await expectAtTop(".terminal-panel-header", ".terminal-panel-title", "#terminal-close");
     expect(await underInsets(page, tab), "Terminal").toEqual([]);
 
     await page.locator("#touch-tab-preview").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     expect(await padding(page, ".app-shell", "Top")).toBe(0);
-    await expectAtTop(".preview-header", ".preview-header .eyebrow", "#outline-toggle");
+    // The pinned filename is on the row of its controls.
+    await expectAtTop(".preview-header", "#outline-toggle", "#preview-path");
     expect(await underInsets(page, tab, ["top", "right", "left"]), "Preview").toEqual([]);
   });
 
@@ -587,8 +659,7 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     expect((await box(page, ".preview-shell")).top).toBeCloseTo(top, 0);
     expect((await box(page, ".preview-header")).bottom).toBeGreaterThanOrEqual(inset - 0.5);
     // Chat's header is its own height again and reaches the right edge.
-    const header = await box(page, ".chat-header");
-    expect(header.height).toBeLessThan(inset - top);
+    expect(await padding(page, ".chat-header", "Top")).toBeLessThan(16);
     expect(await padding(page, ".chat-header", "Right")).toBeLessThan(16);
     expect(await underInsets(page, display)).toEqual([]);
     await captureScreenshot(page, testInfo, "band-portrait-stacked");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { RootGroup } from "../shared/types";
-import { faviconSvg, identityColor, identityHue, pageTitle, projectLabel } from "./identity";
+import { faviconSvg, identityColor, identityHue, identityTextColor, pageTitle, projectLabel } from "./identity";
 
 function root(label: string, path: string): RootGroup {
   return { id: path, label, path, docs: [], hiddenCount: 0 };
@@ -64,11 +64,15 @@ describe("identityHue", () => {
 
 describe("pageTitle", () => {
   it("prefixes the label", () => {
-    expect(pageTitle("my-project")).toBe("my-project — uatu");
+    expect(pageTitle("my-project")).toBe("my-project — UatuCode");
   });
 
-  it("falls back to plain uatu without a label", () => {
-    expect(pageTitle(null)).toBe("uatu");
+  it("puts the open file first, where a tab strip shows it", () => {
+    expect(pageTitle("my-project", "guide.md")).toBe("guide.md · my-project — UatuCode");
+  });
+
+  it("falls back to the product name without a label", () => {
+    expect(pageTitle(null)).toBe("UatuCode");
   });
 });
 
@@ -83,5 +87,23 @@ describe("faviconSvg", () => {
     const svg = faviconSvg("<weird>", 0);
     expect(svg).toContain("&lt;");
     expect(svg).not.toContain("><</text>");
+  });
+});
+
+describe("identityTextColor", () => {
+  it("reads at 4.5:1 or better on every marker hue", () => {
+    const luminance = (rgb: number[]) => {
+      const [r, g, b] = rgb.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    for (let hue = 0; hue < 360; hue += 1) {
+      // hsl(hue, 60%, 45%): chroma 0.54 around lightness 0.45.
+      const x = 0.54 * (1 - Math.abs(((hue / 60) % 2) - 1));
+      const sector = [[0.54, x, 0], [x, 0.54, 0], [0, 0.54, x], [0, x, 0.54], [x, 0, 0.54], [0.54, 0, x]][Math.floor(hue / 60)]!;
+      const background = luminance(sector.map(value => value + 0.18));
+      const text = identityTextColor(hue) === "#ffffff" ? 1 : 0;
+      const ratio = (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

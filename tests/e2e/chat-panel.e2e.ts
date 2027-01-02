@@ -63,7 +63,7 @@ test.describe("desktop chat panel layout", () => {
 
   test("a narrow viewport yields to Preview and restores the panel on growth", async ({ page }) => {
     await openChatPanel(page);
-    await page.setViewportSize({ width: 880, height: 720 });
+    await page.setViewportSize({ width: 700, height: 720 });
     await expect(page.locator("html")).toHaveAttribute("data-chat-panel", "collapsed");
     // The yield must not overwrite the preference: growing restores the panel.
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -85,6 +85,59 @@ test.describe("desktop chat panel layout", () => {
     await expect(page.locator("#find-query")).toBeVisible();
     await expect(page.locator("#find-query")).toBeFocused();
     await expect(page.locator("#chat-find-slot #find-bar")).toHaveCount(1);
+  });
+
+  test("a drag of the divider resizes Chat once a frame and restyles nothing above it", async ({ page }) => {
+    await openChatPanel(page);
+    const work = await page.evaluate(async () => {
+      const root = document.documentElement;
+      const divider = document.getElementById("chat-resizer")!;
+      const chat = document.getElementById("chat-surface")!;
+      divider.setPointerCapture = () => {};
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const x = divider.getBoundingClientRect().left;
+      const pointer = (type: string, clientX: number) => divider.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX }));
+      let steps = 0;
+      document.addEventListener("uatu:before-surface-change", () => { steps++; });
+      const observer = new MutationObserver(() => {});
+      observer.observe(root, { attributes: true, attributeFilter: ["style", "data-chat-panel", "data-chat-overlay"] });
+      const before = chat.getBoundingClientRect().width;
+      await frame();
+      pointer("pointerdown", x);
+      for (let move = 1; move <= 50; move++) pointer("pointermove", x - move);
+      const inOneFrame = steps;
+      const rootWrites = observer.takeRecords().length;
+      pointer("pointerup", x - 50);
+      const after = chat.getBoundingClientRect().width;
+      return { inOneFrame, rootWrites, moved: Math.abs(after - before - 50) < 10, inline: chat.style.width, resizing: document.body.classList.contains("is-resizing-chat") };
+    });
+    // Work, not time: 50 moves in one frame are one new width, and the width
+    // every descendant inherits is written when the divider is let go.
+    expect(work).toEqual({ inOneFrame: 1, rootWrites: 0, moved: true, inline: "", resizing: false });
+  });
+
+  test("shrinking the window leaves the strip alone in the collapsed panel", async ({ page }) => {
+    await openChatPanel(page);
+    for (const [width, height] of [[720, 450], [400, 350]] as const) {
+      await page.setViewportSize({ width, height });
+      // The second size finds the panel collapsed already, so that alone says
+      // nothing: the page is read once it is laid out in the window it has now.
+      await expect.poll(() => page.evaluate(() => {
+        const box = document.getElementById("chat-surface")!.getBoundingClientRect();
+        return document.documentElement.dataset.chatPanel === "collapsed" && Math.round(box.right) === innerWidth && box.bottom <= innerHeight;
+      })).toBe(true);
+      const shown = await page.evaluate(() => {
+        const chat = document.getElementById("chat-surface")!;
+        const box = chat.getBoundingClientRect();
+        const strip = document.getElementById("chat-expand")!.getBoundingClientRect();
+        return {
+          visible: [...chat.children].filter(child => (child as HTMLElement).getClientRects().length > 0).map(child => child.id),
+          fills: Math.abs(strip.height - box.height) <= 2,
+          hits: [0.05, 0.5, 0.95].map(part => document.elementFromPoint(box.left + box.width / 2, box.top + box.height * part)?.closest("button")?.id),
+        };
+      });
+      expect(shown).toEqual({ visible: ["chat-expand"], fills: true, hits: ["chat-expand", "chat-expand", "chat-expand"] });
+    }
   });
 
   test("the terminal keeps its edges: bottom spans both surfaces, right keeps the right edge", async ({ page }) => {
@@ -114,6 +167,60 @@ test.describe("desktop chat panel layout", () => {
     expect(rightBoxes.terminal.left).toBeGreaterThanOrEqual(rightBoxes.chat.right);
   });
 
+  test("Escape in the rename form cancels it", async ({ page, request }) => {
+    await request.post("/__e2e/chat", { data: { action: "seed", title: "Kept title", items: [] } });
+    await page.reload();
+    await openChatPanel(page);
+    await page.locator("#chat-rename-conversation").click();
+    await page.locator("#chat-rename-title").fill("Typed by accident");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#chat-rename-form")).toBeHidden();
+    await expect(page.locator("#chat-rename-conversation")).toBeFocused();
+    await expect(page.locator("#chat-conversation-select option:checked")).toContainText("Kept title");
+    await page.locator("#chat-rename-conversation").click();
+    await expect(page.locator("#chat-rename-title")).toHaveValue("Kept title");
+  });
+
+  test("a narrow panel keeps the agent's and the model's names, and leaves out the level before the mode", async ({ page, request }) => {
+    await request.post("/__e2e/chat", { data: {
+      action: "seed", title: "Narrow", items: [],
+      configuration: { model: { providerId: "anthropic", modelId: "claude-sonnet" }, mode: "build", variant: "high" },
+    } });
+    await page.setViewportSize({ width: 800, height: 700 });
+    await page.reload();
+    await openChatPanel(page);
+    await page.locator("#chat-input").fill("Start");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#chat-stop")).toBeVisible();
+    const seen = await page.evaluate(() => {
+      // What does not fit wraps to a line below the control's one, which it cuts off.
+      const line = document.querySelector(".chat-configuration-line")!.getBoundingClientRect();
+      const whole = (selector: string, within?: DOMRect) => {
+        const element = document.querySelector<HTMLElement>(selector)!, box = element.getBoundingClientRect();
+        return box.width > 0 && element.scrollWidth <= element.clientWidth + 1 && (!within || box.top < within.bottom - 1);
+      };
+      return { agent: whole(".chat-context-agent"), model: whole("#chat-configuration-summary", line), reasoning: whole("#chat-configuration-variant-summary", line) };
+    });
+    // The level goes whole or not at all: never its icon alone, nor its word cut.
+    expect(seen).toEqual({ agent: true, model: true, reasoning: false });
+    for (const busy of [true, false]) {
+      for (const width of [1440, 1200, 1024, 960, 900, 850, 800]) {
+        await page.setViewportSize({ width, height: 700 });
+        const shown = await page.locator("#chat-configuration-variant-summary").evaluate(level => {
+          const clip = level.closest(".chat-configuration-line")!.getBoundingClientRect();
+          const visible = (element: Element | null) => {
+            const box = element?.getBoundingClientRect();
+            return !!box && box.width > 0 && box.bottom <= clip.bottom + 1 && box.top >= clip.top - 1;
+          };
+          return { icon: visible(level.parentElement!.querySelector("svg")), word: visible(level) && level.scrollWidth <= level.clientWidth + 1 };
+        });
+        expect(shown.icon && !shown.word, `${width} ${busy}`).toBe(false);
+      }
+      if (busy) await page.locator("#chat-stop").click();
+      await expect(page.locator("#chat-stop")).toBeHidden();
+    }
+  });
+
   test("the composer rail keeps trailing geometry across widths and routine states", async ({ page, request }) => {
     await request.post("/__e2e/chat", { data: { action: "seed", title: "Rail geometry", items: [] } });
     await page.reload();
@@ -125,11 +232,7 @@ test.describe("desktop chat panel layout", () => {
         const value = document.querySelector(selector)!.getBoundingClientRect();
         return { top: value.top, bottom: value.bottom, left: value.left, right: value.right, width: value.width, height: value.height };
       };
-      const composer = document.querySelector<HTMLElement>("#chat-composer")!;
-      const css = getComputedStyle(composer);
-      const contentWidth = composer.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
-      const twoRows = contentWidth <= 34 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-      return { twoRows, rail: rect(".chat-composer-actions"), trigger: rect("#chat-configuration-trigger"), status: rect("#chat-composer-status"), send: rect("#chat-send"), stop: rect("#chat-stop") };
+      return { rail: rect(".chat-composer-actions"), trigger: rect("#chat-configuration-trigger"), status: rect("#chat-composer-status"), send: rect("#chat-send"), stop: rect("#chat-stop") };
     });
 
     // The rail has settled at a width once two consecutive measurements
@@ -151,24 +254,26 @@ test.describe("desktop chat panel layout", () => {
     for (const fraction of [0.28, 0.42, 0.6]) {
       await page.evaluate(value => document.documentElement.style.setProperty("--chat-fraction", String(value)), fraction);
       const ready = await settled();
-      // The narrow fine-pointer composer deliberately has two rows. Keep
-      // status beside Send/Stop; configuration occupies the row above it.
-      expect(ready.send.top + ready.send.height / 2).toBeCloseTo(ready.status.top + ready.status.height / 2, 0);
-      if (ready.twoRows) expect(ready.trigger.bottom).toBeLessThanOrEqual(ready.status.top);
-      else expect(ready.trigger.top + ready.trigger.height / 2).toBeCloseTo(ready.status.top + ready.status.height / 2, 0);
-      expect(ready.send.top).toBeCloseTo(ready.stop.top, 0);
-      expect(ready.stop.left - ready.send.right).toBeGreaterThanOrEqual(8);
-      expect(ready.send.top + ready.send.height / 2).toBeGreaterThanOrEqual(ready.status.top + ready.status.height / 2);
-      expect(ready.send.right).toBeLessThanOrEqual(ready.rail.right + 1);
+      // At rest the row is the model and Send: nothing to stop or to report.
+      const middle = (box: { top: number; height: number }) => box.top + box.height / 2;
+      expect(middle(ready.trigger)).toBeCloseTo(middle(ready.send), 0);
+      expect(ready.stop.width).toBe(0);
+      expect(ready.send.right).toBeCloseTo(ready.rail.right, 0);
       for (const status of ["sending", "running", "failed", "idle"] as const) {
         await request.post("/__e2e/chat", { data: { action: "status", conversationId, status, ...(status === "failed" ? { message: "fixture failure" } : {}) } });
         await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", status === "running" ? "Working" : status === "idle" ? "Ready" : status[0]!.toUpperCase() + status.slice(1));
         const current = await measure();
-        expect(current.status.width).toBeCloseTo(ready.status.width, 1);
-        expect(current.status.left).toBeCloseTo(ready.status.left, 1);
-        expect(current.send.left).toBeCloseTo(ready.send.left, 1);
-        expect(current.send.top).toBeCloseTo(ready.send.top, 1);
-        expect(current.stop).toEqual(ready.stop);
+        expect(current.send).toEqual(ready.send);
+        expect(current.rail).toEqual(ready.rail);
+        if (status !== "sending" && status !== "running") { expect(current.stop.width).toBe(0); continue; }
+        // Stop stands beside Send. The state is on their row, or, where the
+        // model needs its room, on the keys' line below.
+        expect(middle(current.stop)).toBeCloseTo(middle(current.send), 0);
+        if (current.status.top < current.send.bottom) expect(middle(current.status)).toBeCloseTo(middle(current.send), 0);
+        expect(current.status.bottom).toBeLessThanOrEqual(current.rail.bottom + 0.5);
+        expect(current.trigger.width).toBeGreaterThanOrEqual(120);
+        expect(current.send.left - current.stop.right).toBeGreaterThanOrEqual(8);
+        expect(current.stop.left).toBeGreaterThan(current.status.right);
       }
     }
     const withoutContext = await measure();
@@ -178,9 +283,7 @@ test.describe("desktop chat panel layout", () => {
     } });
     await expect(page.locator("#chat-context-usage")).toBeVisible();
     const withContext = await measure();
-    expect(withContext.rail.right - withContext.status.right).toBeCloseTo(withoutContext.rail.right - withoutContext.status.right, 1);
-    expect(withContext.rail.right - withContext.send.right).toBeCloseTo(withoutContext.rail.right - withoutContext.send.right, 1);
-    expect(withContext.send.left - withContext.status.right).toBeCloseTo(withoutContext.send.left - withoutContext.status.right, 1);
+    expect(withContext.send).toEqual(withoutContext.send);
     await expect(page.locator("#chat-composer-error")).toContainText("fixture failure");
   });
 

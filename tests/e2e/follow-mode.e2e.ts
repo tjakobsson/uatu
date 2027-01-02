@@ -6,6 +6,7 @@ import { workspacePath } from "./config";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { naturalWidth, recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
+import { chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await recordDocumentFrames(page);
@@ -36,10 +37,8 @@ test("follow mode switches to the latest changed markdown file", async ({ page }
   const marker = `Changed by Playwright ${Date.now()}`;
   const relativePath = "guides/setup.md";
 
-  // Desktop keeps Follow in its own row under the header; the touch-only
-  // sidebar menu button is not shown.
+  // Desktop keeps Follow in its own row under the header.
   await expect(page.locator("#sidebar-mode-row #follow-toggle")).toBeVisible();
-  await expect(page.locator("#sidebar-menu-toggle")).toBeHidden();
 
   await page.locator("#follow-toggle").click();
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
@@ -142,7 +141,7 @@ test("follow mode stays on a document shown as Source when its embedded image ch
   });
   await page.goto("/");
   await expect(page.locator("#preview-path")).toHaveText("README.md");
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(page.locator("#preview pre.uatu-source-pre")).toBeVisible();
   await openTreeFile(page, "diagram.md");
   await expect(page.locator("#preview-path")).toHaveText("diagram.md");
@@ -205,10 +204,11 @@ test.describe("an image change while the shown document's images are unknown", (
     await expect(page.locator(`#view-${view}`)).toHaveAttribute("aria-checked", "true");
   }
 
+  // Diff needs a changed README: an unchanged one opens as a document.
   async function resetWithEmbeddedImage(request: Parameters<Parameters<typeof test>[1]>[0]["request"], view: "source" | "diff") {
     await request.post("/__e2e/reset", {
       data: {
-        ...(view === "diff" ? { git: true } : {}),
+        ...(view === "diff" ? { git: true, dirty: { "README.md": `# Uatu\n\nChanged.\n\n<img src="./hero.svg" alt="hero" />\n` } } : {}),
         extras: {
           "hero.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>`,
           // README stays the newest document, so Follow's catch-up keeps it.
@@ -258,7 +258,7 @@ test.describe("an image change while the shown document's images are unknown", (
       release();
       await (await answered).finished();
       // Rendered view shows the refreshed image in the document that embeds it.
-      await page.locator("#view-rendered").click();
+      await chooseView(page, "rendered");
       await expect.poll(() => naturalWidth(page, '#preview img[alt="hero"]')).toBe(48);
       await expect(page.locator("#preview-path")).toHaveText("README.md");
       expect(await page.evaluate(() => window.location.pathname)).toBe("/README.md");
@@ -375,4 +375,27 @@ test("enabling follow jumps to the most recently modified file", async ({ page }
   await page.locator("#follow-toggle").click();
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
+});
+
+test("Follow says what it follows, and says for a moment that choosing a file paused it", async ({ page }) => {
+  const chip = page.getByRole("button", { name: "Follow latest change", exact: true });
+  const label = page.locator(".follow-switch-label");
+  await expect(label).toHaveText("Follow latest change");
+  await chip.click();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await expect(chip).toHaveAttribute("title", /^On: /);
+
+  await openTreeFile(page, "README.md");
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+  await expect(label).toHaveText("Follow paused");
+  await expect(page.locator("#follow-status")).toHaveText("Follow paused");
+  await expect(label).toHaveText("Follow latest change", { timeout: 8000 });
+  await expect(page.locator("#follow-status")).toHaveText("");
+
+  // The switch says for itself that it was pressed.
+  await chip.click();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await chip.click();
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+  await expect(label).toHaveText("Follow latest change");
 });

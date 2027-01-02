@@ -855,7 +855,7 @@ describe("an open viewer across a re-render", () => {
       cover: () => { const panel = document.getElementById("terminal-panel")!; panel.setAttribute("data-display", "fullscreen"); panel.removeAttribute("hidden"); },
       uncover: () => { const panel = document.getElementById("terminal-panel")!; panel.setAttribute("hidden", ""); panel.setAttribute("data-display", "docked"); },
     },
-    { name: "the notification chat on desktop", mode: "desktop", cover: () => document.documentElement.setAttribute("data-notification-chat", ""), uncover: () => document.documentElement.removeAttribute("data-notification-chat") },
+    { name: "Chat over Preview on desktop", mode: "desktop", cover: () => document.documentElement.setAttribute("data-chat-overlay", ""), uncover: () => document.documentElement.removeAttribute("data-chat-overlay") },
   ];
   for (const { name, mode, cover, uncover } of coverings) {
     test(`a pending open is cancelled when ${name} comes in front of the Preview, and inline zoom is left alone`, () => {

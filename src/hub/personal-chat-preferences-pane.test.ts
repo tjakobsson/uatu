@@ -3,67 +3,141 @@ import { parseHTML } from "linkedom";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { settingsPage } from "./pages";
 
-test("personal preferences show confirmed saved state, conflicts and unavailable without optimistic saves", async () => {
+type Saved = { version: 1; revision: number; autoBackgroundOnSteer: boolean };
+
+// The pane over the real Settings markup and a Hub whose answers the test
+// scripts: `answer` sees each request and may refuse, delay or fail it.
+function setup(answer: (method: string, body: { expectedRevision: number; autoBackgroundOnSteer: boolean } | undefined, saved: Saved) => Promise<Response | undefined> | Response | undefined = () => undefined) {
   const { document, window } = parseHTML(settingsPage("alice"));
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
-  let state = { version: 1, revision: 0, autoBackgroundOnSteer: true };
-  let failure = false;
-  let conflict = false;
-  let resolveSave: (() => void) | undefined;
-  let saving: Promise<void> | undefined;
-  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async (url: string, init?: RequestInit) => {
-    calls.push({ url: String(url), init });
-    if (failure) return Response.json({ error: "unavailable" }, { status: 503 });
-    if (init?.method === "PUT") {
-      if (conflict) return Response.json({ error: "changed", current: state }, { status: 409 });
-      saving = new Promise<void>(resolve => { resolveSave = resolve; });
-      await saving;
-      state = { version: 1, revision: state.revision + 1, autoBackgroundOnSteer: JSON.parse(String(init.body)).autoBackgroundOnSteer };
+  const hub = { saved: { version: 1, revision: 0, autoBackgroundOnSteer: true } as Saved, writes: [] as number[] };
+  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async (_url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+    if (body) hub.writes.push(body.expectedRevision);
+    const scripted = await answer(method, body, hub.saved);
+    if (scripted) return scripted;
+    if (body) {
+      if (body.expectedRevision !== hub.saved.revision) return Response.json({ error: "changed", current: hub.saved }, { status: 409 });
+      hub.saved = { version: 1, revision: hub.saved.revision + 1, autoBackgroundOnSteer: body.autoBackgroundOnSteer };
     }
-    return Response.json(state);
+    return Response.json(hub.saved);
   }) as unknown as typeof fetch);
-  await pane.reload();
   const input = document.querySelector<HTMLInputElement>("#personal-chat-auto-background")!;
-  const form = document.querySelector<HTMLFormElement>("#personal-chat-preferences-form")!;
-  const status = document.querySelector("#personal-chat-preferences-status")!;
-  const error = document.querySelector("#personal-chat-preferences-error")!;
-  expect(input.checked).toBe(true);
-  expect(status.textContent).toBe("Saved");
-  input.checked = false;
-  const pending = form.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  await Promise.resolve();
-  expect(status.textContent).toBe("Saving…");
-  expect(state.autoBackgroundOnSteer).toBe(true);
-  expect(input.checked).toBe(false);
-  expect(input.disabled).toBe(true);
-  resolveSave!();
-  await pending;
-  expect(status.textContent).toBe("Saved");
-  expect(state.autoBackgroundOnSteer).toBe(false);
-  expect(input.checked).toBe(false);
-  expect(calls.find(call => call.init?.method === "PUT")?.init?.body).toBe('{"version":1,"expectedRevision":0,"autoBackgroundOnSteer":false}');
-  conflict = true;
-  input.checked = true;
-  await form.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(input.checked).toBe(true);
-  expect(error.textContent).toContain("another device");
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  conflict = false;
-  failure = true;
-  input.checked = true;
-  await form.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(status.textContent).toBe("Save not confirmed.");
-  expect(error.textContent).toContain("could not be saved");
-  expect(state.autoBackgroundOnSteer).toBe(false);
-  expect(input.disabled).toBe(true);
-  await pane.reload();
-  expect(status.textContent).toBe("Personal chat preferences are unavailable.");
-  expect(error.textContent).toContain("unavailable");
-  expect(error.textContent).toContain("cannot confirm");
-  expect(error.textContent).toContain("saved preferences may still apply");
-  expect(error.textContent).not.toContain("is skipped");
-  expect(input.disabled).toBe(true);
-  pane.stop();
+  return {
+    document, window, hub, pane, input,
+    status: document.querySelector("#personal-chat-preferences-status")!,
+    error: document.querySelector<HTMLElement>("#personal-chat-preferences-error")!,
+    // What a click does: the switch moves, then its change is handled.
+    flip: () => { input.checked = !input.checked; return (input.onchange as unknown as () => Promise<void>)(); },
+  };
+}
+
+test("a change saves at once, says so only when the Hub confirms, and leaves the switch usable", async () => {
+  let release!: () => void;
+  const page = setup(method => method === "PUT" ? new Promise<undefined>(resolve => { release = () => resolve(undefined); }) : undefined);
+  await page.pane.reload();
+  // At rest there is nothing to report.
+  expect(page.status.textContent).toBe("");
+  expect(page.input.checked).toBe(true);
+  const saving = page.flip();
+  expect(page.status.textContent).toBe("Saving…");
+  expect(page.input.disabled).toBe(false);
+  expect(page.hub.saved.autoBackgroundOnSteer).toBe(true);
+  release();
+  await saving;
+  expect(page.status.textContent).toBe("Saved");
+  expect(page.hub.saved).toEqual({ version: 1, revision: 1, autoBackgroundOnSteer: false });
+  expect(page.error.hidden).toBe(true);
+  page.pane.stop();
+});
+
+test("a change made while a save is out is saved after it", async () => {
+  const releases: Array<() => void> = [];
+  const page = setup(method => method === "PUT" ? new Promise<undefined>(resolve => releases.push(() => resolve(undefined))) : undefined);
+  await page.pane.reload();
+  const saving = page.flip();
+  void page.flip();
+  // A refresh meanwhile does not disturb it.
+  await page.pane.reload();
+  expect(page.hub.writes).toEqual([0]);
+  releases[0]!();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(page.hub.writes).toEqual([0, 1]);
+  releases[1]!();
+  await saving;
+  expect(page.status.textContent).toBe("Saved");
+  expect(page.input.checked).toBe(true);
+  expect(page.hub.saved).toEqual({ version: 1, revision: 2, autoBackgroundOnSteer: true });
+  page.pane.stop();
+});
+
+test("a competing change is never overwritten: the switch shows it, and switching again applies", async () => {
+  const page = setup();
+  await page.pane.reload();
+  page.hub.saved = { version: 1, revision: 2, autoBackgroundOnSteer: true }; // OFF and ON again elsewhere.
+  await page.flip();
+  expect(page.hub.saved.revision).toBe(2);
+  expect(page.input.checked).toBe(true);
+  expect(page.status.textContent).toBe("");
+  expect(page.error.textContent).toBe("Not saved: this setting was changed on another device. It is ON now; switch it again to change it.");
+  // A refresh that finds the same value keeps the explanation on screen.
+  await page.pane.reload();
+  expect(page.error.hidden).toBe(false);
+  await page.flip();
+  expect(page.hub.writes).toEqual([0, 2]);
+  expect(page.hub.saved).toEqual({ version: 1, revision: 3, autoBackgroundOnSteer: false });
+  expect(page.status.textContent).toBe("Saved");
+  expect(page.error.hidden).toBe(true);
+  page.pane.stop();
+});
+
+test("a competing change to the same value needs no attention", async () => {
+  const page = setup();
+  await page.pane.reload();
+  page.hub.saved = { version: 1, revision: 1, autoBackgroundOnSteer: false };
+  await page.flip();
+  expect(page.input.checked).toBe(false);
+  expect(page.status.textContent).toBe("Saved");
+  expect(page.error.hidden).toBe(true);
+  page.pane.stop();
+});
+
+test("an unconfirmed save ends on what the Hub says is saved", async () => {
+  for (const stored of [true, false]) {
+    const page = setup((method, _body, saved) => {
+      if (method !== "PUT") return undefined;
+      // The connection is lost, before or after the Hub stored it.
+      if (stored) Object.assign(saved, { revision: 1, autoBackgroundOnSteer: false });
+      throw new Error("offline");
+    });
+    await page.pane.reload();
+    await page.flip();
+    expect(page.input.checked).toBe(!stored);
+    expect(page.input.disabled).toBe(false);
+    expect(page.status.textContent).toBe("");
+    expect(page.error.textContent).toBe(`Could not confirm the change. The saved setting is ${stored ? "OFF" : "ON"}; switch it to try again.`);
+    page.pane.stop();
+  }
+});
+
+test("a setting that cannot be read is disabled and claims nothing, until a read succeeds", async () => {
+  let down = false;
+  const page = setup(() => down ? Response.json({ error: "unavailable" }, { status: 503 }) : undefined);
+  await page.pane.reload();
+  down = true;
+  await page.flip();
+  expect(page.input.disabled).toBe(true);
+  expect(page.status.textContent).toBe("Personal chat preferences are unavailable.");
+  expect(page.error.textContent).toContain("cannot confirm");
+  expect(page.error.textContent).toContain("saved preferences may still apply");
+  expect(page.error.textContent).not.toContain("is skipped");
+  down = false;
+  await page.pane.reload();
+  expect(page.input.disabled).toBe(false);
+  expect(page.input.checked).toBe(true);
+  expect(page.status.textContent).toBe("");
+  expect(page.error.hidden).toBe(true);
+  page.pane.stop();
 });
 
 test("Settings loads personal preferences on entry, focus, visibility and reconnect", async () => {
@@ -86,176 +160,6 @@ test("Settings loads personal preferences on entry, focus, visibility and reconn
   expect(reads).toBe(5);
 });
 
-test("drafts survive focus, visibility, entry and reconnect reads, including edits during an in-flight read", async () => {
-  const { document, window } = parseHTML(settingsPage("alice"));
-  let release: ((response: Response) => void) | undefined;
-  let delayed = false;
-  let reads = 0;
-  const saved = { version: 1, revision: 0, autoBackgroundOnSteer: true };
-  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async () => {
-    reads++;
-    if (delayed) return new Promise<Response>(resolve => { release = resolve; });
-    return Response.json(saved);
-  }) as unknown as typeof fetch);
-  await pane.start();
-  const input = document.querySelector<HTMLInputElement>('[role="switch"]')!;
-  const status = document.querySelector('[role="status"]')!;
-  const change = (checked: boolean) => { input.checked = checked; input.dispatchEvent(new window.Event("change")); };
-  change(false);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  Object.defineProperty(document, "visibilityState", { value: "visible" });
-  for (const event of ["focus", "online", "pageshow", "visibilitychange"]) {
-    (event === "visibilitychange" ? document : window).dispatchEvent(new window.Event(event));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(input.checked).toBe(false);
-    expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  }
-  expect(reads).toBe(5);
-  change(true);
-  expect(status.textContent).toBe("Saved");
-  delayed = true;
-  const pending = pane.reload();
-  change(false);
-  release!(Response.json(saved));
-  await pending;
-  expect(input.checked).toBe(false);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  expect(saved.autoBackgroundOnSteer).toBe(true);
-  pane.stop();
-});
-
-test("a competing refresh retains the draft's revision until conflict review, then explicit Save applies it", async () => {
-  const { document, window } = parseHTML(settingsPage("alice"));
-  let saved = { version: 1, revision: 0, autoBackgroundOnSteer: true };
-  const revisions: number[] = [];
-  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async (_url, init) => {
-    if (init?.method === "PUT") {
-      const body = JSON.parse(String(init.body));
-      revisions.push(body.expectedRevision);
-      if (body.expectedRevision !== saved.revision) return Response.json({ current: saved }, { status: 409 });
-      saved = { ...saved, revision: saved.revision + 1, autoBackgroundOnSteer: body.autoBackgroundOnSteer };
-    }
-    return Response.json(saved);
-  }) as typeof fetch);
-  await pane.reload();
-  const input = document.querySelector<HTMLInputElement>('[role="switch"]')!;
-  const form = document.querySelector<HTMLFormElement>("#personal-chat-preferences-form")!;
-  const status = document.querySelector('[role="status"]')!;
-  input.checked = false;
-  input.dispatchEvent(new window.Event("change"));
-  saved = { ...saved, revision: 2 }; // Another device saved OFF and then ON.
-  await pane.reload();
-  expect(input.checked).toBe(false);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  expect(document.querySelector('[role="alert"]')!.textContent).toContain("another device");
-  const error = document.querySelector("#personal-chat-preferences-error")!;
-  input.checked = true;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toBe("Saved");
-  expect(error.textContent).toContain("The saved setting is ON.");
-  expect(error.textContent).toContain("already matches");
-  expect(error.textContent).not.toContain("unsaved");
-  input.checked = false;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  expect(error.textContent).toContain("Your unsaved choice is kept");
-  await form.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(revisions).toEqual([0]);
-  expect(saved.autoBackgroundOnSteer).toBe(true);
-  expect(input.checked).toBe(false);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  await form.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(revisions).toEqual([0, 2]);
-  expect(saved.autoBackgroundOnSteer).toBe(false);
-  expect(status.textContent).toBe("Saved");
-  pane.stop();
-});
-
-test("conflict guidance follows reverting to the confirmed value and drafting again without writing", async () => {
-  const { document, window } = parseHTML(settingsPage("alice"));
-  let saved = { version: 1, revision: 0, autoBackgroundOnSteer: true };
-  let writes = 0;
-  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async (_url, init) => {
-    if (init?.method === "PUT") {
-      writes++;
-      return Response.json({ current: saved }, { status: 409 });
-    }
-    return Response.json(saved);
-  }) as typeof fetch);
-  await pane.reload();
-  saved = { version: 1, revision: 1, autoBackgroundOnSteer: false };
-  const input = document.querySelector<HTMLInputElement>('[role="switch"]')!;
-  const status = document.querySelector('[role="status"]')!;
-  const error = document.querySelector("#personal-chat-preferences-error")!;
-  await document.querySelector<HTMLFormElement>("#personal-chat-preferences-form")!.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  expect(error.textContent).toContain("The saved setting is OFF.");
-  input.checked = false;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toBe("Saved");
-  expect(error.textContent).toContain("Changed on another device.");
-  expect(error.textContent).toContain("The saved setting is OFF.");
-  expect(error.textContent).toContain("Your choice already matches the saved setting.");
-  expect(error.textContent).not.toContain("unsaved");
-  expect(error.textContent).not.toContain("Save ");
-  input.checked = true;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  expect(error.textContent).toContain("The saved setting is OFF.");
-  expect(error.textContent).toContain("Your unsaved choice is kept");
-  expect(error.textContent).toContain("Save");
-  expect(error.textContent).not.toContain("already matches");
-  expect(writes).toBe(1);
-  expect(saved).toEqual({ version: 1, revision: 1, autoBackgroundOnSteer: false });
-  pane.stop();
-});
-
-test("failed reads preserve drafts and an unknown save is only reconciled by a confirmed read", async () => {
-  const { document, window } = parseHTML(settingsPage("alice"));
-  let saved = { version: 1, revision: 0, autoBackgroundOnSteer: true };
-  let unavailable = false;
-  const pane = createPersonalChatPreferencesPane(document, window as unknown as Window, (async (_url, init) => {
-    if (unavailable) throw new Error("offline");
-    if (init?.method === "PUT") {
-      saved = { ...saved, revision: 1, autoBackgroundOnSteer: false };
-      throw new Error("Connection lost. Save not confirmed.");
-    }
-    return Response.json(saved);
-  }) as typeof fetch);
-  await pane.reload();
-  const input = document.querySelector<HTMLInputElement>('[role="switch"]')!;
-  const status = document.querySelector('[role="status"]')!;
-  input.checked = false;
-  input.dispatchEvent(new window.Event("change"));
-  unavailable = true;
-  await pane.reload();
-  expect(input.checked).toBe(false);
-  expect(input.disabled).toBe(true);
-  expect(status.textContent).toContain("unavailable");
-  const error = document.querySelector("#personal-chat-preferences-error")!;
-  const unavailableMessage = error.textContent;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toContain("unavailable");
-  expect(error.textContent).toBe(unavailableMessage);
-  unavailable = false;
-  await pane.reload();
-  expect(input.checked).toBe(false);
-  expect(input.disabled).toBe(false);
-  expect(status.textContent).toBe("Unsaved changes — Save to apply.");
-  await document.querySelector<HTMLFormElement>("form#personal-chat-preferences-form")!.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(status.textContent).toBe("Save not confirmed.");
-  expect(input.disabled).toBe(true);
-  const unknownMessage = error.textContent;
-  input.dispatchEvent(new window.Event("change"));
-  expect(status.textContent).toBe("Save not confirmed.");
-  expect(error.textContent).toBe(unknownMessage);
-  await pane.reload();
-  expect(status.textContent).toBe("Saved");
-  expect(input.checked).toBe(false);
-  expect(input.disabled).toBe(false);
-  pane.stop();
-});
-
 test("outdated reads and save completions after stop cannot replace the current pane", async () => {
   const { document, window } = parseHTML(settingsPage("alice"));
   const pending: Array<(response: Response) => void> = [];
@@ -266,31 +170,25 @@ test("outdated reads and save completions after stop cannot replace the current 
   await newer;
   pending[0]!(Response.json({ version: 1, revision: 0, autoBackgroundOnSteer: true }));
   await older;
-  const input = document.querySelector<HTMLInputElement>('[role="switch"]')!;
-  const status = document.querySelector('[role="status"]')!;
+  const input = document.querySelector<HTMLInputElement>("#personal-chat-auto-background")!;
+  const status = document.querySelector("#personal-chat-preferences-status")!;
   expect(input.checked).toBe(false);
   input.checked = true;
-  input.dispatchEvent(new window.Event("change"));
-  const save = document.querySelector<HTMLFormElement>("form#personal-chat-preferences-form")!.onsubmit!({ preventDefault() {} } as SubmitEvent);
-  expect(input.disabled).toBe(true);
+  const save = (input.onchange as unknown as () => Promise<void>)();
   expect(status.textContent).toBe("Saving…");
   pane.stop();
   pending[2]!(Response.json({ version: 1, revision: 3, autoBackgroundOnSteer: true }));
   await save;
   expect(status.textContent).toBe("Saving…");
-  expect(input.disabled).toBe(true);
 });
 
-test("personal scope and all eligible shells are disclosed separately from machine agent logins", () => {
+test("the setting's scope and the shells it reaches are stated apart from machine agent logins", () => {
   const { document } = parseHTML(settingsPage("alice"));
   const section = document.querySelector("#personal-chat-preferences-pane")!;
   expect(section.textContent).toContain("Personal chat preferences");
   expect(section.textContent).toContain("Keep workers running when I steer");
   expect(section.querySelector('[role="switch"]')).not.toBeNull();
-  expect(section.querySelector("details")!.hasAttribute("open")).toBe(false);
-  expect(section.querySelector("#personal-chat-preferences-help")!.textContent).toBe("Applies to your account on this Hub.");
-  expect(section.textContent).toContain("across devices and workspaces");
-  expect(section.textContent).toContain("including shell commands");
-  expect(section.textContent).toContain("not job starts");
+  expect(section.querySelector(".personal-chat-details")!.textContent).toContain("applies to your account on this Hub.");
+  expect(section.textContent).toContain("shell commands");
   expect(document.querySelector("#agent-accounts-pane")!.textContent).toContain("this machine");
 });

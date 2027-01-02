@@ -11,7 +11,6 @@ test("personal preferences and retained unknown receipt documentation", async ({
   await settings.goto(`${hub.origin}/settings`);
   await expect(settings.getByLabel("Keep workers running when I steer")).toBeEnabled();
   await expect(settings.locator("body")).not.toContainText("Credentials could not be loaded");
-  await settings.getByText("Learn more", { exact: true }).click();
   await settings.getByLabel("Keep workers running when I steer").scrollIntoViewIfNeeded();
   await captureScreenshot(settings, info, "08-personal-preferences-light");
   await settings.close();

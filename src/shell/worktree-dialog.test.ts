@@ -353,7 +353,7 @@ describe("response contract boundary", () => {
     const h = harness({ "/": () => ({ inventory: {} }) });
     await open(h);
     expect(h.text()).toContain("Invalid worktree response.");
-    expect(h.text()).not.toContain("Every worktree Git lists is registered.");
+    expect(h.text()).not.toContain("Every worktree Git lists is already in UatuCode.");
   });
   test("malformed operation result never commits", async () => {
     const h = harness({ "/": () => inventory([mainCheckout(), checkout()]), "/create": () => ({ ok: true }) });
@@ -386,7 +386,7 @@ describe("response contract boundary", () => {
     const h = harness({ "/": () => inventory([mainCheckout(), checkout()]), "/preflight-delete": () => ({ ok: true, requiresStop: false }) });
     await open(h, { view: "delete", id: "atlas-child" });
     expect(h.text()).toContain("Invalid worktree response.");
-    expect(h.button("Delete")).toBeUndefined();
+    expect(h.button("Delete worktree")).toBeUndefined();
   });
   test("malformed JSON has a clean error and no automatic retry", async () => {
     const h = harness({ "/": () => new Response("{ not-json") });
@@ -414,7 +414,7 @@ describe("response contract boundary", () => {
 // dashboard cannot show — the checkouts Git lists for this repository that
 // Uatu has not registered — so there is no general inventory view, no
 // Refresh/Create toolbar, no main row and no registered rows.
-describe("the register list (Register worktree…)", () => {
+describe("the register list (Add existing worktree)", () => {
   const retained = () => checkout({
     checkoutId: "c-retained", workspaceId: undefined, registered: false,
     ownership: "uatu", branch: "feature/retained", sourceRef: "main",
@@ -436,8 +436,8 @@ describe("the register list (Register worktree…)", () => {
     expect(h.button("Cancel")).toBeTruthy();
     release!();
     await settle();
-    expect(h.text()).toContain("Every worktree Git lists is registered.");
-    expect(h.text()).toContain("Worktrees of Atlas that Git lists and Uatu has not registered.");
+    expect(h.text()).toContain("Every worktree Git lists is already in UatuCode.");
+    expect(h.text()).toContain("Worktrees of Atlas that Git lists and UatuCode does not have yet.");
     expect(h.main().hasAttribute("aria-busy")).toBe(false);
   });
 
@@ -459,11 +459,11 @@ describe("the register list (Register worktree…)", () => {
     const labels = (index: number) => [...cards[index]!.querySelectorAll("button, a")].map(node => (node.textContent ?? "").trim());
     expect(cards[0]!.querySelector(".wt-muted")!.textContent).toBe("External worktree");
     expect(cards[0]!.querySelector(".wt-card-path")!.getAttribute("title")).toBe("/w/atlas.worktrees/feature-a");
-    expect(labels(0)).toEqual(["Register workspace"]);
+    expect(labels(0)).toEqual(["Add worktree"]);
     // A Uatu-created checkout whose registration did not complete: the retry
     // acts on that same checkout, and its recorded origin is still truthful.
     expect(cards[1]!.querySelector(".wt-muted")!.textContent).toBe("from main");
-    expect(labels(1)).toEqual(["Retry registration"]);
+    expect(labels(1)).toEqual(["Try adding again"]);
 
     // No general-inventory affordances survive.
     const buttons = [...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim());
@@ -473,13 +473,13 @@ describe("the register list (Register worktree…)", () => {
     expect(h.main().querySelector('a[href="/clone"]')).toBeNull();
   });
 
-  test("a row's Register workspace opens registration for that checkout", async () => {
+  test("a row's Add worktree opens registration for that checkout", async () => {
     const h = harness({ "/": () => inventory([mainCheckout(), external()]) });
     await open(h);
-    h.click(h.button("Register workspace"));
+    h.click(h.button("Add worktree"));
     await settle();
-    expect(h.heading().textContent).toBe("Register workspace");
-    expect(h.text()).toContain("Register as agent/outside at its existing path.");
+    expect(h.heading().textContent).toBe("Add existing worktree");
+    expect(h.text()).toContain("UatuCode adds agent/outside where it is");
   });
 
   // W4: a transport failure (not a non-2xx response — the fetch call itself
@@ -492,7 +492,7 @@ describe("the register list (Register worktree…)", () => {
     await open(h);
     expect(h.main().querySelector("[role=alert]")!.textContent)
       .toBe("Request failed. Nothing was retried automatically.");
-    expect(h.heading().textContent).toBe("Register worktree");
+    expect(h.heading().textContent).toBe("Add existing worktree");
   });
 
   test("an errored inventory reports its own reason", async () => {
@@ -513,7 +513,7 @@ describe("what a registered row may do (worktreeRowActions, shared by the dashbo
   const folder = { id: "notes", running: false };
   const all: { id: string; parentId?: string }[] = [main, child, folder];
 
-  test("a stopped Uatu-created worktree can be deleted or removed; running, it can only be deleted (its dialog stops it)", () => {
+  test("a stopped UatuCode-created worktree can be deleted or removed; running, it can only be deleted (its dialog stops it)", () => {
     expect(worktreeRowActions(child, all, "feature/a")).toEqual({
       delete: { view: "delete", id: "atlas-a" },
       forget: { view: "forget", id: "atlas-a", label: "feature/a", checkout: true },
@@ -522,7 +522,7 @@ describe("what a registered row may do (worktreeRowActions, shared by the dashbo
     expect(worktreeRowActions({ ...child, running: true }, all, "feature/a")).toEqual({ delete: { view: "delete", id: "atlas-a" }, refresh: false });
   });
 
-  test("a worktree Uatu did not create is never deleted, only removed from Uatu", () => {
+  test("a worktree UatuCode did not create is never deleted, only removed from UatuCode", () => {
     for (const ownership of ["external", "uncertain", undefined]) {
       const actions = worktreeRowActions({ ...child, ownership }, all, "feature/a");
       expect(actions.delete).toBeUndefined();
@@ -575,24 +575,24 @@ describe("what a registered row may do (worktreeRowActions, shared by the dashbo
 });
 
 describe("the fork menu", () => {
-  // "Register worktree…" is the third item — the one entry point, from the
+  // "Add existing worktree" is the third item — the one entry point, from the
   // workspace switcher and (via the identical dashboard fork button) from the dashboard,
   // to the checkouts Git lists that Uatu has not registered.
   test("offers exactly the three creation/discovery items and opens the dialog in the chosen one", async () => {
     const h = harness({ "/": () => inventory([mainCheckout()]) });
     openWorktreeFork({ api: API, source: { id: "atlas", name: "Atlas" } }, h.anchor);
     const menu = h.document.querySelector('[role="menu"]')!;
-    expect(menu.getAttribute("aria-label")).toBe("Create worktree");
+    expect(menu.getAttribute("aria-label")).toBe("New worktree");
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent))
-      .toEqual(["New branch / worktree", "Existing branch", "Register worktree…"]);
+      .toEqual(["From a new branch", "From an existing branch", "Add existing worktree"]);
     h.click(menu.querySelectorAll('[role="menuitem"]')[1]);
     await settle();
     expect(h.document.querySelector('[role="menu"]')).toBeNull();
-    expect(h.text()).toContain("Existing branch · Atlas");
+    expect(h.text()).toContain("New worktree in Atlas");
     expect(h.main().querySelector("[name=branch]")).toBeNull();
   });
 
-  test("Register worktree… opens straight into the register list, with no occupancy detour", async () => {
+  test("Add existing worktree opens straight into the register list, with no occupancy detour", async () => {
     const external = checkout({ checkoutId: "c-ext", workspaceId: undefined, registered: false, ownership: "external", branch: "agent/r6", sourceRef: undefined });
     const h = harness({ "/": () => inventory([mainCheckout(), external]) });
     openWorktreeFork({ api: API, source: { id: "atlas", name: "Atlas" } }, h.anchor);
@@ -600,11 +600,11 @@ describe("the fork menu", () => {
     h.click(menu.querySelectorAll('[role="menuitem"]')[2]);
     await settle();
     expect(h.document.querySelector('[role="menu"]')).toBeNull();
-    expect(h.heading().textContent).toBe("Register worktree");
+    expect(h.heading().textContent).toBe("Add existing worktree");
     // An unregistered external tree is listed there, offering registration —
     // never opened or registered by the entry point itself.
     expect(h.text()).toContain("agent/r6");
-    expect(h.button("Register workspace")).toBeTruthy();
+    expect(h.button("Add worktree")).toBeTruthy();
     expect(h.requests.some(request => request.path === "/create")).toBe(false);
   });
 
@@ -665,10 +665,10 @@ describe("creation", () => {
   test("the new dialog preselects local main and Create needs a valid name", async () => {
     const h = harness({ "/": () => inventory([mainCheckout()], refs) });
     await open(h, { view: "create", mode: "new" });
-    expect(h.text()).toContain("New branch / worktree · Atlas");
+    expect(h.text()).toContain("New worktree in Atlas");
     const selection = h.main().querySelector<HTMLInputElement>("[name=selection]")!;
     const name = h.main().querySelector<HTMLInputElement>("[name=branch]")!;
-    const create = h.button("Create")!;
+    const create = h.button("Create worktree")!;
     expect(selection.value).toBe("local:main");
     expect(create.disabled).toBe(true);
     name.value = "--force";
@@ -697,11 +697,11 @@ describe("creation", () => {
     const h = harness({ "/": () => inventory([mainCheckout()], refs) });
     await open(h, { view: "create", mode: "existing" });
     expect(h.main().querySelector<HTMLInputElement>("[name=selection]")!.value).toBe("");
-    expect(h.button("Create")!.disabled).toBe(true);
-    expect(h.main().querySelector("label")!.textContent).toContain("Branch");
+    expect(h.button("Create worktree")!.disabled).toBe(true);
+    expect(h.main().querySelector("label")!.textContent).toContain("Existing branch");
   });
 
-  test("a new branch is created from the committed selection, closes the dialog and offers explicit Open", async () => {
+  test("a new branch is created from the committed selection, closes the dialog and offers explicit Start and open", async () => {
     const created = checkout({ checkoutId: "c-new", workspaceId: "w-new", branch: "feature/new" });
     const h = harness({
       "/": () => inventory([mainCheckout()], refs),
@@ -722,7 +722,7 @@ describe("creation", () => {
     const toast = h.document.querySelector("[data-worktree-confirmation]")!;
     expect(toast.textContent).toContain("Created feature/new");
     expect(h.navigations).toEqual([]);
-    h.click([...toast.querySelectorAll("button")].find(node => node.textContent === "Open"));
+    h.click([...toast.querySelectorAll("button")].find(node => node.textContent === "Start and open"));
     await settle();
     expect(h.navigations).toEqual(["/s/w-new/"]);
   });
@@ -761,7 +761,7 @@ describe("creation", () => {
     expect(h.dialog()).not.toBeNull();
     const alert = h.main().querySelector("[role=alert]")!;
     expect(alert.textContent).toContain("Branch already checked out.");
-    expect([...alert.querySelectorAll("button, a")].map(node => (node.textContent ?? "").trim())).toEqual(["Start"]);
+    expect([...alert.querySelectorAll("button, a")].map(node => (node.textContent ?? "").trim())).toEqual(["Start and open"]);
     // The draft survives: name, query and the committed selection.
     expect(h.main().querySelector<HTMLInputElement>("[name=branch]")!.value).toBe("feature/a");
     expect(h.main().querySelector<HTMLInputElement>("[name=selection]")!.value).toBe("local:main");
@@ -786,11 +786,11 @@ describe("creation", () => {
     name.dispatchEvent(new h.window.Event("input"));
     h.submit();
     await settle();
-    expect(h.text()).toContain("Register workspace");
+    expect(h.text()).toContain("Add existing worktree");
     expect(h.text()).toContain("Registration failed.");
     expect(h.text()).toContain("Atlas / feature/new");
-    expect(h.button("Retry registration")).toBeTruthy();
-    expect(h.button("Create")).toBeUndefined();
+    expect(h.button("Try adding again")).toBeTruthy();
+    expect(h.button("Create worktree")).toBeUndefined();
     h.submit();
     await settle();
     expect(h.requests.find(request => request.path === "/register")!.body)
@@ -862,7 +862,7 @@ describe("fetch remote branches", () => {
     // The initial base rule never reapplies to a submitted draft, even
     // though "main" is still gone and "feature/a" is now the only local ref.
     expect(h.main().querySelector<HTMLInputElement>("[name=branch]")!.value).toBe("feature/new");
-    expect(h.button("Create")!.disabled).toBe(true);
+    expect(h.button("Create worktree")!.disabled).toBe(true);
   });
 });
 
@@ -880,8 +880,8 @@ describe("guarded deletion", () => {
     expect(h.text()).toContain("Atlas / feature/a");
     expect(h.text()).toContain("The worktree’s files will be removed. The Git branch will be kept.");
     expect(h.text()).not.toContain("/w/atlas.worktrees");
-    expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim())).toEqual(["Cancel", "Delete"]);
-    expect(h.button("Delete")!.className).toBe("danger");
+    expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim())).toEqual(["Cancel", "Delete worktree"]);
+    expect(h.button("Delete worktree")!.className).toBe("danger");
     expect(h.main().querySelector("input")).toBeNull();
     h.submit();
     await settle();
@@ -899,7 +899,7 @@ describe("guarded deletion", () => {
       "/delete": () => ({ ok: true, operationId: "op", kind: "delete", phase: "complete", registered: false, started: false }),
     });
     await open(h, { view: "delete", id: "atlas-child" });
-    expect(h.text()).toContain("Its Uatu terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
+    expect(h.text()).toContain("Its UatuCode terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
     expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim())).toEqual(["Cancel", "Stop and delete"]);
     h.submit();
     await settle();
@@ -911,11 +911,11 @@ describe("guarded deletion", () => {
     // Local data is not a preflight blocker any more: it is disclosed with
     // a required acknowledgement (below). Everything here still blocks.
     const blockers = [
-      ["git-lock", "Resolve the Git lock outside Uatu, then try again. Files and registration retained."],
-      ["external-activity", "External activity is using this checkout. Stop it outside Uatu, then try again."],
-      ["nested-dependency", "Resolve the nested checkout dependency outside Uatu, then try again."],
-      ["nested-dependency", "This worktree contains a submodule or another Git repository (mods/sub). Remove or move it outside Uatu first. Nothing was removed."],
-      ["ownership-required", "Only a verified Uatu-created checkout can be deleted."],
+      ["git-lock", "Resolve the Git lock outside UatuCode, then try again. Files and registration retained."],
+      ["external-activity", "External activity is using this checkout. Stop it outside UatuCode, then try again."],
+      ["nested-dependency", "Resolve the nested checkout dependency outside UatuCode, then try again."],
+      ["nested-dependency", "This worktree contains a submodule or another Git repository (mods/sub). Remove or move it outside UatuCode first. Nothing was removed."],
+      ["ownership-required", "Only a verified UatuCode-created checkout can be deleted."],
     ];
     for (const [code, message] of blockers) {
       const h = harness({
@@ -931,7 +931,7 @@ describe("guarded deletion", () => {
     }
   });
 
-  test("a checkout Uatu did not create is blocked before any preflight answer is trusted", async () => {
+  test("a checkout UatuCode did not create is blocked before any preflight answer is trusted", async () => {
     const external = checkout({ checkoutId: "c-ext", workspaceId: "w-ext", ownership: "external", branch: "agent/ext", sourceRef: undefined });
     const h = harness({
       "/": () => inventory([mainCheckout(), external]),
@@ -939,7 +939,7 @@ describe("guarded deletion", () => {
     });
     await open(h, { view: "delete", id: "w-ext" });
     expect(h.main().querySelector("[role=alert]")!.textContent)
-      .toBe("Only a verified Uatu-created checkout can be deleted. Restore or verify it outside Uatu.");
+      .toBe("Only a verified UatuCode-created checkout can be deleted. Restore or verify it outside UatuCode.");
     expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim())).toEqual(["Cancel"]);
   });
 
@@ -949,14 +949,14 @@ describe("guarded deletion", () => {
       "/preflight-delete": () => ({ ok: true, checkout: checkout(), requiresStop: false }),
       "/delete": () => ({
         ok: false, operationId: "op", kind: "delete", phase: "stopping",
-        error: { code: "stop-failed", message: "Could not stop the Uatu session. Checkout and registration retained; no removal occurred.", retry: "retry-delete" },
+        error: { code: "stop-failed", message: "Could not stop the UatuCode session. Checkout and registration retained; no removal occurred.", retry: "retry-delete" },
       }),
     });
     await open(h, { view: "delete", id: "atlas-child" });
     h.submit();
     await settle();
     expect(h.dialog()).not.toBeNull();
-    expect(h.main().querySelector("[role=alert]")!.textContent).toContain("Could not stop the Uatu session.");
+    expect(h.main().querySelector("[role=alert]")!.textContent).toContain("Could not stop the UatuCode session.");
     expect(h.text()).not.toContain("The Git branch will be kept.");
     expect(h.changed).toEqual([]);
   });
@@ -1013,7 +1013,23 @@ describe("deletion with local data", () => {
     expect(acknowledge(h)!.hasAttribute("required")).toBe(true);
     expect(acknowledge(h)!.checked === true || acknowledge(h)!.hasAttribute("checked")).toBe(false);
     expect(acknowledge(h)!.closest("label")!.textContent).toBe("Permanently delete these files with the worktree.");
-    expect(buttons(h)).toEqual(["Cancel", "Delete"]);
+    expect(buttons(h)).toEqual(["Cancel", "Delete worktree"]);
+  });
+
+  test("the focus starts on Cancel, not on the checkbox that agrees to the loss", async () => {
+    const h = withData({ untracked: { count: 1, sample: ["scratch.txt"] } });
+    const focused: string[] = [];
+    let prototype = Object.getPrototypeOf(document.createElement("button")) as object;
+    while (!Object.hasOwn(prototype, "focus") && Object.getPrototypeOf(prototype) !== Object.prototype) prototype = Object.getPrototypeOf(prototype);
+    const original = Object.getOwnPropertyDescriptor(prototype, "focus");
+    Object.defineProperty(prototype, "focus", { configurable: true, writable: true, value(this: HTMLElement) { focused.push(this.getAttribute("name") ?? this.textContent ?? ""); } });
+    try {
+      await open(h, { view: "delete", id: "atlas-child" });
+    } finally {
+      if (original) Object.defineProperty(prototype, "focus", original); else Reflect.deleteProperty(prototype, "focus");
+    }
+    expect(acknowledge(h)).not.toBeNull();
+    expect(focused.at(-1)).toBe("Cancel");
   });
 
   test("all three categories appear in a fixed order, and a running tree keeps Stop and delete", async () => {
@@ -1027,7 +1043,7 @@ describe("deletion with local data", () => {
     const order = ["Uncommitted changes (1)", "Untracked files (1)", "Ignored files and folders (1)"].map(label => text.indexOf(label));
     expect(order.every(index => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(h.text()).toContain("Its Uatu terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
+    expect(h.text()).toContain("Its UatuCode terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept.");
     expect(buttons(h)).toEqual(["Cancel", "Stop and delete"]);
     expect(acknowledge(h)).not.toBeNull();
   });
@@ -1066,7 +1082,7 @@ describe("deletion with local data", () => {
     expect(h.main().querySelector("[role=alert]")!.textContent).toBe("Confirm to continue. Nothing changed.");
     // The form, its warning and its checkbox stay; only the reason is added.
     expect(warning(h)).not.toBeNull();
-    expect(buttons(h)).toEqual(["Cancel", "Delete"]);
+    expect(buttons(h)).toEqual(["Cancel", "Delete worktree"]);
     acknowledge(h)!.checked = true;
     h.submit();
     await settle();
@@ -1104,7 +1120,7 @@ describe("deletion with local data", () => {
     expect(warning(h)!.textContent).toContain("Untracked files (2)");
     expect([...warning(h)!.querySelectorAll("li li code")].map(node => node.textContent)).toEqual(["late.txt", "scratch.txt"]);
     expect(acknowledge(h)!.checked === true || acknowledge(h)!.hasAttribute("checked")).toBe(false);
-    expect(buttons(h)).toEqual(["Cancel", "Delete"]);
+    expect(buttons(h)).toEqual(["Cancel", "Delete worktree"]);
     expect(h.changed).toEqual([]);
     acknowledge(h)!.checked = true;
     h.submit();
@@ -1121,7 +1137,7 @@ describe("deletion with local data", () => {
         preflights += 1;
         return preflights === 1
           ? { ok: true, checkout: checkout(), requiresStop: false, localData: { untracked: { count: 1, sample: ["scratch.txt"] }, fingerprint } }
-          : { ok: false, checkout: checkout(), error: { code: "git-lock", message: "This worktree is locked in Git. Unlock it outside Uatu if it is safe, then retry. Nothing was removed.", retry: "retry-delete" } };
+          : { ok: false, checkout: checkout(), error: { code: "git-lock", message: "This worktree is locked in Git. Unlock it outside UatuCode if it is safe, then retry. Nothing was removed.", retry: "retry-delete" } };
       },
       "/delete": () => ({
         ok: false, operationId: "op", kind: "delete", phase: "rechecking",
@@ -1144,7 +1160,7 @@ describe("deletion with local data", () => {
       "/preflight-delete": () => ({ ok: true, checkout: checkout(), requiresStop: false, localData: { untracked: { count: 1, sample: ["scratch.txt"] }, fingerprint } }),
       "/delete": () => ({
         ok: false, operationId: "op", kind: "delete", phase: "removing",
-        error: { code: "git-lock", message: "The worktree changed while deletion was prepared. This worktree is locked in Git. Unlock it outside Uatu if it is safe, then retry. Nothing was removed.", retry: "retry-delete", phase: "removing" },
+        error: { code: "git-lock", message: "The worktree changed while deletion was prepared. This worktree is locked in Git. Unlock it outside UatuCode if it is safe, then retry. Nothing was removed.", retry: "retry-delete", phase: "removing" },
       }),
     });
     await open(h, { view: "delete", id: "atlas-child" });
@@ -1169,17 +1185,20 @@ describe("registration and forgetting", () => {
       view: "register", id: "c-ext",
     }, h.anchor);
     await settle();
-    expect(h.text()).toContain("Register workspace");
-    expect(h.text()).toContain("Authentication: deploy key; signing: release key");
-    expect(h.text()).toContain("Registration does not move files, transfer cleanup ownership or copy conversations.");
-    expect(h.text()).toContain("Start after registration");
+    expect(h.text()).toContain("Add existing worktree");
+    expect(h.text()).toContain("(authentication: deploy key; signing: release key)");
+    expect(h.text()).toContain("its files do not move and no conversations are copied");
+    expect(h.text()).toContain("Start it once added");
     const start = h.main().querySelector<HTMLInputElement>("[name=start]")!;
     start.checked = true;
     h.submit();
     await settle();
     expect(h.requests.find(request => request.path === "/register")!.body)
       .toEqual({ sourceWorkspaceId: "atlas", reference: "c-ext", start: true });
-    expect(h.document.querySelector("[data-worktree-confirmation]")!.textContent).toContain("Registered agent/ext");
+    const notice = h.document.querySelector("[data-worktree-confirmation]")!;
+    expect(notice.textContent).toContain("Added agent/ext");
+    // It was started as asked, so what is left is to open it.
+    expect([...notice.querySelectorAll("button")].map(button => button.textContent)[0]).toBe("Open");
   });
 
   test("a refused registration stays in the same flow on the same checkout", async () => {
@@ -1192,7 +1211,7 @@ describe("registration and forgetting", () => {
     h.submit();
     await settle();
     expect(h.main().querySelector("[role=alert]")!.textContent).toContain("Registration failed.");
-    expect(h.button("Register workspace")).toBeTruthy();
+    expect(h.button("Add worktree")).toBeTruthy();
   });
 
   // There is no general inventory to go back to any more: every view is the
@@ -1209,32 +1228,28 @@ describe("registration and forgetting", () => {
     }
   });
 
-  test("forget is stop-then-unregister only, and needs its confirmation", async () => {
+  test("forget is stop-then-unregister only, confirmed by its one button", async () => {
     const h = harness({
       "/": () => inventory([mainCheckout(), checkout()]),
       "/forget": () => ({ ok: true, operationId: "op", kind: "forget", phase: "complete", registered: false, started: false }),
     });
     await open(h, { view: "forget", id: "atlas-child" });
-    expect(h.text()).toContain("Remove from Uatu");
-    expect(h.text()).toContain("Checkout, branch, files and creation provenance remain.");
+    expect(h.text()).toContain("Remove from UatuCode");
+    expect(h.text()).toContain("Your files and branch stay on disk.");
     expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim()))
-      .toEqual(["Keep registration", "Remove from Uatu"]);
-    // The confirming action is styled as the destructive one, like Delete.
-    expect(h.button("Remove from Uatu")!.classList.contains("danger")).toBe(true);
-    expect(h.button("Keep registration")!.classList.contains("danger")).toBe(false);
-    // The dashboard's own danger style: red text as well as a red border.
-    expect(worktreeDialogStyle()).toContain(".wt-content .danger{border-color:var(--danger);color:var(--danger)}");
-    h.submit();
-    await settle();
-    expect(h.requests.some(request => request.path === "/forget")).toBe(false);
-    expect(h.main().querySelector("[role=alert]")!.textContent).toContain("Confirm to continue. Nothing changed.");
-    h.main().querySelector<HTMLInputElement>("[name=confirm]")!.checked = true;
+      .toEqual(["Cancel", "Remove from UatuCode"]);
+    // It keeps every file, so it is neutral; only deletion is red. Its one
+    // button is the confirmation.
+    expect(h.button("Remove from UatuCode")!.classList.contains("danger")).toBe(false);
+    expect(h.main().querySelector("input[type=checkbox]")).toBeNull();
+    // Filled, as every confirmed destructive button in the app and the Hub.
+    expect(worktreeDialogStyle()).toContain(".wt-content button.danger{background:light-dark(#d1242f,#da3633)");
     h.submit();
     await settle();
     expect(h.requests.find(request => request.path === "/forget")!.body)
       .toEqual({ sourceWorkspaceId: "atlas", reference: "atlas-child" });
     expect(h.document.querySelector("[data-worktree-confirmation]")!.textContent)
-      .toContain("Removed from Uatu. Checkout, branch and files were kept.");
+      .toContain("Removed from UatuCode. Your files and branch stay on disk.");
   });
 });
 
@@ -1312,13 +1327,13 @@ describe("live invalidation", () => {
     await settle();
     expect(reads).toBe(2);
     // A view the user is working in is left exactly as it is.
-    h.click(h.button("Register workspace"));
+    h.click(h.button("Add worktree"));
     await settle();
     const before = reads;
     h.window.dispatchEvent(new h.window.Event("uatu:worktrees-invalidated"));
     await settle();
     expect(reads).toBe(before);
-    expect(h.text()).toContain("Register as agent/live at its existing path.");
+    expect(h.text()).toContain("UatuCode adds agent/live where it is");
   });
 });
 
@@ -1395,18 +1410,18 @@ describe("W2 branch name length", () => {
     expect(hint.hidden).toBe(true);
     name.value = "a".repeat(64);
     name.dispatchEvent(new h.window.Event("input"));
-    expect(h.button("Create")!.disabled).toBe(false);
+    expect(h.button("Create worktree")!.disabled).toBe(false);
     expect(hint.hidden).toBe(true);
     name.value = "a".repeat(65);
     name.dispatchEvent(new h.window.Event("input"));
-    expect(h.button("Create")!.disabled).toBe(true);
+    expect(h.button("Create worktree")!.disabled).toBe(true);
     expect(hint.hidden).toBe(false);
-    expect(hint.textContent).toBe("Branch names are limited to 64 characters in Uatu.");
+    expect(hint.textContent).toBe("Branch names are limited to 64 characters in UatuCode.");
     // Shortening it back under the ceiling clears the reason again.
     name.value = "a".repeat(64);
     name.dispatchEvent(new h.window.Event("input"));
     expect(hint.hidden).toBe(true);
-    expect(h.button("Create")!.disabled).toBe(false);
+    expect(h.button("Create worktree")!.disabled).toBe(false);
   });
 });
 
@@ -1424,7 +1439,7 @@ describe("W5 a failed inventory read disables destructive compact views instead 
     expect(h.main().querySelector("form")).toBeNull();
   });
 
-  test("forget renders the alert and only Cancel — no dead 'Remove from Uatu' button", async () => {
+  test("forget renders the alert and only Cancel — no dead 'Remove from UatuCode' button", async () => {
     const h = harness({ "/": () => { throw new Error("offline"); } });
     await open(h, { view: "forget", id: "atlas-child" });
     expect(h.main().querySelector("[role=alert]")!.textContent)
@@ -1438,8 +1453,8 @@ describe("W5 a failed inventory read disables destructive compact views instead 
 // an error and no rows. Removing a registration touches no files, so the
 // forget view must still let the user finish it, named by the row they
 // clicked, rather than dead-ending in "could not be found".
-describe("#504 Remove from Uatu when the repository can no longer be read", () => {
-  const reason = "This workspace's folder no longer exists, so Uatu cannot read it.";
+describe("#504 Remove from UatuCode when the repository can no longer be read", () => {
+  const reason = "This workspace's folder no longer exists, so UatuCode cannot read it.";
   const unreadable = () => inventory([], { local: [], remote: [] }, {
     repositoryId: "unknown",
     status: "error",
@@ -1448,20 +1463,19 @@ describe("#504 Remove from Uatu when the repository can no longer be read", () =
   const forgotten = () => ({ ok: true, operationId: "op", kind: "forget", phase: "complete", registered: false, started: false });
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
-  test("a worktree is removed from Uatu by the id and name its row showed", async () => {
+  test("a worktree is removed from UatuCode by the id and name its row showed", async () => {
     const h = harness({ "/": unreadable, "/forget": forgotten });
     await open(h, { view: "forget", id: "atlas-child", label: "feature/a" });
     expect(h.text()).toContain("Atlas / feature/a");
     expect(h.text()).toContain("folder no longer exists");
     expect(h.text()).toContain("No files are changed.");
-    expect(h.text()).not.toContain("files and creation provenance remain");
-    h.main().querySelector<HTMLInputElement>("[name=confirm]")!.checked = true;
+    expect(h.text()).not.toContain("Your files and branch stay on disk");
     h.submit();
     await settle();
     expect(h.requests.find(request => request.path === "/forget")!.body)
       .toEqual({ sourceWorkspaceId: "atlas", reference: "atlas-child" });
     expect(h.document.querySelector("[data-worktree-confirmation]")!.textContent)
-      .toContain("Removed from Uatu. No files were changed.");
+      .toContain("Removed from UatuCode. No files were changed.");
   });
 
   // Demo 04b/05a: the inventory's error used to sit in a red box ABOVE the
@@ -1483,16 +1497,15 @@ describe("#504 Remove from Uatu when the repository can no longer be read", () =
   test("the repository itself is named by its own title, and a server refusal stays in the form", async () => {
     const h = harness({
       "/": unreadable,
-      "/forget": () => ({ ok: false, operationId: "op", kind: "forget", error: { code: "conflict", message: "Remove this repository's worktrees from Uatu first; they inherit its settings.", retry: "none" } }),
+      "/forget": () => ({ ok: false, operationId: "op", kind: "forget", error: { code: "conflict", message: "Remove this repository's worktrees from UatuCode first; they inherit its settings.", retry: "none" } }),
     });
     // The opener knew of no worktrees, so only the Hub's own guard can refuse.
     await open(h, { view: "forget", id: "atlas", dependents: 0 });
     expect(h.main().querySelector("p strong")!.textContent).toBe("Atlas");
-    h.main().querySelector<HTMLInputElement>("[name=confirm]")!.checked = true;
     h.submit();
     await settle();
-    expect(h.main().querySelector("[role=alert]")!.textContent).toContain("worktrees from Uatu first");
-    expect(h.button("Remove from Uatu")).toBeTruthy();
+    expect(h.main().querySelector("[role=alert]")!.textContent).toContain("worktrees from UatuCode first");
+    expect(h.button("Remove from UatuCode")).toBeTruthy();
     // The refusal is part of the form, below the title.
     expect(h.main().querySelector("section [role=alert]")).toBeTruthy();
   });
@@ -1507,11 +1520,10 @@ describe("#504 Remove from Uatu when the repository can no longer be read", () =
   test("a stand-in the opener reports missing says its folder was already gone", async () => {
     const h = harness({ "/": unreadable, "/forget": forgotten });
     await open(h, { view: "forget", id: "atlas-child", label: "feature/a", availability: "missing" });
-    h.main().querySelector<HTMLInputElement>("[name=confirm]")!.checked = true;
     h.submit();
     await settle();
     expect(h.document.querySelector("[data-worktree-confirmation]")!.textContent)
-      .toContain("Removed from Uatu. Its folder was already gone; nothing on disk was changed.");
+      .toContain("Removed from UatuCode. Its folder was already gone; nothing on disk was changed.");
   });
 
   // PR #515 review: the Hub cannot tell a deleted repository from a deleted
@@ -1522,7 +1534,7 @@ describe("#504 Remove from Uatu when the repository can no longer be read", () =
     const h = harness({ "/": unreadable, "/forget": forgotten });
     await open(h, { view: "forget", id: "atlas", label: "Atlas", availability: "missing", dependents: 0, checkout: false });
     const body = h.main().querySelector("form p")!.textContent!;
-    expect(body).toBe("This workspace's folder is already gone. Stop this workspace and remove Hub registration, assignments and personal state. Uatu changes nothing on disk.");
+    expect(body).toBe("This workspace's folder is already gone. This stops the workspace and removes it from UatuCode, together with its credential assignments and your saved view of it. Nothing on disk is changed.");
     expect(h.text()).not.toContain("repository");
     expect(h.text()).not.toContain("checkout's");
   });
@@ -1532,8 +1544,8 @@ describe("#504 Remove from Uatu when the repository can no longer be read", () =
       const h = harness({ "/": unreadable, "/forget": forgotten });
       await open(h, { view: "forget", id, availability: "missing", checkout: true, ...extra });
       expect(h.main().querySelector("form p")!.textContent)
-        .toBe("This checkout's folder is already gone. Stop this workspace and remove Hub registration, assignments and personal state. Uatu changes nothing on disk.");
-      expect(h.main().querySelector("label.check")!.textContent).toBe("Stop Uatu activity and remove only the Hub registration.");
+        .toBe("This checkout's folder is already gone. This stops the workspace and removes it from UatuCode, together with its credential assignments and your saved view of it. Nothing on disk is changed.");
+      expect(h.main().querySelector("label.check")).toBeNull();
       expect(h.text()).not.toContain("folder no longer exists");
       for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
       savedGlobals.clear();
@@ -1549,15 +1561,15 @@ describe("#504 a repository with registered worktrees explains that they go firs
   const unreadable = () => inventory([], { local: [], remote: [] }, {
     repositoryId: "unknown",
     status: "error",
-    error: { code: "not-found", message: "This workspace's folder no longer exists, so Uatu cannot read it.", retry: "none" },
+    error: { code: "not-found", message: "This workspace's folder no longer exists, so UatuCode cannot read it.", retry: "none" },
   });
 
   test("an unreadable repository uses the worktrees its opener's rows showed", async () => {
     const h = harness({ "/": unreadable });
     await open(h, { view: "forget", id: "atlas", dependents: 2 });
-    expect(h.heading().textContent).toBe("Remove from Uatu");
+    expect(h.heading().textContent).toBe("Remove from UatuCode");
     expect(h.main().querySelector("[role=alert]")!.textContent)
-      .toBe("This repository still has 2 worktrees registered in Uatu. Remove them from Uatu first; they inherit this repository's settings.");
+      .toBe("This repository still has 2 worktrees registered in UatuCode. Remove them from UatuCode first; they inherit this repository's settings.");
     expect(h.main().querySelector("form")).toBeNull();
     expect(h.main().querySelector("input[type=checkbox]")).toBeNull();
     expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim())).toEqual(["Cancel"]);
@@ -1568,7 +1580,7 @@ describe("#504 a repository with registered worktrees explains that they go firs
     const h = harness({ "/": () => inventory([mainCheckout(), checkout(), checkout({ checkoutId: "x", workspaceId: undefined, registered: false, branch: "loose" })]) });
     await open(h, { view: "forget", id: "atlas" });
     expect(h.main().querySelector("[role=alert]")!.textContent)
-      .toBe("This repository still has 1 worktree registered in Uatu. Remove it from Uatu first; it inherits this repository's settings.");
+      .toBe("This repository still has 1 worktree registered in UatuCode. Remove it from UatuCode first; it inherits this repository's settings.");
     expect(h.main().querySelector("form")).toBeNull();
   });
 
@@ -1579,14 +1591,14 @@ describe("#504 a repository with registered worktrees explains that they go firs
     const h = harness({ "/": () => inventory([mainCheckout(), independent]) });
     await open(h, { view: "forget", id: "atlas" });
     expect(h.main().querySelector("[role=alert]")).toBeNull();
-    expect(h.main().querySelector("[name=confirm]")).toBeTruthy();
+    expect(h.main().querySelector('form[data-operation="forget"]')).toBeTruthy();
   });
 
   test("a worktree, or a repository with none left, still offers the confirmation", async () => {
     for (const [id, checkouts] of [["atlas-child", [mainCheckout(), checkout()]], ["atlas", [mainCheckout()]]] as const) {
       const h = harness({ "/": () => inventory([...checkouts]) });
       await open(h, { view: "forget", id, dependents: 3 });
-      expect(h.main().querySelector("[name=confirm]")).toBeTruthy();
+      expect(h.main().querySelector('form[data-operation="forget"]')).toBeTruthy();
       for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
       savedGlobals.clear();
     }
@@ -1596,7 +1608,7 @@ describe("#504 a repository with registered worktrees explains that they go firs
 // Demo 03a/03b: a worktree whose folder was deleted, in a repository that is
 // still intact, was promised "Checkout, branch, files … remain" and then told
 // they "were kept". The checkout is already gone; say so.
-describe("#504 Remove from Uatu for a missing checkout in a readable repository", () => {
+describe("#504 Remove from UatuCode for a missing checkout in a readable repository", () => {
   test("the dialog and the confirmation say the folder is already gone and nothing on disk changes", async () => {
     const h = harness({
       "/": () => inventory([mainCheckout(), checkout({ availability: "missing" })]),
@@ -1604,13 +1616,12 @@ describe("#504 Remove from Uatu for a missing checkout in a readable repository"
     });
     await open(h, { view: "forget", id: "atlas-child" });
     expect(h.text()).toContain("This checkout's folder is already gone.");
-    expect(h.text()).toContain("Uatu changes nothing on disk.");
-    expect(h.text()).not.toContain("Checkout, branch, files and creation provenance remain.");
-    h.main().querySelector<HTMLInputElement>("[name=confirm]")!.checked = true;
+    expect(h.text()).toContain("Nothing on disk is changed.");
+    expect(h.text()).not.toContain("Your files and branch stay on disk.");
     h.submit();
     await settle();
     const confirmation = h.document.querySelector("[data-worktree-confirmation]")!.textContent!;
-    expect(confirmation).toContain("Removed from Uatu. Its folder was already gone; nothing on disk was changed.");
+    expect(confirmation).toContain("Removed from UatuCode. Its folder was already gone; nothing on disk was changed.");
     expect(confirmation).not.toContain("were kept");
   });
 });
@@ -1649,7 +1660,7 @@ describe("W7 compact views keep Cancel reachable and name their own loading stat
     release();
     await settle();
     expect(h.text()).toContain("Delete worktree?");
-    expect(h.button("Delete")).toBeTruthy();
+    expect(h.button("Delete worktree")).toBeTruthy();
   });
 
   test("register: 'Loading checkout…' with only Cancel", async () => {
@@ -1693,9 +1704,9 @@ describe("W9 the inventory offers no generic navigation out of the session", () 
   });
 });
 
-// W11: selecting a remote ref under "Existing branch" silently committed
+// W11: selecting a remote ref under "From an existing branch" silently committed
 // mode:"remote-tracking" — a new local branch, named nowhere in the dialog.
-// Decision F7 (2026-09-19 live test): "Existing branch" used to list every
+// Decision F7 (2026-09-19 live test): "From an existing branch" used to list every
 // ref, so picking one another checkout already had produced nothing but the
 // Hub's "That branch is already checked out…" refusal. The list now offers
 // only branches a worktree could actually be created on. The server-side
@@ -1739,7 +1750,7 @@ describe("Existing branch offers only branches without a checkout", () => {
     const empty = h.main().querySelector<HTMLElement>("[data-branch-empty]")!;
     expect(empty.hidden).toBe(false);
     expect(empty.textContent).toBe("Every branch is already checked out. Create a new branch instead.");
-    expect(h.button("Create")!.disabled).toBe(true);
+    expect(h.button("Create worktree")!.disabled).toBe(true);
   });
 
   test("New branch / worktree still offers every ref as a base", async () => {
@@ -1815,8 +1826,8 @@ describe("every view has exactly one heading, which focuses it and labels the di
     // for the render that focuses.
     expect(h.main().querySelectorAll("h2")).toHaveLength(1);
     expect(h.heading().tagName).toBe("H2");
-    expect(h.heading().textContent).toBe("Register worktree");
-    expect(h.dialog()!.getAttribute("aria-label")).toBe("Register worktree");
+    expect(h.heading().textContent).toBe("Add existing worktree");
+    expect(h.dialog()!.getAttribute("aria-label")).toBe("Add existing worktree");
     // No chrome header, so no second heading and no separate Close button.
     expect(h.shadow()!.querySelector("header")).toBeNull();
     expect([...h.main().querySelectorAll("button")].map(node => (node.textContent ?? "").trim()))
@@ -1832,14 +1843,14 @@ describe("every view has exactly one heading, which focuses it and labels the di
 });
 
 describe("long branch names wrap in prose instead of overflowing", () => {
-  test("the register view's 'Register as' paragraph carries the wrap rule", async () => {
+  test("the register view's paragraph carries the wrap rule", async () => {
     const longBranch = `feature/${"x".repeat(60)}`;
     const external = checkout({ checkoutId: "c-ext", workspaceId: undefined, registered: false, ownership: "external", branch: longBranch, sourceRef: undefined });
     const h = harness({ "/": () => inventory([mainCheckout(), external]) });
     await open(h, { view: "register", id: "c-ext" });
     const style = h.main().querySelector("style")!.textContent ?? "";
     expect(style).toContain(".wt-form p{overflow-wrap:anywhere}");
-    const paragraph = [...h.main().querySelectorAll("form p")].find(node => (node.textContent ?? "").startsWith("Register as"))!;
+    const paragraph = [...h.main().querySelectorAll("form p")].find(node => (node.textContent ?? "").startsWith("UatuCode adds "))!;
     expect(paragraph.closest(".wt-form")).not.toBeNull();
     expect(paragraph.textContent).toContain(longBranch);
   });
@@ -1882,8 +1893,8 @@ describe("register-list card layout is branch-first with a truncated, titled pat
 // labelled for what it is. "origin unknown" is reserved for a Uatu-owned
 // branch with no recorded creation history, so an external tree can never be
 // read as "a Uatu worktree whose origin we forgot".
-describe("ownership labels name what Uatu did not create", () => {
-  test("external, uncertain, recorded and unrecorded Uatu provenance each have their own label", () => {
+describe("ownership labels name what UatuCode did not create", () => {
+  test("external, uncertain, recorded and unrecorded UatuCode provenance each have their own label", () => {
     expect(worktreeProvenanceLabel({ ownership: "external" })).toBe("External worktree");
     // Even with a recorded ref on the branch, ownership outranks history.
     expect(worktreeProvenanceLabel({ ownership: "external", sourceRef: "main" })).toBe("External worktree");
@@ -1929,7 +1940,7 @@ describe("the branch list opens expanded and commits on touch", () => {
     expect(listbox.hidden).toBe(false);
     expect(h.main().querySelector("[data-branch-search]")!.getAttribute("aria-expanded")).toBe("true");
     expect(h.main().querySelector<HTMLElement>("[data-branch-empty]")!.hidden).toBe(true);
-    expect(h.button("Create")!.disabled).toBe(true);
+    expect(h.button("Create worktree")!.disabled).toBe(true);
   });
 
   test("a touch tap commits the option it started on and enables Create", async () => {
@@ -1948,7 +1959,7 @@ describe("the branch list opens expanded and commits on touch", () => {
     option.dispatchEvent(pointer("pointerup", "touch"));
     expect(h.main().querySelector<HTMLInputElement>("[name=selection]")!.value).toBe("local:release");
     expect(h.main().querySelector<HTMLInputElement>("[data-branch-search]")!.value).toBe("release");
-    expect(h.button("Create")!.disabled).toBe(false);
+    expect(h.button("Create worktree")!.disabled).toBe(false);
   });
 
   test("a mouse press still keeps focus in the field, and a drag off the list commits nothing", async () => {
@@ -1965,7 +1976,7 @@ describe("the branch list opens expanded and commits on touch", () => {
     options[0]!.dispatchEvent(pointer("pointercancel", "touch"));
     options[0]!.dispatchEvent(pointer("pointerup", "touch"));
     expect(h.main().querySelector<HTMLInputElement>("[name=selection]")!.value).toBe("");
-    expect(h.button("Create")!.disabled).toBe(true);
+    expect(h.button("Create worktree")!.disabled).toBe(true);
   });
 
   test("the footer's own buttons stay tappable: Cancel is never canceled on touch", async () => {
@@ -1980,13 +1991,30 @@ describe("the branch list opens expanded and commits on touch", () => {
     expect(press("touch")).toBe(false);
     expect(press("mouse")).toBe(true);
   });
+
+  test("a footer press released elsewhere does not keep the list open for good", async () => {
+    const h = harness({ "/": () => inventory([mainCheckout()], refs) });
+    await open(h, { view: "create", mode: "existing" });
+    const search = h.main().querySelector<HTMLInputElement>("[data-branch-search]")!;
+    const listbox = h.main().querySelector<HTMLElement>('[role="listbox"]')!;
+    const press = (target: Element) => target.dispatchEvent(Object.assign(new h.window.Event("pointerdown", { bubbles: true, cancelable: true }), { pointerType: "mouse" }));
+    const leave = () => search.dispatchEvent(new h.window.Event("blur"));
+    // During the press itself the list stays, or the button would move away.
+    press(h.main().querySelector("[data-cancel]")!);
+    leave();
+    expect(listbox.hidden).toBe(false);
+    // No click came. The next press is somewhere else.
+    press(h.main().querySelector("h2") ?? h.main());
+    leave();
+    expect(listbox.hidden).toBe(true);
+  });
 });
 
 // Item D: the confirmation moved from the bottom edge (where a phone's own
 // chrome and the touch tab bar compete with it) to the top of the viewport,
 // under the desktop titlebar inset, and gained the app's success colour so it
 // is noticed at all.
-describe("the committed-operation confirmation sits at the top, in success colour", () => {
+describe("the committed-operation confirmation sits clear of navigation, in success colour", () => {
   async function created(): Promise<Harness> {
     const madeCheckout = checkout({ checkoutId: "c-new", workspaceId: "w-new", branch: "feature/new" });
     const h = harness({
@@ -2002,12 +2030,12 @@ describe("the committed-operation confirmation sits at the top, in success colou
     return h;
   }
 
-  test("it renders at the top, offset by the titlebar inset and the usable area, centered and above the app header", async () => {
+  test("it renders at the bottom, clear of the usable area's edge and the tab bar, centered", async () => {
     const h = await created();
     const toast = h.document.querySelector<HTMLElement>("[data-worktree-confirmation]")!;
     const style = toast.getAttribute("style") ?? "";
-    expect(style).toContain("top:calc(16px + var(--titlebar-inset,0px) + var(--usable-top,0px))");
-    expect(style).not.toContain("bottom:");
+    expect(style).toContain("bottom:calc(16px + var(--toast-bottom,var(--usable-bottom,0px)))");
+    expect(style).not.toContain("top:");
     // Centred in the usable area: half the difference of the side insets
     // moves the middle, and with no insets this is the plain 50%.
     expect(style).toContain("left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2)");
@@ -2033,6 +2061,6 @@ describe("the committed-operation confirmation sits at the top, in success colou
     expect(check.getAttribute("aria-hidden")).toBe("true");
     expect(toast.textContent).toContain("Created feature/new");
     expect([...toast.querySelectorAll("button")].map(node => node.textContent))
-      .toEqual(["Open", "×"]);
+      .toEqual(["Start and open", "×"]);
   });
 });

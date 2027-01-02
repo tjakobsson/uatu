@@ -17,6 +17,7 @@ import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-v
 import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
 import { revealTreeRow, treeRow } from "./tree-helpers";
+import { chooseLayout, chooseView, toggleWrap } from "./view-helpers";
 
 const LONG = `# Long\n\n${Array.from({ length: 80 }, (_, index) => `## Section ${index}\n\nParagraph ${index} of a document long enough to scroll in any pane.`).join("\n\n")}\n`;
 
@@ -55,6 +56,17 @@ const reading = (page: Page) => page.evaluate(() => {
 });
 
 const scrollsPreview = (page: Page) => page.evaluate(() => getComputedStyle(document.querySelector(".preview-shell")!).overflowY === "auto" ? "pane" : "page");
+
+// Start on a whole heading. At a fixed pixel offset the preceding paragraph
+// can lose a line on reflow, exposing a sliver of the previous heading even
+// when the section being read has not moved at all.
+async function readSection(page: Page, section: string): Promise<void> {
+  await page.locator("#preview").getByRole("heading", { name: section, exact: true }).evaluate(heading => {
+    const shell = heading.closest(".preview-shell")!;
+    shell.scrollTop += heading.getBoundingClientRect().top - shell.querySelector(".preview-header")!.getBoundingClientRect().bottom - 12;
+  });
+  await expect.poll(() => reading(page)).toBe(section);
+}
 
 async function openLong(page: Page): Promise<void> {
   await page.locator("#touch-tab-files").click();
@@ -165,7 +177,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#touch-tab-chat").click();
     expect(await scrollsPreview(page)).toBe("pane");
     const chat = await box(page, "#chat-surface");
-    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 2400; });
+    await readSection(page, "Section 17");
     const section = await reading(page);
     await page.waitForTimeout(200);
     expect(section).toMatch(/Section \d+/);
@@ -214,6 +226,58 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(() => reading(page)).toBe(section);
   });
 
+  test("Chat at its smallest split width shows the whole model name while a reply runs, and Send stays", async ({ page, request }) => {
+    await boot(page, request, DUO.unfoldedLandscape);
+    const { conversation } = await request.post("/__e2e/chat", { data: { action: "seed", title: "Narrow", items: [], configuration: { model: { providerId: "anthropic", modelId: "claude-sonnet" }, mode: "build", variant: "high" } } }).then(response => response.json());
+    await page.reload();
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#chat-conversation-select").selectOption(conversation.id);
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    const name = page.locator(".chat-inline-model");
+    await expect(name).toHaveText("Claude Sonnet");
+    const send = await box(page, "#chat-send");
+    await request.post("/__e2e/chat", { data: { action: "status", conversationId: conversation.id, status: "running" } });
+    await expect(page.locator("#chat-stop")).toBeVisible();
+    expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    expect((await box(page, "#chat-send")).bottom).toBeCloseTo(send.bottom, 0);
+    expect((await box(page, "#chat-stop")).right).toBeLessThan((await box(page, "#chat-send")).left);
+  });
+
+  test("with no other tab used yet, Split on the Preview tab opens Chat beside it, and off again leaves Chat", async ({ page, request }) => {
+    await boot(page, request, DUO.unfoldedPortrait);
+    await page.locator("#touch-tab-preview").click();
+    const control = page.locator("#split-toggle");
+    await expect(control).toHaveAccessibleName("Split: Preview above Chat");
+    await expect(control).toHaveAttribute("aria-pressed", "false");
+    await control.click();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+    await expect(page.locator("#chat-surface")).toBeVisible();
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect(control).toHaveAttribute("aria-pressed", "true");
+    await expect(control).toHaveText("Split");
+    await control.click();
+    await expect(control).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".preview-shell")).toBeHidden();
+  });
+
+  test("without a terminal the split control offers Chat, also where Terminal was shown last", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForShell(page);
+    await page.route("**/api/state*", async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), terminal: "disabled" } });
+    });
+    await page.reload();
+    await expect(page.locator("#touch-tab-terminal")).toBeDisabled();
+    await expect(page.locator("#touch-tab-preview")).toHaveAttribute("aria-selected", "true");
+    const control = page.locator("#split-toggle");
+    await expect(control).toHaveAccessibleName("Split: Chat left, Preview right");
+    await control.click();
+    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("aria-selected", "true");
+  });
+
   test("the split control gives the terminal the whole width and back, on the same session, and the choice survives a reload", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-terminal").click();
@@ -221,6 +285,26 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await typeInTerminal(page, "echo split-$((40+2))");
     await expect(page.locator(".terminal-pane-host").first()).toContainText("split-42");
     const control = page.locator("#split-toggle");
+    await expect(control).toHaveAttribute("aria-pressed", "true");
+    // Pressed means two panes are on screen; the Preview tab stands alone.
+    await expect(control).toHaveText("Split");
+    await expect(control).toHaveAccessibleName("Split: Terminal left, Preview right");
+    // Both surfaces are marked in the bar, the active one alone as selected.
+    const preview = page.locator("#touch-tab-preview");
+    const mark = (tab: string) => page.locator(tab).evaluate(element => { const style = getComputedStyle(element, "::after"); return { outline: style.borderTopWidth !== "0px", filled: style.backgroundColor !== "rgba(0, 0, 0, 0)" }; });
+    await expect(preview).toHaveAttribute("aria-selected", "false");
+    await expect(preview).toHaveAccessibleDescription("Shown with Terminal");
+    expect(await mark("#touch-tab-preview")).toEqual({ outline: true, filled: false });
+    expect(await mark("#touch-tab-terminal")).toEqual({ outline: false, filled: true });
+    await preview.click();
+    await expect(preview).toHaveAccessibleDescription("");
+    await expect(control).toHaveText("Split");
+    await expect(control).toHaveAttribute("aria-pressed", "false");
+    await expect(control).toHaveAccessibleName("Split: Terminal left, Preview right");
+    // A tap there shows the last other tab beside Preview at once.
+    await control.click();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".preview-shell")).toBeVisible();
     await expect(control).toHaveAttribute("aria-pressed", "true");
     const half = (await box(page, ".terminal-panel .xterm-screen")).width;
 
@@ -285,11 +369,14 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#outline-toggle").click();
     await expect(page.locator(".uatu-outline")).toBeVisible();
     expect(await underInsets(page, display, undefined, { overlay: true })).toEqual([]);
-    // It is as wide as the pane and uses that width: its close button is at the pane's right edge.
+    // It is at the pane's right edge, and the header and the text's beginning stay in view.
     const pane = await box(page, ".preview-shell");
-    expect((await box(page, ".uatu-outline")).right).toBeCloseTo(pane.right, 0);
-    expect((await box(page, ".uatu-outline-close")).right).toBeGreaterThan(pane.right - 32);
-    expect((await box(page, ".uatu-outline-filter")).right).toBeGreaterThan(pane.right - 32);
+    await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "popover");
+    expect((await box(page, ".uatu-outline")).right).toBeGreaterThan(pane.right - 32);
+    expect((await box(page, ".uatu-outline")).left).toBeGreaterThan(pane.left + 160);
+    expect((await box(page, ".uatu-outline")).top).toBeGreaterThanOrEqual((await box(page, ".preview-header")).bottom);
+    expect((await box(page, ".uatu-outline-close")).right).toBeGreaterThan(pane.right - 48);
+    expect((await box(page, ".uatu-outline-filter")).right).toBeGreaterThan(pane.right - 48);
     await captureScreenshot(page, testInfo, "split-landscape-outline");
     const entry = page.locator(".uatu-outline-link", { hasText: "Section 12" });
     await entry.scrollIntoViewIfNeeded();
@@ -341,8 +428,39 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     expect(sheet.top).toBeGreaterThanOrEqual(usableArea(display).top - 0.5);
     expect(sheet.bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
     expect(await underInsets(page, display, undefined, { overlay: true })).toEqual([]);
-    await expect(page.locator("#preview-title")).toBeVisible();
+    await expect(page.locator("#preview-path")).toBeVisible();
     await captureScreenshot(page, testInfo, "split-landscape-configuration");
+  });
+
+  test("a drag moves the panes alone: the terminal is fitted once, at its end, and the page is not restyled for each step", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    const grid = () => page.locator(".xterm-screen").first().evaluate(screen => screen.getBoundingClientRect().width);
+    const [centre, middle] = [display.viewport.width / 2, display.viewport.height / 2];
+    const before = await grid();
+    await page.evaluate(() => {
+      const counts = { root: 0, resize: 0 };
+      (window as unknown as { __drag: typeof counts }).__drag = counts;
+      new MutationObserver(records => { counts.root += records.length; }).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+      window.addEventListener("resize", () => { counts.resize += 1; });
+    });
+    const counts = () => page.evaluate(() => (window as unknown as { __drag: { root: number; resize: number } }).__drag);
+    await page.mouse.move(centre, middle);
+    await page.mouse.down();
+    await page.mouse.move(420, middle, { steps: 12 });
+    // The panes follow the pointer; the grid waits.
+    await expect.poll(async () => (await box(page, ".terminal-panel")).right).toBeCloseTo(420, 0);
+    expect((await box(page, ".preview-shell")).left).toBeCloseTo(420, 0);
+    expect(await grid()).toBe(before);
+    const during = await counts();
+    expect(during.resize).toBe(0);
+    // Not one write a step: a write on the root restyles the whole page.
+    expect(during.root).toBeLessThanOrEqual(1);
+    await page.mouse.up();
+    await expect.poll(grid).toBeLessThan(before - 20);
+    expect(await grid()).toBeLessThanOrEqual(420);
+    expect((await counts()).resize).toBe(1);
   });
 
   test("the divider moves with a drag and the arrow keys, stops at 320 px, snaps to the centre, and is restored", async ({ page, request }) => {
@@ -391,7 +509,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     expect(await scrollsPreview(page)).toBe("pane");
-    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 2400; });
+    await readSection(page, "Section 17");
     const section = await reading(page);
     expect(section).toMatch(/Section \d+/);
     // At rest there: the position is noted.
@@ -416,7 +534,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await treeRow(page, "feature.md").click();
     await expect(page.locator("#preview-path")).toHaveText("feature.md");
     // A phone-width pane picks its view from the View menu, as a phone does.
-    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
     await page.locator("#view-menu-button").click();
     await page.locator(".view-menu").getByRole("menuitemradio", { name: "Diff" }).click();
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
@@ -429,7 +547,8 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
       const rows = document.querySelector("#preview diffs-container")!.shadowRoot!.querySelectorAll("[data-line]");
       for (const row of rows) {
         const rect = row.getBoundingClientRect();
-        if (rect.height > 0 && rect.top >= top - 2) return row.textContent;
+        // Every other line is blank, and says nothing about where this is.
+        if (rect.height > 0 && rect.top >= top - 2 && row.textContent?.trim()) return row.textContent;
       }
       return null;
     });
@@ -677,7 +796,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     // Half the window is a pane of phone width: the header is two rows tall.
-    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
     /** Every control of the bar that is covered by something outside the bar, at its centre. */
     const covered = () => page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
       .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
@@ -890,7 +1009,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     // Find searches where the reader last worked: the document.
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#find-query")).toBeFocused();
     await page.keyboard.type("Paragraph");
@@ -965,7 +1084,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#find-query")).toBeFocused();
     await page.keyboard.type("Paragraph");
@@ -1029,6 +1148,7 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect(page.locator("html")).toHaveAttribute("data-split-roomy", "stacked");
     await page.locator("#split-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator("#split-toggle")).toHaveAccessibleName("Split: Preview above Files");
     const stacked = (await box(page, ".sidebar")).top;
     await moveToDisplay(page, display);
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
@@ -1344,7 +1464,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await page.locator("#outline-toggle").click();
     await expect(page.locator(".uatu-outline")).toBeVisible();
     await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "rail");
-    await page.locator("#preview-title").click();
+    await page.locator("#preview-path").click();
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
     // No control of the bar has the rail, or anything else, over its centre.
@@ -1364,7 +1484,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".preview-header")).bottom).toBeCloseTo(8, 0);
 
     // Opened with the document scrolled, the bar hangs from the status
-    // cluster's lower edge, which is above the header's, and the rail is under
+    // cluster's lower edge, however short the header, and the rail is under
     // the bar. Back at the document's top the bar is under the header again,
     // and the rail follows it down.
     const pane = page.locator(".preview-shell");
@@ -1373,7 +1493,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
     const cluster = cssInsets(display).top;
-    await expect.poll(async () => (await box(page, ".find-bar-inner")).top).toBeLessThan((await box(page, ".preview-header")).bottom);
+    await expect.poll(async () => (await box(page, ".find-bar-inner")).top).toBeLessThan(cluster + 10);
     expect((await box(page, ".find-bar-inner")).top).toBeGreaterThanOrEqual(cluster - 0.5);
     await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".find-bar-inner")).bottom).toBeGreaterThanOrEqual(-0.5);
     expect(await uncovered()).toEqual([]);
@@ -1551,6 +1671,8 @@ test.describe("unfolded iPhone Duo in portrait", () => {
   });
 
   test("a terminal hidden under Preview's find keeps its grid, and a reply that lands in a hidden Chat waits to be seen", async ({ page, request }) => {
+    // Turns are counted in a file: a hidden terminal with no height left does not draw.
+    const directory = await fs.mkdtemp("/tmp/uatu-turns-");
     await boot(page, request, display);
     await openLong(page);
     await page.locator("#touch-tab-terminal").click();
@@ -1559,19 +1681,25 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await waitForShell(page);
     const host = page.locator(".terminal-pane-host").first();
     // A program that prints its terminal's rows whenever they change, and
-    // counts its turns on one line. The typed line holds neither marker. It
-    // looks every 20 ms, so a size the terminal had for two frames is seen.
-    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; sleep 0.02; n=$((n+1)); printf '\\rturn-%s ' $n; done");
+    // counts its turns. It prints a mark left for it. The typed line does not hold the marker. It looks
+    // every 20 ms, so a size the terminal had for two frames is seen.
+    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; [ -e " + `${directory}/mark` + " ] && { cat " + `${directory}/mark; rm ${directory}/mark` + "; }; sleep 0.02; n=$((n+1)); echo $n > " + `${directory}/n; done`);
     const shown = async () => await host.locator(".xterm").textContent() ?? "";
-    // The last count: a size that changed leaves an older one on a line above.
-    const turn = async () => Number((await shown()).match(/turn-(\d+)/g)?.at(-1)?.slice(5) ?? -1);
+    const turn = async () => Number(await fs.readFile(`${directory}/n`, "utf8").catch(() => "-1"));
     const grids = async () => (await shown()).match(/grid-\d+x/g) ?? [];
     /** The program has been round its loop twice more, so it has seen the size its terminal has now. */
     const twoTurns = async () => {
       const from = await turn();
       await expect.poll(turn).toBeGreaterThanOrEqual(from + 2);
     };
+    /** What the program printed so far is on the screen, not only written. */
+    const drawn = async (mark: string) => {
+      await fs.writeFile(`${directory}/next`, `\n${mark}\n`);
+      await fs.rename(`${directory}/next`, `${directory}/mark`);
+      await expect.poll(shown).toContain(mark);
+    };
     await expect.poll(turn).toBeGreaterThanOrEqual(1);
+    await drawn("mark-one");
     const resting = await grids();
     expect(resting.length).toBe(1);
     const hideUnderFind = async () => {
@@ -1596,6 +1724,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
     await expect(page.locator(".terminal-panel")).toBeVisible();
     await twoTurns();
+    await drawn("mark-two");
     // One size from start to here: the one it began with.
     expect(await grids()).toEqual(resting);
     // The program does see a change that is real: the split turned off gives it the whole height.
@@ -1606,22 +1735,23 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
     await page.locator(".terminal-pane-host .xterm-helper-textarea").first().focus();
     await page.keyboard.press("Control+c");
+    await fs.rm(directory, { recursive: true, force: true });
 
     // The same state with Chat under Preview: a reply that lands is not seen yet.
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("#chat-surface")).toBeVisible();
     await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
     const conversationId = await page.locator("#chat-conversation-select").inputValue();
-    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
+    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-chat-mark");
     await hideUnderFind();
     await expect(page.locator("#chat-surface")).toBeHidden();
     const landed = await request.post("/__e2e/chat", { data: { action: "item", conversationId, item: { id: "message:while-hidden", type: "assistant_message", createdAt: Date.now(), markdown: "Finished while Preview had the screen." } } });
     expect(landed.ok()).toBe(true);
-    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("data-badge", "");
+    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("data-chat-mark", "finished");
     // Chat comes back, the reply is on screen and the mark goes.
     await bringBack();
     await expect(page.locator('[data-chat-item-id="message:while-hidden"]')).toBeVisible();
-    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
+    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-chat-mark");
   });
 
   test("typing in the outline's filter keeps Preview and the outline when the panes would be under 300 px", async ({ page, request }) => {
@@ -1682,15 +1812,15 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await page.locator("#touch-tab-chat").click();
     await page.locator("#split-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
-    // The divider as far down as it goes: Chat is 320 px tall.
+    // The divider as far down as it goes: Chat keeps the height it is useful at.
     await page.locator("#split-divider").focus();
     await page.keyboard.press("End");
-    await expect.poll(async () => (await box(page, "#chat-surface")).height).toBeCloseTo(320, 0);
+    await expect.poll(async () => (await box(page, "#chat-surface")).height).toBeCloseTo(500, 0);
     const input = page.locator("#chat-input");
     await input.fill(Array.from({ length: 40 }, (_, line) => `Line ${line} of a draft far longer than the pane.`).join("\n"));
     // The focused input hides the tab bar, and the pane runs down to where the bar was.
     const pane = await box(page, "#chat-surface");
-    expect(pane.height).toBeLessThan(440);
+    expect(pane.height).toBeLessThan(510);
     // 40% of the pane, not of the window: the rest of the pane is the transcript's and the actions'.
     await expect.poll(async () => (await box(page, "#chat-input")).height).toBeLessThanOrEqual(pane.height * 0.4 + 1);
     expect(await input.evaluate((field: HTMLTextAreaElement) => field.scrollHeight > field.clientHeight)).toBe(true);
@@ -1808,8 +1938,8 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await page.locator("#touch-tab-chat").click();
     await page.locator("#split-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click();
-    await expect(page.locator("#preview.is-split-v")).toBeVisible();
+    await chooseLayout(page, "split-v");
+    await expect(page.locator("#preview.is-split")).toBeVisible();
     await page.locator("#split-divider").focus();
     await page.keyboard.press("Home");
     await expect.poll(async () => (await box(page, ".preview-shell")).height).toBeCloseTo(320, 0);
@@ -1882,7 +2012,7 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await page.locator("#split-divider").focus();
     await page.keyboard.press("End");
     const pane = await box(page, "#chat-surface");
-    expect(pane.height).toBeLessThan(440);
+    expect(pane.height).toBeLessThan(510);
     await page.locator("#chat-input").fill("/command");
     const menu = page.locator("#chat-command-menu");
     await expect(menu).toBeVisible();
@@ -1896,7 +2026,7 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await captureScreenshot(page, testInfo, "split-portrait-chat-commands");
   });
 
-  test("the Plan usage readout stays inside a Chat pane at its smallest, and scrolls to its last row", async ({ page, request }, testInfo) => {
+  test("the Plan usage readout stays inside a Chat pane at its smallest, with its last row in reach", async ({ page, request }, testInfo) => {
     const resetsAt = Date.now() + 3_600_000;
     // A full report: five windows plus extra usage, the readout at its tallest.
     const plan = {
@@ -1912,14 +2042,13 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await page.locator("#split-divider").focus();
     await page.keyboard.press("End");
     const pane = await box(page, "#chat-surface");
-    expect(pane.height).toBeLessThan(440);
+    expect(pane.height).toBeLessThan(510);
     // The top edge must take the tap, not the divider's touch strip.
     const chip = await box(page, "#chat-plan-usage-summary");
     await page.locator("#chat-plan-usage-summary").click({ position: { x: chip.width / 2, y: 1 } });
     const readout = page.locator("#chat-plan-readout");
     await expect(readout).toBeVisible();
-    // Taller than the room under its trigger: it scrolls, and its box ends in the pane.
-    expect(await readout.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+    // Its box ends in the pane, and what does not fit can be scrolled to.
     expect((await box(page, "#chat-plan-readout")).bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
     await readout.evaluate(element => { element.scrollTop = element.scrollHeight; });
     const last = await readout.evaluate(element => {
@@ -2065,10 +2194,11 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     const sheet = await box(page, "#chat-configuration-dialog");
     expect(pane.top).toBeCloseTo(display.viewport.height / 2, 0);
     expect(sheet.top).toBeGreaterThanOrEqual(pane.top - 0.5);
-    expect(sheet.bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
+    // As the switcher's sheet, over the tab bar below the pane.
+    expect(sheet.bottom).toBeCloseTo((await box(page, "#touch-tab-bar")).bottom, 0);
     expect(sheet.left).toBeGreaterThanOrEqual(pane.left - 0.5);
     expect(sheet.right).toBeLessThanOrEqual(pane.right + 0.5);
-    await expect(page.locator("#preview-title")).toBeVisible();
+    await expect(page.locator("#preview-path")).toBeVisible();
     expect(await underInsets(page, display)).toEqual([]);
     await captureScreenshot(page, testInfo, "split-portrait-configuration");
   });
@@ -2282,10 +2412,10 @@ test.describe("a split under a top inset: the outline's sheet in a narrow Previe
           expect(control.right, `${control.name} right, in the pane`).toBeLessThanOrEqual(pane.right + 0.5);
           expect(control.top, `${control.name} top, below the cluster`).toBeGreaterThanOrEqual(inset - 0.5);
         }
-        // As wide as the pane lets it be, and no more rows than that width asks for: a row is 1.6 rem and its gap.
+        // As wide as the pane lets it be, and no more rows than that width asks for: a row is 1.6 rem and its gap, or a button's 36 points.
         expect(pane.right - bar.right).toBeLessThan(40);
         expect(bar.left - pane.left).toBeLessThan(40);
-        expect(bar.bottom - bar.top).toBeLessThan((text.rows + 0.5) * 1.9 * Number.parseFloat(text.size));
+        expect(bar.bottom - bar.top).toBeLessThan((text.rows + 0.5) * Math.max(1.9 * Number.parseFloat(text.size), 38 / display.rest));
       }
       if (text.size === "16px") await captureScreenshot(page, testInfo, "split-band-find-narrow-pane");
     });
@@ -2322,13 +2452,13 @@ test.describe("a window just under the split's height", () => {
   // A 56 px tab bar leaves 454 px, under the 460 a side-by-side split asks for.
   const display: Display = { viewport: { width: 950, height: 510 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 };
 
-  test("focusing Chat's input hides the tab bar and still shows one surface", async ({ page, request }) => {
+  test("focusing Chat's input keeps the tab bar and one surface", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     await expect(page.locator("#split-toggle")).toBeHidden();
     await page.locator("#chat-input").click();
-    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    await expect(page.locator("#touch-tab-bar")).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-split", "off");
     await expect(page.locator("html")).not.toHaveAttribute("data-split-roomy", /./);
     await expect(page.locator(".preview-shell")).toBeHidden();
@@ -2359,7 +2489,7 @@ test.describe("a band beside a status cluster on a window wider than it is tall 
 });
 
 test.describe("Preview alone with Source and Rendered both open", () => {
-  /** The document shows in two panes that scroll, under a layout chooser a tap reaches, and the page behind does not scroll. */
+  /** The document shows in two panes that scroll, under a view chooser a tap reaches, and the page behind does not scroll. */
   const shows = async (page: Page) => {
     const tabBar = await box(page, "#touch-tab-bar");
     const preview = await box(page, "#preview");
@@ -2370,7 +2500,7 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await expect(page.locator("#preview .preview-pane-rendered h1")).toBeVisible();
     await expect(page.locator("#preview .preview-pane-source pre")).toBeVisible();
     // Nothing of the header is over the chooser.
-    expect(await page.locator(".uatu-layout-toolbar [data-layout-value='single']").evaluate(button => {
+    expect(await page.locator("#view-both, #view-menu-button").filter({ visible: true }).evaluate(button => {
       const rect = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     })).toBe(true);
@@ -2384,7 +2514,7 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await chooseLayout(page, "split-h");
     await expect(page.locator("#preview.is-split-h")).toBeVisible();
     await page.locator("#preview .preview-pane-rendered").evaluate(pane => { pane.scrollTop = 2000; });
     // The first section heading at or below the Rendered pane's top.
@@ -2410,19 +2540,20 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await openLong(page);
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
-    // Wrap is chosen in Source view and holds for the Source pane. A
-    // phone-width pane has both in its View menu, as a phone does.
-    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
-    const viewMenu = page.locator(".view-menu");
-    await page.locator("#view-menu-button").click();
-    await viewMenu.getByRole("menuitemradio", { name: "Source" }).click();
-    await page.locator("#view-menu-button").click();
-    await viewMenu.getByRole("menuitemcheckbox", { name: "Wrap long lines" }).click();
+    // Wrap is on for prose in a pane this narrow, and chosen, so that it also
+    // holds on the wider tab. A phone-width pane has it and the views in its
+    // View menu, as a phone does.
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pane", "narrow");
+    await expect(page.locator("#view-control")).toBeHidden();
+    await chooseView(page, "source");
     await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await toggleWrap(page);
+    await toggleWrap(page);
+    await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
+    await chooseLayout(page, "split-h");
     await expect(page.locator("#preview.is-split-h")).toBeVisible();
     // Wrapped in a narrow pane and read to its end: on the wider Preview tab
-    // its lines unwrap, it is shorter, and its scroll position falls back.
+    // its lines take fewer rows, it is shorter, and its scroll position falls back.
     const source = page.locator("#preview .preview-pane-source");
     await source.evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
     const sourceBefore = await source.evaluate(pane => pane.scrollTop);
@@ -2448,7 +2579,7 @@ test.describe("Preview alone with Source and Rendered both open", () => {
       await boot(page, request, display);
       await openLong(page);
       await page.locator("#touch-tab-preview").click();
-      await page.locator(`.uatu-layout-toolbar [data-layout-value='${layout}']`).click();
+      await chooseLayout(page, layout);
       await expect(page.locator("#preview.is-split")).toBeVisible();
       const { preview, tabBar } = await shows(page);
       // Down to a bottom bar, or to the bottom inset beside a rail.
@@ -2456,7 +2587,7 @@ test.describe("Preview alone with Source and Rendered both open", () => {
       expect(preview.bottom).toBeLessThanOrEqual(floor + 0.5);
       expect(preview.bottom).toBeGreaterThan(floor - 40);
       // Back to one pane, the page scrolls again.
-      await page.locator(".uatu-layout-toolbar [data-layout-value='single']").click();
+      await chooseLayout(page, "single");
       await expect(page.locator("#preview.is-split")).toHaveCount(0);
       expect(await page.evaluate(() => Math.max(document.documentElement.scrollHeight - document.documentElement.clientHeight, document.body.scrollHeight - document.body.clientHeight))).toBeGreaterThan(1000);
     });

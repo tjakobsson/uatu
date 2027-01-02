@@ -73,7 +73,7 @@ test.describe("desktop conversation inventory presentation", () => {
     await page.locator("#chat-collapse").click();
     await expect(page.locator("#chat-expand")).toBeVisible();
     await expect(page.locator("#chat-expand")).toHaveAttribute("aria-label", "Open chat panel, 3 new conversations");
-    await expect(page.locator("#chat-expand .chat-inventory-attention")).toBeVisible();
+    await expect(page.locator("#chat-expand .chat-entry-mark")).toBeVisible();
   });
 
   test("keeps the deleted selection explicit while preserving local presentation", async ({ page }) => {
@@ -140,11 +140,11 @@ test.describe("touch conversation inventory presentation", () => {
   test("keeps hidden-tab attention until chooser interaction is eventually connected", async ({ page, request }) => {
     await control(request, { action: "externalCreate", title: "Created while Chat is hidden" });
     await expect(page.locator("#touch-tab-chat")).toHaveAttribute("aria-label", "Chat, 1 new conversation");
-    await expect(page.locator("#touch-tab-chat .chat-inventory-attention")).toBeVisible();
+    await expect(page.locator("#touch-tab-chat .chat-entry-mark")).toBeVisible();
 
     await page.locator("#touch-tab-chat").click();
     await expect(page.locator("#chat-surface")).toBeVisible();
-    await expect(page.locator("#touch-tab-chat .chat-inventory-attention")).toBeHidden();
+    await expect(page.locator("#touch-tab-chat .chat-entry-mark")).toBeHidden();
     await expect(page.locator("#chat-conversation-unseen-count")).toHaveAttribute("aria-label", "Acknowledge 1 new conversation");
 
     // This case already uses live inventory. Keep driving server state:

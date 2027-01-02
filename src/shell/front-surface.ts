@@ -8,9 +8,9 @@
 // - the page hidden;
 // - in touch mode, any tab but Preview (`data-active-tab`), unless the split
 //   shows Preview in a pane beside that tab (`data-split`);
-// - on desktop, the notification chat laid over the whole window
-//   (`data-notification-chat`), or the terminal panel shown fullscreen over
-//   the main area (`#terminal-panel` not `hidden`, `data-display` fullscreen;
+// - on desktop, Chat laid over it in a window too narrow for both
+//   (`data-chat-overlay`), or the terminal panel shown fullscreen over the
+//   main area (`#terminal-panel` not `hidden`, `data-display` fullscreen;
 //   hidden, its fullscreen preference covers nothing). The chat panel beside
 //   it does not;
 // - anywhere, another modal dialog open over the page, which leaves the page
@@ -34,7 +34,7 @@ export function previewIsFrontSurface(doc: Document = document): boolean {
     const split = root.getAttribute("data-split");
     return root.getAttribute("data-active-tab") === "preview" || split === "side" || split === "stacked";
   }
-  if (root.hasAttribute("data-notification-chat")) return false;
+  if (root.hasAttribute("data-chat-overlay")) return false;
   const terminal = doc.getElementById("terminal-panel");
   return !(terminal && !terminal.hasAttribute("hidden") && terminal.getAttribute("data-display") === "fullscreen");
 }
@@ -80,7 +80,7 @@ function matchesModal(dialog: Element): boolean {
 // attribute changing and no `close` event. An `aria-modal` element's own
 // class and style, which can show or hide it, are watched on it alone
 // (MODAL_STAMPS), from when it is first seen.
-const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-split", "data-notification-chat", "open", "inert", "hidden", "aria-modal"];
+const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-split", "data-chat-overlay", "open", "inert", "hidden", "aria-modal"];
 const MODAL_STAMPS = ["class", "style"];
 const TERMINAL_STAMPS = ["hidden", "data-display"];
 

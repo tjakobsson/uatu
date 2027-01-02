@@ -4,7 +4,8 @@
 // Steps are a bounded ladder persisted per device; chrome is untouched.
 //
 // The step math is pure so bounds/persistence are unit-testable; the init
-// half wires the two action-bar buttons (CSS-shown on coarse pointers only).
+// half wires the action bar's Text size button and the two steps under it
+// (CSS-shown in touch mode and on coarse pointers).
 
 import { presentationLocalStorage } from "../shell/presentation-storage";
 
@@ -35,7 +36,8 @@ export function initPreviewTextSize(): void {
   const preview = document.getElementById("preview");
   const decrease = document.getElementById("preview-text-decrease") as HTMLButtonElement | null;
   const increase = document.getElementById("preview-text-increase") as HTMLButtonElement | null;
-  if (!preview || !decrease || !increase) return;
+  const reset = document.getElementById("preview-text-reset") as HTMLButtonElement | null;
+  if (!preview || !decrease || !increase || !reset) return;
 
   let step = readPreviewTextStep(presentationLocalStorage());
 
@@ -47,6 +49,11 @@ export function initPreviewTextSize(): void {
       preview!.style.setProperty("--preview-text-scale", String(scale));
     }
     // At-limit state: disabled communicates it to both pointer and AT users.
+    const percent = `${Math.round(scale * 100)}%`;
+    reset!.textContent = percent;
+    reset!.setAttribute("aria-label", step === PREVIEW_TEXT_DEFAULT_STEP ? `Text size ${percent}` : `Text size ${percent}, reset to 100%`);
+    // Not disabled at 100%: it has the focus of the reader who just pressed it.
+    reset!.setAttribute("aria-disabled", String(step === PREVIEW_TEXT_DEFAULT_STEP));
     decrease!.disabled = step === 0;
     increase!.disabled = step === PREVIEW_TEXT_SCALES.length - 1;
   }
@@ -65,5 +72,33 @@ export function initPreviewTextSize(): void {
 
   decrease.addEventListener("click", () => stepBy(-1));
   increase.addEventListener("click", () => stepBy(1));
+  reset.addEventListener("click", () => stepBy(PREVIEW_TEXT_DEFAULT_STEP - step));
+  initSteps();
   apply();
+}
+
+// The steps open under their button and stay open while the reader tries
+// sizes: a press elsewhere, Escape or focus moving on closes them.
+function initSteps(): void {
+  const toggle = document.getElementById("preview-text-size");
+  const steps = document.getElementById("preview-text-steps");
+  const control = toggle?.parentElement;
+  if (!toggle || !steps || !control) return;
+  const setOpen = (open: boolean): void => {
+    steps.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => setOpen(steps.hasAttribute("hidden")));
+  control.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || steps.hidden) return;
+    event.stopPropagation();
+    setOpen(false);
+    toggle.focus({ preventScroll: true });
+  });
+  control.addEventListener("focusout", event => {
+    if (event.relatedTarget instanceof Node && !control.contains(event.relatedTarget)) setOpen(false);
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!steps.hidden && !control.contains(event.target as Node)) setOpen(false);
+  }, true);
 }

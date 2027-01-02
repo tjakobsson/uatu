@@ -516,7 +516,7 @@ test.describe("visual inline zoom on desktop", () => {
     const markdown = `Here is the chart.\n\n\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
     const frame = await publishZoomableVisual(page, request, conversationId, "zoom-desktop", markdown);
     const toolbar = frame.locator(".media-zoom-toolbar");
-    const button = (name: string) => toolbar.getByRole("button", { name, exact: true });
+    const button = (name: string) => toolbar.getByRole("button", { name, exact: true, includeHidden: true });
 
     await expect(toolbar).toBeHidden();
     await frame.hover();
@@ -666,7 +666,7 @@ test.describe("visual inline zoom on touch", () => {
     const markdown = `\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
     const frame = await publishZoomableVisual(page, request, conversationId, "zoom-touch", markdown);
     const toolbar = frame.locator(".media-zoom-toolbar");
-    const button = (name: string) => toolbar.getByRole("button", { name, exact: true });
+    const button = (name: string) => toolbar.getByRole("button", { name, exact: true, includeHidden: true });
     await expect(toolbar).toBeHidden();
 
     // Two fingers spreading on the visual.
@@ -1068,7 +1068,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       const input = page.locator("#chat-input");
       await input.fill("Keep this draft while jumping to Latest.");
       await expect(input).toBeFocused();
-      if (focused) await expect(page.locator(".touch-tab-bar")).toBeHidden();
+      if (focused) await expect(page.locator(".touch-tab-bar")).toBeVisible();
       else {
         await timeline.tap();
         await expect(input).not.toBeFocused();
@@ -1091,8 +1091,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       if (focused) await expect(input).toBeFocused();
       else await expect(input).not.toBeFocused();
       await expect(input).toHaveValue("Keep this draft while jumping to Latest.");
-      if (focused) await expect(page.locator(".touch-tab-bar")).toBeHidden();
-      else await expect(page.locator(".touch-tab-bar")).toBeVisible();
+      await expect(page.locator(".touch-tab-bar")).toBeVisible();
       await publish(request, conversationId, "focused-after-latest", "Output continues following after the touch action.");
       await expect(page.locator('[data-chat-item-id="focused-after-latest"]')).toBeAttached();
       await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(2);

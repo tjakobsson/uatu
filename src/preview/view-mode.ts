@@ -1,21 +1,31 @@
-// View-mode (Rendered / Source / Diff) toggle wiring. Owns the chooser's
+// View-mode (Rendered / Both / Source / Diff) toggle wiring. Owns the chooser's
 // visibility, persistence, and the click handlers that fire `applyViewMode`.
 // Extracted from `app.ts` so the preview/ feature folder owns the entire
 // view-mode flow alongside layout and mount.
 
-import { writePreviewWrapPreference, type ViewMode } from "../shared/types";
+import { languageForName } from "../document/languages";
+import { attachRadioKeys, syncRadioTabStop } from "../shared/radio-group";
+import { readViewModePreference, writePreviewWrapPreference, writeViewModePreference, type DocumentMeta, type ViewMode, type WrapKind } from "../shared/types";
 import { appState, safeLocalStorage } from "../shell/state";
+import { findDocumentById } from "../shell/storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
+import { presentationLocalStorage } from "../shell/presentation-storage";
 import { applySourceWrap } from "./code-block";
-import { applyDiffForActiveDocument } from "./diff";
+import { applyDiffForActiveDocument, syncDiffStyleControl } from "./diff";
+import { syncDiffNavigation } from "./diff-navigation";
 import { hideFileFactsStrip } from "./file-facts-strip";
-import { prewarmDiffView } from "./diff-view";
-import { mountLayoutToolbar } from "./layout";
+import { listedChange } from "./diff-input-key";
+import { prewarmDiffView, type DocumentDiffPayload } from "./diff-view";
+import { fitPanes } from "./both-panes";
+import { applyViewLayout, chosenSplitLayout, endLayoutOnce, mountLayoutToolbar, openSingleOnce } from "./layout";
+import { syncLinkScroll } from "./link-scroll";
 import { applyDocumentPayload, documentViewCache, loadDocument } from "./mount";
 import { refreshOutline } from "./outline";
+import { chooseView, documentView, openingView, restoredChoice, storedView, type ViewChoice } from "./view-choice";
 
 const viewControlElementMaybe = document.querySelector<HTMLDivElement>("#view-control");
 const viewRenderedButtonMaybe = document.querySelector<HTMLButtonElement>("#view-rendered");
+const viewBothButtonMaybe = document.querySelector<HTMLButtonElement>("#view-both");
 const viewSourceButtonMaybe = document.querySelector<HTMLButtonElement>("#view-source");
 const viewDiffButtonMaybe = document.querySelector<HTMLButtonElement>("#view-diff");
 const wrapControlElementMaybe = document.querySelector<HTMLDivElement>("#wrap-control");
@@ -26,6 +36,7 @@ const viewMenuButtonMaybe = document.querySelector<HTMLButtonElement>("#view-men
 if (
   !viewControlElementMaybe
   || !viewRenderedButtonMaybe
+  || !viewBothButtonMaybe
   || !viewSourceButtonMaybe
   || !viewDiffButtonMaybe
   || !wrapControlElementMaybe
@@ -40,6 +51,7 @@ if (
 // throw-if-null guard above doesn't survive into function bodies.
 const viewControlElement: HTMLDivElement = viewControlElementMaybe;
 const viewRenderedButton: HTMLButtonElement = viewRenderedButtonMaybe;
+const viewBothButton: HTMLButtonElement = viewBothButtonMaybe;
 const viewSourceButton: HTMLButtonElement = viewSourceButtonMaybe;
 const viewDiffButton: HTMLButtonElement = viewDiffButtonMaybe;
 const wrapControlElement: HTMLDivElement = wrapControlElementMaybe;
@@ -85,19 +97,23 @@ export function firstAvailableViewMode(payload: ViewChooserPayload): ViewMode | 
   return null;
 }
 
-const VIEW_LABELS: Record<ViewMode, string> = { rendered: "Rendered", source: "Source", diff: "Diff" };
+// What the chooser offers: a view, or Source and Rendered together.
+type ViewChoiceName = ViewMode | "both";
+const VIEW_LABELS: Record<ViewChoiceName, string> = { rendered: "Rendered", both: "Both", source: "Source", diff: "Diff" };
 
-// 16x16 GitHub Octicons (eye, code, diff), the same family as the action bar.
-const VIEW_ICON_PATHS: Record<ViewMode, string> = {
+// 16x16 GitHub Octicons (eye, code, diff; two columns for Both), the same family as the action bar.
+const VIEW_ICON_PATHS: Record<ViewChoiceName, string> = {
   rendered:
     "M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM1.679 7.932a.12.12 0 0 0 0 .136c.411.622 1.241 1.75 2.366 2.717C5.176 11.758 6.527 12.5 8 12.5c1.473 0 2.825-.742 3.955-1.715 1.124-.967 1.954-2.096 2.366-2.717a.12.12 0 0 0 0-.136c-.412-.621-1.242-1.75-2.366-2.717C10.824 4.242 9.473 3.5 8 3.5c-1.473 0-2.825.742-3.955 1.715-1.124.967-1.954 2.096-2.366 2.717ZM8 10a2 2 0 1 1-.001-3.999A2 2 0 0 1 8 10Z",
+  both:
+    "M2.75 1h10.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 13.25 15H2.75A1.75 1.75 0 0 1 1 13.25V2.75C1 1.784 1.784 1 2.75 1ZM2.5 2.75v10.5c0 .138.112.25.25.25h4.5v-11h-4.5a.25.25 0 0 0-.25.25Zm6.25-.25v11h4.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z",
   source:
     "m11.28 3.22 4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L13.94 8l-3.72-3.72a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215Zm-6.56 0a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L2.06 8l3.72 3.72a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L.47 8.53a.75.75 0 0 1 0-1.06Z",
   diff:
     "M8.75 1.75V5H12a.75.75 0 0 1 0 1.5H8.75v3.25a.75.75 0 0 1-1.5 0V6.5H4A.75.75 0 0 1 4 5h3.25V1.75a.75.75 0 0 1 1.5 0ZM4 13h8a.75.75 0 0 1 0 1.5H4A.75.75 0 0 1 4 13Z",
 };
 
-function viewIcon(mode: ViewMode): SVGSVGElement {
+function viewIcon(mode: ViewChoiceName): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
@@ -111,33 +127,16 @@ function viewIcon(mode: ViewMode): SVGSVGElement {
   return svg;
 }
 
-// The one derivation of what the chooser offers, shared by the segmented
-// control and the narrow-width menu: the views the document allows, in
-// segment order, and the one in effect. Null when no chooser is shown.
-type ViewChooserState = { modes: ViewMode[]; active: ViewMode };
+// What the segmented control and the narrow header's menu both show: the views
+// the document allows, in order, and the one in effect. Null without a chooser.
+type ViewChooserState = { modes: ViewChoiceName[]; active: ViewChoiceName };
 let chooser: ViewChooserState | null = null;
 
-function chooserState(payload: ViewChooserPayload): ViewChooserState | null {
-  const available = availableViewModes(payload);
-  if (available.size === 0) return null;
-  // If the persisted preference isn't valid for this kind, fall back to
-  // the first available segment without writing back to localStorage —
-  // the user's choice should re-engage as soon as they navigate to a
-  // document that supports it.
-  const active = available.has(appState.viewMode)
-    ? appState.viewMode
-    : firstAvailableViewMode(payload) ?? appState.viewMode;
-  return { modes: (["rendered", "source", "diff"] as const).filter(mode => available.has(mode)), active };
-}
-
-// Narrow layout (width-only, like the header's 640px rule in styles.css, or
-// a touch split's phone-width Preview pane, `data-split-preview="narrow"`):
-// the segmented control and Wrap button give way to one icon button in the
-// header's corner that opens this menu. CSS decides when the button shows;
-// the checks here only close an open menu when Preview widens.
-const NARROW_QUERY = "(max-width: 640px)";
-const narrowPreview = (): boolean =>
-  matchMedia(NARROW_QUERY).matches || document.documentElement.getAttribute("data-split-preview") === "narrow";
+// In a narrow layout the segmented control and the Wrap button give way to one
+// icon button in the header's corner that opens this menu.
+// shell/preview-header-width.ts says when (data-view-menu); the checks here
+// only close an open menu when the control comes back.
+const viewMenuShown = (): boolean => viewMenuButton.closest(".preview-header")?.hasAttribute("data-view-menu") === true;
 let viewMenu: HTMLDivElement | null = null;
 let viewMenuAbort: AbortController | null = null;
 let wrapApplies = false;
@@ -185,9 +184,9 @@ function fillViewMenu(menu: HTMLDivElement): void {
   if (!chooser) return;
   const { modes, active } = chooser;
   const items = modes.map(mode =>
-    menuItem("menuitemradio", VIEW_LABELS[mode], mode === active, () => applyViewMode(mode)));
+    menuItem("menuitemradio", VIEW_LABELS[mode], mode === active, () => { if (mode === "both") applyBothViews(); else applyViewMode(mode); }));
   if (wrapApplies) {
-    items.push(menuItem("menuitemcheckbox", "Wrap long lines", appState.wrap, () => applyWrap(!appState.wrap)));
+    items.push(menuItem("menuitemcheckbox", "Wrap long lines", wrapsNow(), () => applyWrap(!wrapsNow())));
     items[items.length - 1]!.classList.add("view-menu__item--separated");
   }
   menu.replaceChildren(...items);
@@ -274,52 +273,82 @@ function refillViewMenu(menu: HTMLDivElement): void {
   (items.find(item => item.textContent === focused) ?? items[0])?.focus();
 }
 
-// Reflect the current view-mode preference and the active document's actual
-// rendering on the Source / Rendered toggle. The toggle is hidden whenever
-// the active document does not have a separate rendered representation
-// (text / source / code files), whenever the preview is not in document mode,
-// and whenever the layout is split (both representations are already visible).
+// Reflect the view on screen in the chooser: Rendered, Source, both together,
+// or Diff, exactly one of them checked. Hidden whenever the preview is not in
+// document mode.
 export function syncViewToggle(payload: ViewChooserPayload): void {
-  const state = chooserState(payload);
-  chooser = state;
-  // The view chooser stays visible whenever the document has at least one
-  // view to choose. In split layout Source and Rendered are both already
-  // visible — clicking them in that state only updates the persisted
-  // preference for when the user returns to single — but the Diff segment
-  // is the third option and MUST be reachable from split. Hiding the
-  // whole cluster to suppress a redundant Source / Rendered click would
-  // also bury Diff, which is worse than the redundancy.
-  viewControlElement.hidden = !state;
-  if (!state) {
+  const available = availableViewModes(payload);
+  const showToggle = available.size > 0;
+  viewControlElement.hidden = !showToggle;
+  syncDiffNavigation(showToggle);
+  syncDiffStyleControl(showToggle);
+  if (!showToggle) {
+    chooser = null;
     syncWrapToggle(null);
+    syncLinkScroll(false);
     return;
   }
 
   // Show/hide each segment based on the active document's kind.
-  const segments: Array<{ button: HTMLButtonElement; value: ViewMode }> = [
-    { button: viewRenderedButton, value: "rendered" },
-    { button: viewSourceButton, value: "source" },
-    { button: viewDiffButton, value: "diff" },
-  ];
-  for (const { button, value } of segments) {
-    const active = state.active === value;
-    button.hidden = !state.modes.includes(value);
-    button.setAttribute("aria-checked", String(active));
-    button.classList.toggle("is-active", active);
-  }
+  viewRenderedButton.hidden = !available.has("rendered");
+  // A rendered page (HTML) stands in a frame of its own, never beside its source.
+  const splits = payload?.kind === "markdown" || payload?.kind === "asciidoc";
+  viewBothButton.hidden = !splits;
+  viewSourceButton.hidden = !available.has("source");
+  viewDiffButton.hidden = !available.has("diff");
 
-  syncWrapToggle(state.active);
+  // If the persisted preference isn't valid for this kind, fall back to
+  // the first available segment without writing back to localStorage —
+  // the user's choice should re-engage as soon as they navigate to a
+  // document that supports it.
+  const effectiveMode = available.has(appState.viewMode)
+    ? appState.viewMode
+    : firstAvailableViewMode(payload) ?? appState.viewMode;
+
+  // The choice, from the click on: a split whose second view is on its way, or
+  // could not load, shows one pane for now.
+  const active: ViewChoiceName = effectiveMode !== "diff" && inBoth() ? "both" : effectiveMode;
+  const segments = { rendered: viewRenderedButton, both: viewBothButton, source: viewSourceButton, diff: viewDiffButton };
+  chooser = { modes: (Object.keys(segments) as ViewChoiceName[]).filter(name => !segments[name].hidden), active };
+  for (const [name, button] of Object.entries(segments)) {
+    button.setAttribute("aria-checked", String(name === active));
+    button.classList.toggle("is-active", name === active);
+  }
+  syncRadioTabStop(viewControlElement);
+
+  const both = effectiveMode !== "diff" && splitShown();
+  if (!both) fitPanes(true);
+  syncWrapToggle(effectiveMode, both);
+  syncLinkScroll(both);
 }
 
-// Reflect the global wrap preference on the Wrap toggle, and show it only
-// when the effective view actually honors wrapping. `effectiveMode` is null
+function splitShown(): boolean {
+  return previewElement.classList.contains("is-split");
+}
+
+// Whether the text on screen wraps: as the reader chose for its kind. Until
+// then prose does, whose lines are often whole paragraphs, and code does not.
+export function wrapsNow(): boolean {
+  const kind = wrapKind();
+  return appState.wrap[kind] ?? kind === "prose";
+}
+
+function wrapKind(): WrapKind {
+  const doc = selectedDocument();
+  const prose = doc?.kind === "markdown" || doc?.kind === "asciidoc" || (doc?.kind === "text" && !languageForName(doc.name));
+  return prose ? "prose" : "code";
+}
+
+// Reflect the wrap preference on the Wrap toggle, and show it only
+// when what is on screen honors wrapping: a wrapping view, or the Source pane
+// of a split (`showsSource`). `effectiveMode` is null
 // when there is no view chooser on screen (non-document preview or a
 // document with no available views), in which case the toggle is hidden.
-export function syncWrapToggle(effectiveMode: ViewMode | null): void {
-  const show = effectiveMode !== null && WRAP_SUPPORTING_VIEWS.has(effectiveMode);
+function syncWrapToggle(effectiveMode: ViewMode | null, showsSource = false): void {
+  const show = effectiveMode !== null && (showsSource || WRAP_SUPPORTING_VIEWS.has(effectiveMode));
   wrapControlElement.hidden = !show;
   if (show) {
-    wrapToggleButton.setAttribute("aria-pressed", String(appState.wrap));
+    wrapToggleButton.setAttribute("aria-pressed", String(wrapsNow()));
   }
   syncViewMenu(show);
 }
@@ -331,7 +360,11 @@ export function syncWrapToggle(effectiveMode: ViewMode | null): void {
 export function hideViewToggle(): void {
   chooser = null;
   viewControlElement.hidden = true;
+  syncLinkScroll(false);
+  syncDiffNavigation(false);
+  syncDiffStyleControl(false);
   syncWrapToggle(null);
+  fitPanes(true);
   // Non-document previews have no file behind them — no facts, no signal.
   hideFileFactsStrip();
   previewElement.classList.remove("is-split", "is-split-h", "is-split-v");
@@ -342,12 +375,134 @@ export function hideViewToggle(): void {
   refreshOutline(null);
 }
 
+// The reader's choice; `appState.viewMode` is the view it comes to for the
+// file on screen.
+let choice: ViewChoice = restoredChoice(appState.viewMode);
+
+export function restoreViewChoice(stored: ViewMode): void {
+  choice = restoredChoice(stored, readViewModePreference(presentationLocalStorage()));
+  appState.viewMode = stored;
+}
+
+function storeViewChoice(): void {
+  persistPersonalWorkspaceState({ previewMode: storedView(choice) });
+  writeViewModePreference(presentationLocalStorage(), choice.document);
+}
+
+function selectedDocument(): DocumentMeta | null {
+  return appState.previewMode.kind === "document" && appState.selectedId ? findDocumentById(appState.selectedId) : null;
+}
+
+// A document with two views, in the layout that shows both.
+function inBoth(): boolean {
+  const kind = selectedDocument()?.kind;
+  return (kind === "markdown" || kind === "asciidoc") && appState.viewLayout !== "single";
+}
+
 export function applyViewMode(next: ViewMode): void {
-  if (appState.viewMode === next) {
+  const alone = next !== "diff" && inBoth();
+  diffCarriedTo = null;
+  // Diff leaves the layout as it is; another view is chosen alone.
+  endLayoutOnce(next !== "diff");
+  choice = chooseView(choice, next, selectedDocument()?.kind ?? null);
+  storeViewChoice();
+  // The chosen view may already be on screen as a search or Diff fallback.
+  // Keep the explicit choice but don't redraw the same document.
+  if (appState.viewMode !== next || alone) showView(next, alone);
+}
+
+/** Source and Rendered together, arranged as they last were. */
+export function applyBothViews(): void {
+  const doc = selectedDocument();
+  if (!doc || (inBoth() && splitShown())) return;
+  diffCarriedTo = null;
+  choice = { ...choice, diff: false };
+  storeViewChoice();
+  appState.viewMode = documentView(choice, doc.kind);
+  if (appState.viewLayout === "single") applyViewLayout(chosenSplitLayout());
+  else switchView(appState.viewMode);
+  // With the choice, not with the second view's arrival.
+  mountLayoutToolbar(true);
+}
+
+// Source for the file on screen only: a search result that Rendered cannot
+// show. It is not the reader's choice, and the next file opens in that.
+export function showSourceOnce(): void {
+  const alone = inBoth();
+  if (appState.viewMode === "source" && !alone) return;
+  diffCarriedTo = null;
+  showView("source", alone, true);
+}
+
+function showView(next: ViewMode, alone: boolean, once = false): void {
+  if (alone) {
+    // Out of the split, to the chosen view alone.
+    appState.viewMode = next;
+    applyViewLayout("single", once);
     return;
   }
+  switchView(next);
+}
+
+export function showDocumentInsteadOfDiff(): void {
+  const doc = selectedDocument();
+  if (!doc || doc.kind === "binary" || appState.viewMode !== "diff") return;
+  diffCarriedTo = null;
+  switchView(documentView(choice, doc.kind));
+  // The button that was pressed goes with the diff.
+  previewElement.closest<HTMLElement>(".preview-shell")?.focus({ preventScroll: true });
+}
+
+// The file that opened in Diff because the reader reads diffs, until its diff
+// shows or they choose a view for it. Without changes it opens as itself.
+let diffCarriedTo: string | null = null;
+
+// The change list trails a write by a moment.
+const CHANGE_LIST_SETTLES_MS = 60_000;
+
+// The view the tab left its document in (tab-place.ts), until the page's first
+// document opens. Like Source for a search result, it is not the reader's choice.
+let leftIn: { documentId: string; view: ViewMode; alone: boolean } | null = null;
+
+/** `alone`: in one pane, though the reader's layout is Both. */
+export function openInView(documentId: string, view: ViewMode, alone = false): void {
+  leftIn = { documentId, view, alone };
+}
+
+// Called as another file is about to load. A reload keeps the view on screen.
+export function openViewFor(documentId: string): void {
+  diffCarriedTo = null;
+  endLayoutOnce(false);
+  const left = leftIn;
+  leftIn = null;
+  // Left in Diff, whether there is still one to read is asked anew.
+  if (left?.documentId === documentId && left.view !== "diff") {
+    appState.viewMode = left.view;
+    if (left.alone) openSingleOnce();
+    return;
+  }
+  const doc = findDocumentById(documentId);
+  if (!doc) return;
+  let change = listedChange(documentId, appState.repositories, appState.compareTarget);
+  if (change === "unchanged" && Date.now() - doc.mtimeMs < CHANGE_LIST_SETTLES_MS) change = "unknown";
+  appState.viewMode = openingView(choice, doc.kind, change);
+  if (appState.viewMode === "diff") diffCarriedTo = documentId;
+}
+
+// A diff arrived for `documentId`. True when it is empty and the reader did not
+// ask for this file's diff: its document loads instead.
+export async function openInsteadOfEmptyDiff(documentId: string, payload: DocumentDiffPayload): Promise<boolean> {
+  const carried = diffCarriedTo === documentId;
+  diffCarriedTo = null;
+  const doc = findDocumentById(documentId);
+  if (!carried || !doc || (payload.kind !== "unchanged" && payload.kind !== "unsupported-no-git")) return false;
+  appState.viewMode = documentView(choice, doc.kind);
+  await loadDocument(documentId);
+  return true;
+}
+
+function switchView(next: ViewMode): void {
   appState.viewMode = next;
-  persistPersonalWorkspaceState({ previewMode: next });
   // Re-render the active document in the new view. Prefer the cached
   // payload when both representations are already in memory — this is what
   // makes Source ↔ Rendered toggling feel instantaneous and avoids a flash
@@ -368,15 +523,13 @@ export function applyViewMode(next: ViewMode): void {
   void loadDocument(appState.selectedId);
 }
 
-// Toggle the global wrap preference and re-apply it to the active view in
+// Set the wrap preference for this kind of text and re-apply it to the active view in
 // place. Mirrors `applyDiffStyle`: persist immediately, then re-render the
 // current representation from cache — no network round-trip, no full reload.
 export function applyWrap(next: boolean): void {
-  if (appState.wrap === next) {
-    return;
-  }
-  appState.wrap = next;
-  writePreviewWrapPreference(safeLocalStorage(), next);
+  const kind = wrapKind();
+  appState.wrap[kind] = next;
+  writePreviewWrapPreference(safeLocalStorage(), kind, next);
   wrapToggleButton.setAttribute("aria-pressed", String(next));
   if (viewMenu) fillViewMenu(viewMenu);
 
@@ -424,17 +577,16 @@ export function extensionToLanguage(name: string): string | null {
 
 // Boot-time wiring for the chooser's click handlers. Called once by app.ts.
 export function initViewModeControls(): void {
+  attachRadioKeys(viewControlElement);
   viewRenderedButton.addEventListener("click", () => applyViewMode("rendered"));
+  viewBothButton.addEventListener("click", applyBothViews);
   viewSourceButton.addEventListener("click", () => applyViewMode("source"));
   viewDiffButton.addEventListener("click", () => applyViewMode("diff"));
-  wrapToggleButton.addEventListener("click", () => applyWrap(!appState.wrap));
+  wrapToggleButton.addEventListener("click", () => applyWrap(!wrapsNow()));
   viewMenuButton.addEventListener("click", () => (viewMenu ? closeViewMenu() : openViewMenu()));
   window.addEventListener("pointerdown", closeViewMenuOnOutsidePress, { capture: true });
-  if (typeof matchMedia === "function") {
-    const closeWhenWide = () => { if (viewMenu && !narrowPreview()) closeViewMenu(); };
-    matchMedia(NARROW_QUERY).addEventListener("change", closeWhenWide);
-    new MutationObserver(closeWhenWide).observe(document.documentElement, { attributes: true, attributeFilter: ["data-split-preview"] });
-  }
+  const header = viewMenuButton.closest(".preview-header");
+  if (header) new MutationObserver(() => { if (viewMenu && !viewMenuShown()) closeViewMenu(); }).observe(header, { attributes: true, attributeFilter: ["data-view-menu"] });
   // Hover/focus on the Diff segment is a free head start on the Pierre +
   // Shiki load — by the time the click lands, most (often all) of the
   // first-open cost has already been paid off the critical path.

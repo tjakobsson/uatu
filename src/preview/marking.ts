@@ -17,7 +17,7 @@ import { previewOverlayInsets } from "../shell/split";
 import { setActiveTab } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
-import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage, htmlFrameOutsideWorkspace } from "./html-frame";
+import { currentHtmlFrameBridge, currentHtmlFrameElement, currentHtmlFramePage, htmlFrameOutsideWorkspace, setHtmlDocument } from "./html-frame";
 import { formatQuoteSet, type QuoteSet } from "./quote";
 
 export type MarkableKind = "markdown" | "asciidoc" | "html";
@@ -30,6 +30,7 @@ export type MarkingTarget =
 const CONFIRMATION_MS = 8_000;
 
 let markable: { id: string; kind: MarkableKind } | null = null;
+let documentShown = false;
 const changeListeners = new Set<() => void>();
 
 function isMarkableKind(kind: string): kind is MarkableKind {
@@ -39,8 +40,16 @@ function isMarkableKind(kind: string): kind is MarkableKind {
 // Called after every preview render (with the outline refresh): which
 // document, if any, is shown rendered.
 export function setMarkableDocument(doc: RenderedDocument | null): void {
+  documentShown = doc !== null;
+  setHtmlDocument(doc?.kind === "html");
   markable = doc && doc.view === "rendered" && isMarkableKind(doc.kind) ? { id: doc.id, kind: doc.kind } : null;
   for (const listener of changeListeners) listener();
+}
+
+// Whether the header keeps a place for the marking buttons: they stand there
+// disabled in a view with nothing to mark, so that the others do not move.
+export function markingHasPlace(): boolean {
+  return documentShown;
 }
 
 // Runs `listener` whenever what can be marked may have changed: a render, or

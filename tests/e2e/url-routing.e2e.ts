@@ -175,7 +175,7 @@ test("direct-link to a doc outside the file-scoped session renders the single-fi
   await page.goto("/guides/setup.md");
 
   await expect(page.locator("#preview-title")).toHaveText("Single-file session");
-  await expect(page.locator("#preview-path")).toContainText("scoped to README.md");
+  await expect(page.locator("#preview")).toContainText("scoped to README.md");
   await expect(page.locator("#preview")).toHaveClass(/empty/);
 
   // Sidebar still shows only the scoped file.
@@ -250,8 +250,47 @@ test("popstate to a deleted document renders the document-not-found empty previe
   // popstate handler must fall through to the not-found empty preview.
   await page.goBack();
   await expect(page.locator("#preview-title")).toHaveText("Document not found");
-  await expect(page.locator("#preview-path")).toContainText("Document not found at README.md");
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
   await expect(page.locator("#preview")).toHaveClass(/empty/);
+});
+
+test("an address without a document says so once and helps to look for it", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { extras: { "notes/moved.md": "# Moved\n", "index.md": "# Index\n\nSee moved.md for more.\n" } } });
+  await page.goto("/docs/moved.md");
+  await expect(page.locator("#preview-title")).toHaveText("Document not found");
+  await expect(page.locator("#preview-path")).toHaveText("docs/moved.md");
+  await expect(page.locator("#preview p")).toHaveText("There is no document at this path. It may have been moved, renamed or deleted.");
+
+  // Its text, in every file.
+  await page.getByRole("button", { name: "Search in files", exact: true }).and(page.locator("#preview button")).click();
+  await expect(page.locator("#search-query")).toHaveValue("moved.md");
+  await expect(page.locator('[data-pane-id="search"]')).toContainText("index.md");
+
+  // Its name, in the tree.
+  await page.getByRole("button", { name: "Find moved.md in Files" }).click();
+  await expect(page.locator("#files-query")).toHaveValue("moved.md");
+  await expect(page.locator("#files-query")).toBeFocused();
+  await expect(treeRow(page, "README.md")).toHaveCount(0);
+  await treeRow(page, "notes/moved.md").click();
+  await expect(page.locator("#preview-title")).toHaveText("Moved");
+});
+
+test("the page of a missing document stands while other files change", async ({ page }) => {
+  await page.goto("/docs/moved.md");
+  const search = page.locator("#preview button[data-search-text]");
+  await search.focus();
+  await fs.writeFile(workspacePath("guides", "setup.md"), "# Setup\n\nChanged elsewhere.\n", "utf8");
+  await waitForAppliedDocumentFrame(page, { changed: "guides/setup.md" });
+  await expect(search).toBeFocused();
+});
+
+test("on a phone a missing document's name is looked for in the Files tab", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { extras: { "notes/moved.md": "# Moved\n" } } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/docs/moved.md");
+  await page.locator("#preview button[data-find-file]").click();
+  await expect(page.locator("#files-query")).toHaveValue("moved.md");
+  await expect(treeRow(page, "notes/moved.md")).toBeVisible();
 });
 
 test("URL pathname percent-encodes path segments with spaces", async ({ page, request }) => {
@@ -294,4 +333,33 @@ test("user can re-enable follow after a direct-link arrival and catch up to the 
   await page.locator("#follow-toggle").click();
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
+});
+
+test("Back and Forward return to each document's scroll position", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { extras: { "long.md": `# Long\n\n${"A paragraph.\n\n".repeat(80)}` } } });
+  await page.reload();
+  const shell = page.locator(".preview-shell");
+  const scrollTop = () => shell.evaluate(element => element.scrollTop);
+  await openTreeFile(page, "asciidoc-cheatsheet.adoc");
+  await expect(page.locator("#preview-title")).toHaveText("AsciiDoc Cheat Sheet");
+  await shell.evaluate(element => element.scrollTo(0, 900));
+  await expect.poll(scrollTop).toBe(900);
+
+  await openTreeFile(page, "long.md");
+  await expect(page.locator("#preview-path")).toHaveText("long.md");
+  await expect.poll(scrollTop).toBe(0);
+  await shell.evaluate(element => element.scrollTo(0, 120));
+  await expect.poll(scrollTop).toBe(120);
+
+  await page.goBack();
+  await expect(page.locator("#preview-path")).toHaveText("asciidoc-cheatsheet.adoc");
+  await expect.poll(async () => Math.abs((await scrollTop()) - 900)).toBeLessThan(5);
+  await page.goForward();
+  await expect(page.locator("#preview-path")).toHaveText("long.md");
+  await expect.poll(async () => Math.abs((await scrollTop()) - 120)).toBeLessThan(5);
+
+  // Opening a document anew starts at its top.
+  await openTreeFile(page, "asciidoc-cheatsheet.adoc");
+  await expect(page.locator("#preview-title")).toHaveText("AsciiDoc Cheat Sheet");
+  await expect.poll(scrollTop).toBe(0);
 });

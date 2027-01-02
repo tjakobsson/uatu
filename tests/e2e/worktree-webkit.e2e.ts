@@ -1,5 +1,5 @@
 // Decision C's own browser (2026-09-19 live test). The defect the user hit on
-// an iPhone — "Existing branch" showing a branch list that could not be used,
+// an iPhone — "From an existing branch" showing a branch list that could not be used,
 // with Create disabled for ever — is a WebKit rule Chromium does not share:
 // canceling a touch `pointerdown` tells WebKit the gesture was not a tap, so
 // it never synthesizes the compatibility `click` the option (and every footer
@@ -55,15 +55,20 @@ test.describe("worktree dialog on an iOS-shaped WebKit", () => {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${hub.origin}/s/${parentId}/`);
-    await fork(page, parentId, "Existing branch");
+    await fork(page, parentId, "From an existing branch");
     const dialog = page.getByRole("dialog");
 
     // Expanded, with every local and remote ref, before anything is typed.
     await expect(dialog.locator('[role="listbox"]')).toBeVisible();
     await expect(dialog.getByRole("option")).not.toHaveCount(0);
     expect(await dialog.getByRole("option").count()).toBeGreaterThan(0);
-    await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Create worktree", exact: true })).toBeDisabled();
     await captureScreenshot(page, info, "worktree-ui-webkit-existing-list");
+
+    // The footer answers a tap with the list still open.
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await fork(page, parentId, "From an existing branch");
 
     // Tapping the field keeps the list open.
     await dialog.getByRole("combobox").tap();
@@ -72,7 +77,7 @@ test.describe("worktree dialog on an iOS-shaped WebKit", () => {
     // Tapping an option commits it and enables Create.
     await dialog.getByRole("option", { name: "webkit/tap Local", exact: true }).tap();
     await expect(dialog.locator("[name=selection]")).toHaveValue("local:webkit/tap");
-    await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: "Create worktree", exact: true })).toBeEnabled();
     await captureScreenshot(page, info, "worktree-ui-webkit-existing-chosen");
 
     // And the footer's own buttons are tappable too.

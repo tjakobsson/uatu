@@ -12,7 +12,7 @@ import {
 } from "../document/metadata";
 import { markExternalAnchors } from "./external-links";
 import { firstHeadingText } from "./heading-text";
-import { escapeHtml, highlightCodeBlocks, sanitizeSrcsets, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
+import { applyTaskLists, escapeHtml, highlightCodeBlocks, sanitizeSrcsets, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
 
 // `[mermaid]` is the canonical Asciidoctor Diagram block style for declaring a
 // mermaid diagram. We don't bundle Asciidoctor Diagram's server-side rasterizer
@@ -172,6 +172,8 @@ const sanitizeSchema: Schema = (() => {
       pre: withClass(baseAttributes.pre),
       code: withClass(baseAttributes.code),
       span: withClass(baseAttributes.span),
+      // Callout markers in listings: `<b class="conum">(1)</b>`.
+      b: [["className", "conum"], ...(baseAttributes.b ?? [])],
       table: withClass(baseAttributes.table),
       tr: withClass(baseAttributes.tr),
       td: withClass(baseAttributes.td),
@@ -312,7 +314,9 @@ export async function renderAsciidocToHtml(source: string): Promise<RenderedAsci
   const normalized = normalizeAsciidoctorListings(html);
   const tree = fromHtml(normalized, { fragment: true });
   moveTraceRoles(tree);
+  markChecklists(tree);
   const safe = sanitize(tree, sanitizeSchema);
+  if ("children" in safe) applyTaskLists(safe as { children: HtmlNode[] });
   sanitizeSrcsets(safe);
   markExternalAnchors(safe);
   return {
@@ -320,6 +324,40 @@ export async function renderAsciidocToHtml(source: string): Promise<RenderedAsci
     heading: firstHeadingText(safe),
     metadata: extractAsciidocMetadata(doc),
   };
+}
+
+type HtmlNode = ReturnType<typeof fromHtml>["children"][number];
+type HtmlElement = Extract<HtmlNode, { type: "element" }>;
+
+// A checklist item starts with a character, or with an icon under
+// `:icons: font`, beside its bullet. The same checkbox as Markdown's takes its
+// place, before sanitizing drops the class that tells a checklist; Markdown's
+// own step then names the box and takes the bullet away.
+function markChecklists(parent: { children: HtmlNode[] }, checklist = false): void {
+  for (const node of parent.children) {
+    if (node.type !== "element") continue;
+    const text = checklist && node.tagName === "li"
+      ? node.children.find(child => child.type === "element" && child.tagName === "p") : undefined;
+    if (text?.type === "element") {
+      const mark = text.children[0];
+      let checked: boolean | null = null;
+      if (mark?.type === "text" && /^[\u2713\u274F]/.test(mark.value)) {
+        checked = mark.value.startsWith("\u2713");
+        mark.value = mark.value.slice(1);
+        text.children.unshift(checkbox(checked));
+      } else if (mark?.type === "element" && mark.tagName === "i") {
+        const icon = [mark.properties.className].flat();
+        if (icon.includes("fa-check-square-o")) checked = true;
+        else if (icon.includes("fa-square-o")) checked = false;
+        if (checked !== null) text.children[0] = checkbox(checked);
+      }
+    }
+    markChecklists(node, node.tagName === "ul" && [node.properties.className].flat().includes("checklist"));
+  }
+}
+
+function checkbox(checked: boolean): HtmlElement {
+  return { type: "element", tagName: "input", properties: { type: "checkbox", checked, disabled: true }, children: [] };
 }
 
 // Asciidoctor exposes the document title via `getDocumentTitle()` and every

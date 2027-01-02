@@ -625,7 +625,7 @@ async function recoverRemoval(options: WorktreeRecoveryOptions, pending: Worktre
     // Older journals could persist `removing` before writing the marker.
     // Its absence cannot distinguish that crash from administrative-name
     // reuse. Neither case authorizes forgetting a surviving identity.
-    return { kind: "uncertain", operationId: pending.operationId, checkoutPath: pending.destination, detail: "the recorded checkout is still present without removal proof; reconcile it outside Uatu, then refresh" };
+    return { kind: "uncertain", operationId: pending.operationId, checkoutPath: pending.destination, detail: "the recorded checkout is still present without removal proof; reconcile it outside UatuCode, then refresh" };
   }
   const stillOurs = sameIdentity && (marker || !removalMayHaveRun);
   if (stillOurs) {
@@ -696,7 +696,7 @@ export async function recoverWorktreeOperation(options: WorktreeRecoveryOptions)
     return uncertain("the destination was already occupied before creation began");
   }
   if (pending.checkoutId === undefined) {
-    return uncertain("creation has no durably verified checkout identity; retain the files and reconcile the destination outside Uatu before retrying");
+    return uncertain("creation has no durably verified checkout identity; retain the files and reconcile the destination outside UatuCode before retrying");
   }
   if (pending.checkoutId !== inspection.identity.checkoutId) {
     return uncertain("the destination holds a different checkout than the one recorded");
@@ -846,7 +846,7 @@ export async function registerCreatedWorktree(options: RegisterCreatedWorktreeOp
     console.error(`uatu hub: worktree registration failed for ${pending.destination}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
     throw WorktreeOperationError.of(
       "registration-failed",
-      "Registration failed. The checkout and branch are retained. Retry registration; do not create another checkout.",
+      "The worktree was created, but UatuCode could not add it. Its files and branch are kept. Try adding it again instead of creating another.",
       { retry: "retry-registration", retainedCheckoutId: pending.checkoutId, phase: "registering" },
       { cause: error },
     );

@@ -101,6 +101,8 @@ export type RepositoryMetadata = {
   commitShort: string | null;
   dirty: boolean;
   message: string | null;
+  // The repository's branch has no commit yet; `status` is "unavailable".
+  noCommits?: boolean;
 };
 
 export type CompareBaseMode =
@@ -158,6 +160,14 @@ export type CommitLogEntry = {
   // Commit time in epoch milliseconds. Clients render the age from this.
   committedAtMs: number | null;
 };
+
+// What one commit changed, read when its page asks (/api/repositories/commit).
+// `lines` is null for a binary file. `files` is bounded; `total` is not.
+export type CommitFile = { path: string; lines: { added: number; removed: number } | null };
+export type CommitFiles = { files: CommitFile[]; total: number };
+// Each resolved watch directory's Git-relative prefix, including the final
+// slash. An empty prefix means the repository root; missing means unknown.
+export type WatchedCommitFiles = CommitFiles & { rootPrefixes: Record<string, string> };
 
 export type RepositorySnapshot = {
   id: string;
@@ -292,35 +302,33 @@ export function writeDiffStylePreference(
   }
 }
 
-// Soft word-wrap preference for the preview. A single global on/off applied
-// to whichever view supports wrapping (Source and Diff); meaningless in
-// Rendered view. Persisted to localStorage, default off. Stored as the
-// literal strings "on"/"off" so a stray value never reads as truthy.
-export const PREVIEW_WRAP_STORAGE_KEY = "uatu:preview-wrap";
+// Soft word-wrap for Source and Diff, chosen once for prose and once for code:
+// they start out differently (view-mode.ts, wrapsNow), so one choice cannot
+// stand for both. Persisted to localStorage as the literal strings "on"/"off",
+// so a stray value never reads as truthy. Null until the reader chooses.
+export type WrapKind = "prose" | "code";
+export const PREVIEW_WRAP_STORAGE_KEYS: Record<WrapKind, string> = {
+  prose: "uatu:preview-wrap-prose",
+  code: "uatu:preview-wrap",
+};
 
-export const DEFAULT_PREVIEW_WRAP = false;
-
-export function readPreviewWrapPreference(storage: ModeStorage | null | undefined): boolean {
-  if (!storage) {
-    return DEFAULT_PREVIEW_WRAP;
-  }
+export function readPreviewWrapPreference(storage: ModeStorage | null | undefined, kind: WrapKind): boolean | null {
   try {
-    const raw = storage.getItem(PREVIEW_WRAP_STORAGE_KEY);
-    if (raw === "on") return true;
-    if (raw === "off") return false;
-    return DEFAULT_PREVIEW_WRAP;
+    const raw = storage?.getItem(PREVIEW_WRAP_STORAGE_KEYS[kind]);
+    return raw === "on" ? true : raw === "off" ? false : null;
   } catch {
-    return DEFAULT_PREVIEW_WRAP;
+    return null;
   }
 }
 
 export function writePreviewWrapPreference(
   storage: ModeStorage | null | undefined,
+  kind: WrapKind,
   wrap: boolean,
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(PREVIEW_WRAP_STORAGE_KEY, wrap ? "on" : "off");
+    storage.setItem(PREVIEW_WRAP_STORAGE_KEYS[kind], wrap ? "on" : "off");
   } catch {
     // best-effort persistence
   }
@@ -339,6 +347,69 @@ export const DEFAULT_VIEW_LAYOUT: ViewLayout = "single";
 
 export function isViewLayout(value: unknown): value is ViewLayout {
   return value === "single" || value === "split-h" || value === "split-v";
+}
+
+// The arrangement Both last had, kept while one view is shown alone.
+export type SplitLayout = Exclude<ViewLayout, "single">;
+
+export const SPLIT_LAYOUT_STORAGE_KEY = "uatu:split-layout";
+
+export const DEFAULT_SPLIT_LAYOUT: SplitLayout = "split-h";
+
+export function readSplitLayoutPreference(storage: ModeStorage | null | undefined): SplitLayout {
+  try {
+    const raw = storage?.getItem(SPLIT_LAYOUT_STORAGE_KEY);
+    return raw === "split-h" || raw === "split-v" ? raw : DEFAULT_SPLIT_LAYOUT;
+  } catch {
+    return DEFAULT_SPLIT_LAYOUT;
+  }
+}
+
+export function writeSplitLayoutPreference(storage: ModeStorage | null | undefined, layout: SplitLayout): void {
+  try {
+    storage?.setItem(SPLIT_LAYOUT_STORAGE_KEY, layout);
+  } catch {
+    // best-effort persistence
+  }
+}
+
+// Side by side chosen where the columns are narrow, and so stacked by default:
+// the reader's choice holds there, until they choose Stacked. Default off.
+export const NARROW_COLUMNS_STORAGE_KEY = "uatu:split-narrow-columns";
+
+export function readNarrowColumnsPreference(storage: ModeStorage | null | undefined): boolean {
+  try {
+    return storage?.getItem(NARROW_COLUMNS_STORAGE_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function writeNarrowColumnsPreference(storage: ModeStorage | null | undefined, on: boolean): void {
+  try {
+    storage?.setItem(NARROW_COLUMNS_STORAGE_KEY, on ? "on" : "off");
+  } catch {
+    // best-effort persistence
+  }
+}
+
+// Whether the panes of Both scroll together. Default on.
+export const LINK_SCROLL_STORAGE_KEY = "uatu:link-scroll";
+
+export function readLinkScrollPreference(storage: ModeStorage | null | undefined): boolean {
+  try {
+    return storage?.getItem(LINK_SCROLL_STORAGE_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function writeLinkScrollPreference(storage: ModeStorage | null | undefined, on: boolean): void {
+  try {
+    storage?.setItem(LINK_SCROLL_STORAGE_KEY, on ? "on" : "off");
+  } catch {
+    // best-effort persistence
+  }
 }
 
 export function readViewLayoutPreference(storage: ModeStorage | null | undefined): ViewLayout {

@@ -1,5 +1,5 @@
 import { appUrl } from "../shared/app-url";
-import type { AutomaticBackgroundFeedback } from "./types";
+import type { AutomaticBackgroundFeedback, QueueEdit, QueueEditResult } from "./types";
 import { parseAutomaticBackground } from "./validation";
 import { liveChannel } from "../shell/live";
 import type { LiveChannel } from "../shell/live-channel";
@@ -126,6 +126,12 @@ export class ChatApiClient {
     return value.conversationId;
   }
 
+  /** Every conversation in which a request waits on the user. */
+  async awaitingConversations(signal?: AbortSignal): Promise<string[]> {
+    const value = await this.get(appUrl("/api/chat/awaiting"), value => value as { conversationIds?: unknown }, signal);
+    return Array.isArray(value.conversationIds) ? value.conversationIds.filter((id): id is string => typeof id === "string") : [];
+  }
+
   async conversations(signal?: AbortSignal): Promise<ConversationSummary[]> {
     const value = await this.get(appUrl("/api/chat/conversations"), value => value as { conversations?: unknown }, signal);
     if (!Array.isArray(value.conversations)) throw new ChatTransportError("Chat returned an invalid conversation list");
@@ -230,6 +236,22 @@ export class ChatApiClient {
         return value as { removed: boolean };
       },
       "DELETE",
+    );
+  }
+
+  // Edits a pending message where it stands. Beginning holds its delivery,
+  // and that of everything behind it, until the edit is saved or cancelled.
+  editQueued(conversationId: string, messageId: string, requestId: string, edit: QueueEdit): Promise<QueueEditResult> {
+    return this.mutate(
+      appUrl(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(messageId)}/edit`),
+      { requestId, ...edit },
+      value => {
+        const result = value as QueueEditResult | null;
+        if (typeof result?.messageId !== "string" || edit.action === "begin" && (typeof result.editId !== "string" || typeof result.text !== "string")) {
+          throw new ChatTransportError("Chat returned an invalid edit result");
+        }
+        return result;
+      },
     );
   }
 

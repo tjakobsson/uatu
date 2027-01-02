@@ -8,6 +8,7 @@ import { gfm, gfmHtml } from "micromark-extension-gfm";
 import {
   highlightCodeBlocks,
   markdownSanitizeSchema,
+  decodeHtmlEntities,
   renderCodeAsHtml,
   renderMarkdownToHtml as renderTraced,
   SYNTAX_HIGHLIGHT_BYTES_LIMIT,
@@ -363,6 +364,17 @@ describe("renderMarkdownToHtml frontmatter", () => {
 });
 
 describe("renderCodeAsHtml", () => {
+  test("a Markdown file's front matter is highlighted as such, and its last line is no heading", () => {
+    const source = "---\ntitle: Guide\ntags: [a, b]\n---\n\n# Head\n";
+    const html = renderCodeAsHtml(source, "markdown");
+    expect(html).toContain('<span class="hljs-attr">tags:</span>');
+    expect(html.match(/hljs-section/g)).toHaveLength(1);
+    expect(html).toContain('<span class="hljs-section"># Head</span>');
+    expect(decodeHtmlEntities(html.split(/<[^>]*>/).join(""))).toBe(source);
+    // Not at the very start, `---` is Markdown's own.
+    expect(renderCodeAsHtml(`\n${source}`, "markdown")).not.toContain("hljs-attr");
+  });
+
   test("emits language-X class for known languages", () => {
     const html = renderCodeAsHtml("const answer = 42;\n", "javascript");
     expect(html).toContain('<pre class="uatu-source-pre"><code class="hljs language-javascript">');
@@ -381,12 +393,58 @@ describe("renderCodeAsHtml", () => {
     expect(html).toMatch(/&(lt;|#x3[Cc];)/);
   });
 
+  test("highlights AsciiDoc source, and leaves one with a very long line plain", () => {
+    const html = renderCodeAsHtml("= Title\n\nSome *bold* text.\n", "asciidoc");
+    expect(html).toContain('<span class="hljs-section">= Title</span>');
+    expect(html).toContain('<span class="hljs-strong">*bold*</span>');
+    expect(renderCodeAsHtml(`= Title\n\n${"*a ".repeat(1000)}\n`, "asciidoc")).not.toContain("hljs-section");
+  });
+
   test("bypasses syntax highlighting above the size threshold", () => {
     const big = "a".repeat(SYNTAX_HIGHLIGHT_BYTES_LIMIT + 1);
     const html = renderCodeAsHtml(big, "javascript");
     expect(html).toContain('<pre class="uatu-source-pre"><code class="hljs">');
     expect(html).not.toContain("hljs-");
     expect(html).not.toContain("language-javascript");
+  });
+});
+
+describe("GitHub alerts and task lists", () => {
+  const html = (source: string) => renderMarkdownToHtml(source).html;
+
+  test.each(["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"])("[!%s] becomes a titled alert", name => {
+    const kind = name.toLowerCase();
+    const rendered = html(`> [!${name}]\n> Read **this**.\n>\n> And this.\n`);
+    expect(rendered).toContain(`<div class="markdown-alert markdown-alert-${kind}"><p class="markdown-alert-title">${name[0]}${kind.slice(1)}</p>`);
+    expect(rendered).toContain("<p>Read <strong>this</strong>.</p>");
+    expect(rendered).toContain("<p>And this.</p>");
+    expect(rendered).not.toContain("[!");
+  });
+
+  test("a quote that is not an alert on GitHub stays a quote", () => {
+    for (const source of ["> [!NOTE] inline text", "> [!NOTE]", "> [!OTHER]\n> text", "> [!NOTE]**bold**", "- > [!NOTE]\n  > nested"]) {
+      const rendered = html(source);
+      expect(rendered).toContain("<blockquote>");
+      expect(rendered).not.toContain("markdown-alert");
+    }
+  });
+
+  test("the alert and task classes come from the renderer only, never from the document", () => {
+    const rendered = html('<div class="markdown-alert">x</div>\n\n<b class="conum">y</b>');
+    expect(rendered).not.toContain("class=");
+  });
+
+  test("a task's checkbox is named by its own text, without the tasks nested in it", () => {
+    const rendered = html('- [x] Ship **the** `gateway`\n  - [ ] Say "done"\n- [ ] Rest');
+    expect([...rendered.matchAll(/aria-label="([^"]*)"/g)].map(match => match[1])).toEqual(["Ship the gateway", "Say &#x22;done&#x22;", "Rest"]);
+  });
+
+  test("task items carry the classes that replace the list marker, plain items do not", () => {
+    const rendered = html("- [x] done\n- plain\n  1. [ ] nested\n\n     loose\n\ntext\n\n* a\n");
+    expect(rendered.match(/class="contains-task-list"/g)).toHaveLength(2);
+    expect(rendered.match(/<li class="task-list-item">/g)).toHaveLength(2);
+    expect(rendered.match(/class="task-list-item-checkbox"/g)).toHaveLength(2);
+    expect(rendered).toMatch(/<ul>\s*<li>a<\/li>/);
   });
 });
 

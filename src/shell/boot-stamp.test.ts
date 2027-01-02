@@ -16,7 +16,7 @@ import { describe, expect, test } from "bun:test";
 import { presentationStorage } from "./presentation-storage";
 import { tabBarPlacement } from "./screen-edges";
 import { resolveUiMode, UI_MODE_KEY } from "./ui-mode";
-import { ACTIVE_TAB_KEY, readActiveTabPreference, type TouchTab } from "./state";
+import { ACTIVE_TAB_KEY, opensDocumentAddress, readActiveTabPreference, readPaneState, SIDEBAR_PANES_KEY, type TouchTab } from "./state";
 import { CHAT_PANEL_KEY, readChatPanelPreference } from "../chat/surface";
 
 const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
@@ -72,7 +72,16 @@ type StampOptions = {
   throwOnRead?: boolean;
   /** The side insets the stylesheet's probe resolves to, in points. Absent: the page cannot measure yet. */
   insets?: { left: number; right: number };
+  /** The page load: its address, the page it came from, and its kind. */
+  load?: { url: string; referrer?: string; type?: string };
+  /** The page is a Hub's workspace page. */
+  hub?: boolean;
+  innerWidth?: number;
+  /** Receives the panes and rail state the script after the rail applies. */
+  onSidebar?: (sidebar: BootSidebar) => void;
 };
+
+type BootSidebar = { panes: Record<string, { visible: boolean; collapsed: boolean }>; collapsed: boolean };
 
 /** Runs the real inline script and returns everything it stamped: attributes
  *  under their names, style custom properties under theirs (the `--` prefix
@@ -82,6 +91,7 @@ function runBootStamp(options: StampOptions = {}): Record<string, string> {
   const attributes: Record<string, string> = {};
   const probes: { className: string }[] = [];
   const documentStub = {
+    referrer: options.load?.referrer ?? "",
     documentElement: {
       setAttribute: (name: string, value: string) => {
         attributes[name] = value;
@@ -102,9 +112,11 @@ function runBootStamp(options: StampOptions = {}): Record<string, string> {
     querySelector: (selector: string) =>
       selector === 'meta[name="uatu-base-path"]' && basePath !== null
         ? { getAttribute: () => basePath }
-        : null,
+        : selector === 'meta[name="uatu-hub"]' && options.hub ? { getAttribute: () => "true" } : null,
   };
   const windowStub = {
+    innerWidth: options.innerWidth ?? 1440,
+    location: { href: options.load?.url ?? "http://localhost/" },
     localStorage: {
       getItem: (key: string) => {
         if (options.throwOnRead) throw new Error("denied");
@@ -118,7 +130,14 @@ function runBootStamp(options: StampOptions = {}): Record<string, string> {
       return { paddingLeft: `${resolved ? options.insets?.left ?? 0 : 0}px`, paddingRight: `${resolved ? options.insets?.right ?? 0 : 0}px` };
     },
   };
-  new Function("document", "window", bootStampSource)(documentStub, windowStub);
+  let bootSidebar: BootSidebar | undefined;
+  Object.defineProperty(windowStub, "uatuBootSidebar", {
+    configurable: true,
+    get: () => bootSidebar,
+    set: (value: BootSidebar) => { bootSidebar = value; options.onSidebar?.(value); },
+  });
+  const performanceStub = { getEntriesByType: () => [{ type: options.load?.type ?? "navigate" }] };
+  new Function("document", "window", "performance", bootStampSource)(documentStub, windowStub, performanceStub);
   if (probes.length > 0) throw new Error("the boot stamp left its probe in the document");
   return attributes;
 }
@@ -187,6 +206,29 @@ describe("boot stamp — data-active-tab", () => {
     const store = new Map<string, string>();
     seed(store, ACTIVE_TAB_KEY, "settings");
     expect(runBootStamp({ store })["data-active-tab"]).toBe("preview");
+  });
+
+  test("a document's address shows Preview; the root, a reload and a way back keep the last tab", () => {
+    const basePath = "/s/uatu/";
+    const at = (path: string) => `https://hub.example${path}`;
+    const cases: { load: NonNullable<StampOptions["load"]>; preview: boolean }[] = [
+      { load: { url: at("/s/uatu/docs/setup.md") }, preview: true },
+      { load: { url: at("/s/uatu/docs/setup.md"), referrer: "https://chat.example/" }, preview: true },
+      { load: { url: at("/s/uatu/docs/setup.md"), referrer: at("/login?next=%2Fs%2Fuatu%2Fdocs%2Fsetup.md") }, preview: true },
+      { load: { url: at("/s/uatu/docs/setup.md"), referrer: at("/s/uatu/README.md") }, preview: true },
+      { load: { url: at("/s/uatu/docs/setup.md"), referrer: at("/settings") }, preview: false },
+      { load: { url: at("/s/uatu/docs/setup.md"), type: "reload" }, preview: false },
+      { load: { url: at("/s/uatu/docs/setup.md"), type: "back_forward" }, preview: false },
+      { load: { url: at("/s/uatu/") }, preview: false },
+      { load: { url: at("/s/uatu") }, preview: false },
+    ];
+    for (const { load, preview } of cases) {
+      const store = new Map<string, string>();
+      seed(store, ACTIVE_TAB_KEY, "chat", basePath);
+      const stamped = runBootStamp({ basePath, store, load })["data-active-tab"];
+      expect(stamped, JSON.stringify(load)).toBe(preview ? "preview" : "chat");
+      expect(opensDocumentAddress({ url: load.url, basePath, referrer: load.referrer ?? "", navigationType: load.type ?? "navigate" }), JSON.stringify(load)).toBe(preview);
+    }
   });
 });
 
@@ -261,5 +303,66 @@ describe("boot stamp — data-tab-bar", () => {
 
   test("a page that cannot measure yet gets the bottom bar", () => {
     expect(runBootStamp()["data-tab-bar"]).toBe("bottom");
+  });
+});
+
+describe("boot stamp — the sidebar", () => {
+  const sidebarOf = (store: Map<string, string>, coarse = false, innerWidth = 1440): BootSidebar => {
+    let found: BootSidebar | undefined;
+    runBootStamp({ store, coarse, innerWidth, onSidebar: sidebar => { found = sidebar; } });
+    return found!;
+  };
+
+  test("the width is the stored one within its limits, or the default", () => {
+    for (const [stored, width] of [[null, "320px"], ["480", "480px"], ["12", "320px"], ["9999", "620px"], ["wide", "320px"]] as const) {
+      const store = new Map<string, string>();
+      if (stored !== null) seed(store, "uatu:sidebar-width", stored);
+      expect(runBootStamp({ store })["--sidebar-width"]).toBe(width);
+    }
+  });
+
+  test("the panes are readPaneState's", () => {
+    for (const stored of [null, "not json", "null", "{}", JSON.stringify({ search: { visible: true, collapsed: true }, files: { visible: false }, "git-log": { visible: "yes", collapsed: 1 } })]) {
+      const store = new Map<string, string>();
+      if (stored !== null) seed(store, SIDEBAR_PANES_KEY, stored);
+      const expected = Object.fromEntries(Object.entries(readPaneState(presentationStorage(rawStorage(store), "/")))
+        .map(([id, { visible, collapsed }]) => [id, { visible, collapsed }]));
+      expect(sidebarOf(store).panes).toEqual(expected);
+    }
+  });
+
+  test("touch mode expands one shown pane: the last, else Files, else the first shown", () => {
+    const expanded = (values: Record<string, string>) => {
+      const store = new Map<string, string>();
+      for (const [key, value] of Object.entries(values)) seed(store, key, value);
+      return Object.entries(sidebarOf(store, true).panes).filter(([, pane]) => pane.visible && !pane.collapsed).map(([id]) => id);
+    };
+    expect(expanded({})).toEqual(["files"]);
+    expect(expanded({ "uatu:touch-expanded-pane": "change-overview" })).toEqual(["change-overview"]);
+    expect(expanded({ "uatu:touch-expanded-pane": "none" })).toEqual([]);
+    expect(expanded({ [SIDEBAR_PANES_KEY]: JSON.stringify({ files: { visible: false } }) })).toEqual(["change-overview"]);
+    // The last one is hidden: Files, not the first in order.
+    expect(expanded({ "uatu:touch-expanded-pane": "git-log" })).toEqual(["files"]);
+  });
+
+  test("the rail stands for a collapsed sidebar, and for one that yields to an open Chat", () => {
+    expect(sidebarOf(new Map()).collapsed).toBe(false);
+    const collapsed = new Map<string, string>();
+    seed(collapsed, "uatu:sidebar-collapsed", "1");
+    expect(sidebarOf(collapsed).collapsed).toBe(true);
+    const yields = new Map<string, string>();
+    seed(yields, CHAT_PANEL_KEY, JSON.stringify({ open: true, fraction: 0.4 }));
+    seed(yields, "uatu:sidebar-width", "620");
+    expect(sidebarOf(yields, false, 1440).collapsed).toBe(false);
+    expect(sidebarOf(yields, false, 1390).collapsed).toBe(true);
+  });
+
+  test("the switcher's and the terminal's places are kept where they are expected", () => {
+    expect(runBootStamp()).not.toHaveProperty("data-hub-pending");
+    expect(runBootStamp({ hub: true })).toHaveProperty("data-hub-pending");
+    expect(runBootStamp()).toHaveProperty("data-terminal-pending");
+    const absent = new Map<string, string>();
+    seed(absent, "uatu:terminal-absent", "1");
+    expect(runBootStamp({ store: absent })).not.toHaveProperty("data-terminal-pending");
   });
 });

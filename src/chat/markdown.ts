@@ -9,11 +9,38 @@ import { CHAT_VISUAL_ID_PATTERN, VISUAL_MAX_COUNT } from "./visual-types";
 export type ChatMarkdownOptions = { streaming?: boolean; visuals?: readonly ChatVisualSnapshot[] };
 
 export function renderChatMarkdown(source: string, options: ChatMarkdownOptions = {}): string {
-  const prepared = prepareChatVisualMarkdown(source, options.streaming ?? false);
+  const prepared = prepareChatVisualMarkdown(options.streaming ? withoutUnsettledTable(source) : source, options.streaming ?? false);
   return prepared.html.replace(/<span data-uatu-visual="(\d+)"( data-uatu-plain="")?><\/span>/g, (_marker, index: string, plain?: string) => {
     const input = prepared.visuals[Number(index)];
     return input ? renderVisual(input, options, plain !== undefined) : "";
   });
+}
+
+/**
+ * A streaming reply without the table header it ends in, until the row below
+ * settles whether it is one: before that it would show as text with pipes.
+ */
+export function withoutUnsettledTable(source: string): string {
+  const row = /^ *\|/;
+  let start = source.lastIndexOf("\n") + 1;
+  const last = source.slice(start);
+  let header = last;
+  // The row below the header, as far as it has come.
+  if (/^[\s|:-]*$/.test(last) && start > 0) {
+    const above = source.lastIndexOf("\n", start - 2) + 1;
+    const line = source.slice(above, start - 1);
+    if (row.test(line)) {
+      header = line;
+      start = above;
+      const cells = (text: string) => text.trim().replace(/^\||\|$/g, "").split("|").length;
+      const columns = last.match(/-+/g)?.length ?? 0;
+      if (columns >= cells(line.replace(/\\\|/g, ""))) return source;
+    }
+  }
+  if (!row.test(header)) return source;
+  // Below another row this is the table's body.
+  if (row.test(source.slice(source.lastIndexOf("\n", start - 2) + 1, Math.max(0, start - 1)))) return source;
+  return source.slice(0, start);
 }
 
 // `plain`: the image sits in a disclosure's <summary>, and stays a plain

@@ -7,9 +7,10 @@
 import { primaryCompareBaseLabel } from "./change-overview";
 import { appState, type FilesPaneFilter } from "../shell/state";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
-import { renderSidebar } from "./shell";
+import { focusFilesList, focusFirstFileMatch, openFirstFileMatch, renderSidebar } from "./shell";
 import { initIgnoredVisibilityControl } from "./ignored-visibility";
-import { initMediaBrowsing } from "./media-browsing";
+import { clearFilesMediaType, initMediaBrowsing } from "./media-browsing";
+import { revealPane } from "./panes";
 
 const filesPaneFilterAllButtonMaybe = document.querySelector<HTMLButtonElement>("#files-pane-filter-all");
 const filesPaneFilterChangedButtonMaybe = document.querySelector<HTMLButtonElement>("#files-pane-filter-changed");
@@ -22,6 +23,19 @@ if (!filesPaneFilterAllButtonMaybe || !filesPaneFilterChangedButtonMaybe) {
 
 const filesPaneFilterAllButton: HTMLButtonElement = filesPaneFilterAllButtonMaybe;
 const filesPaneFilterChangedButton: HTMLButtonElement = filesPaneFilterChangedButtonMaybe;
+
+// The field, its count and the rows always show the same filter.
+export function clearFilesQuery(): void {
+  document.querySelector<HTMLInputElement>("#files-query")!.value = "";
+  filesQuery = "";
+  renderSidebar();
+}
+
+// ArrowUp from the first row, in the tree and in Recent alike. Touch mode may
+// have the field folded away: the focus then stays on the row.
+export function focusFilesQuery(): void {
+  document.querySelector<HTMLInputElement>("#files-query")?.focus();
+}
 
 // Owner mutator for `appState.filesPaneFilter`: assign + persist. Boot-time
 // hydration and the chip handler both go through here.
@@ -37,6 +51,16 @@ export function applyFilesPaneFilter(next: FilesPaneFilter): void {
   setFilesPaneFilter(next);
   syncFilesPaneFilterControl();
   renderSidebar();
+}
+
+// Change Overview's count: the files it counts, all of them, with the keyboard
+// in their list.
+export function showChangedFiles(): void {
+  revealPane("files");
+  if (appState.filesPaneFilter !== "changed") setFilesPaneFilter("changed");
+  clearFilesMediaType();
+  clearFilesQuery();
+  focusFirstFileMatch();
 }
 
 export function syncFilesPaneFilterControl(): void {
@@ -74,7 +98,12 @@ export function initFilesPaneFilterControls(): void {
   const query = document.querySelector<HTMLInputElement>("#files-query")!;
   query.addEventListener("input", () => { filesQuery = query.value; renderSidebar(); });
   document.querySelector("#files-query-clear")!.addEventListener("click", () => {
-    query.value = ""; filesQuery = ""; renderSidebar(); query.focus();
+    clearFilesQuery(); query.focus();
+  });
+  document.querySelector("#recent-files")!.addEventListener("keydown", event => {
+    if ((event as KeyboardEvent).key !== "Escape" || !filesQuery || event.defaultPrevented) return;
+    event.preventDefault();
+    clearFilesQuery();
   });
   // Touch mode shows the field only while it is open: the search button
   // opens it, and leaving it empty folds it again. CSS ignores the state on
@@ -91,6 +120,16 @@ export function initFilesPaneFilterControls(): void {
     setTimeout(() => { if (!query.value && document.activeElement !== query) setOpen(false); }, 0);
   });
   query.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !query.value) { setOpen(false); toggle.focus(); }
+    if (!event.isComposing && (event.key === "ArrowDown" || event.key === "Enter" && query.value)) {
+      event.preventDefault();
+      if (event.key === "Enter") openFirstFileMatch();
+      else if (query.value) focusFirstFileMatch();
+      else focusFilesList();
+      return;
+    }
+    if (event.key !== "Escape" || event.isComposing) return;
+    // Some browsers empty a search field on Escape by themselves; all do here.
+    if (query.value) { event.preventDefault(); clearFilesQuery(); return; }
+    setOpen(false); toggle.focus();
   });
 }

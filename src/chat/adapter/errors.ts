@@ -90,6 +90,20 @@ export class QueuedMessageNotHeldError extends Error {
   }
 }
 
+export class QueuedMessageBeingEditedError extends Error {
+  constructor() {
+    super("the message is being edited");
+    this.name = "QueuedMessageBeingEditedError";
+  }
+}
+
+export class QueuedMessageEditEndedError extends Error {
+  constructor() {
+    super("the message is no longer being edited here");
+    this.name = "QueuedMessageEditEndedError";
+  }
+}
+
 export class ChatQueueFullError extends Error {
   constructor() {
     super("the message queue is full");

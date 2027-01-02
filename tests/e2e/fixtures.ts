@@ -204,24 +204,10 @@ export async function normalizeFollowOff(page: Page): Promise<void> {
   const chip = page.locator("#follow-toggle");
   await expect(async () => {
     if ((await chip.getAttribute("aria-pressed")) === "true") {
-      await clickFollowChip(page);
+      await chip.click();
     }
     await expect(chip).toHaveAttribute("aria-pressed", "false", { timeout: 1_000 });
   }, "follow normalized to off").toPass({ timeout: 10_000 });
-}
-
-// Clicks the Follow chip. Touch mode keeps it in the sidebar header's menu
-// (follow-mode spec): open the menu around the click, then close it again.
-export async function clickFollowChip(page: Page): Promise<void> {
-  const chip = page.locator("#follow-toggle");
-  const menu = page.locator("#sidebar-menu-toggle");
-  const inMenu = !(await chip.isVisible()) && (await menu.isVisible());
-  if (inMenu) await menu.click();
-  await chip.click();
-  if (inMenu) {
-    await menu.click();
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
-  }
 }
 
 // Git Log defaults to hidden (declutter-sidebar-defaults change); tests
@@ -257,7 +243,7 @@ export async function waitForPreviewToSettle(page: Page): Promise<void> {
 export function sidebarPanesFitVisibleHeight(page: Page): () => Promise<boolean> {
   return async () =>
     page.evaluate(() => {
-      const body = document.querySelector<HTMLElement>(".sidebar-body");
+      const body = document.querySelector<HTMLElement>(".pane-stack");
       const panes = Array.from(document.querySelectorAll<HTMLElement>(".sidebar-pane:not([hidden])"));
       if (!body || panes.length === 0) {
         return false;

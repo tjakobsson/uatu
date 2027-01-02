@@ -101,7 +101,8 @@ export function renderUsagePaneBody(body: HTMLElement, report: UsageReport | und
   };
   delete body.dataset.stale;
   if (!report) {
-    empty("No usage read yet.");
+    empty(readable ? "Shows how much of your plan’s limits you have used. Nothing read yet."
+      : "Shows how much of your plan’s limits you have used, once an agent here reports it.");
     return;
   }
   const rows = planReadoutRows(report.plan, now);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { carryNotificationTarget, notificationAwaiting, notificationConversation } from "./notification-navigation";
+import { carryNotificationTarget, notificationAwaiting, notificationConversation, notificationWorking } from "./notification-navigation";
 
 test("conversation destinations require a bounded agent-qualified identity", () => {
   expect(notificationConversation("?conversation=claude%3Aone")).toBe("claude:one");
@@ -18,4 +18,11 @@ test("an awaiting destination is carried like a conversation, and a conversation
   expect(carryNotificationTarget("/s/project/readme.md#top", "?awaiting=1&t=secret")).toBe("/s/project/readme.md?awaiting=1#top");
   expect(carryNotificationTarget("/s/project/", "?awaiting=1&conversation=claude%3Aone")).toBe("/s/project/?conversation=claude%3Aone");
   expect(carryNotificationTarget("/s/project/", "?awaiting=0")).toBe("/s/project/");
+});
+
+test("a working destination is carried too, after a conversation and an awaiting one", () => {
+  expect(notificationWorking("?working=1")).toBe(true);
+  for (const value of ["", "?working=0", "?working"]) expect(notificationWorking(value)).toBe(false);
+  expect(carryNotificationTarget("/s/project/readme.md", "?working=1&t=secret")).toBe("/s/project/readme.md?working=1");
+  expect(carryNotificationTarget("/s/project/", "?working=1&awaiting=1")).toBe("/s/project/?awaiting=1");
 });

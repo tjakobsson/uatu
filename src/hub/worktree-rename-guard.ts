@@ -49,9 +49,9 @@ export type RenameGuardOptions = WorktreeGitOptions & {
 };
 
 const BLOCKED_REASON =
-  "This folder is part of a Git worktree structure. Moving it would break links between checkouts and their repository, including checkouts that are not registered in Uatu. Nothing was moved.";
+  "This folder is part of a Git worktree structure. Moving it would break links between checkouts and their repository, including checkouts that are not registered in UatuCode. Nothing was moved.";
 const INCONCLUSIVE_REASON =
-  "Uatu could not establish whether moving this folder would break Git worktree links, so the rename was refused. Nothing was moved. Check the repository with git worktree list, then retry.";
+  "UatuCode could not establish whether moving this folder would break Git worktree links, so the rename was refused. Nothing was moved. Check the repository with git worktree list, then retry.";
 
 async function canonicalPath(candidate: string): Promise<string> {
   try {

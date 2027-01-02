@@ -19,7 +19,7 @@ import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test as base } from "./fixtures";
 import { attachPageDiagnosticsOnFailure, withEngineBrowsers } from "./page-diagnostics";
 import { recordDocumentFrames, waitForAppliedDocumentFrame } from "./sync-helpers";
-import { chooseView, expectView, expectViewOffered } from "./view-helpers";
+import { chooseLayout, chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
 import { expectTouchTarget } from "./touch-target-helpers";
 
@@ -423,8 +423,8 @@ for (const size of SIZES) {
       await chooseView(page, "diff");
       await expectView(page, "diff");
       await expect(frameElement(page)).toHaveCount(0);
-      // Diff has no type label, and its empty pill stays out of the header.
-      await expect(page.locator("#preview-type")).toBeHidden();
+      // The type stands beside the path in every view.
+      await expect(page.locator("#preview-type")).toHaveText("html");
       await chooseView(page, "rendered");
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");
       const secondSrc = await frameElement(page).getAttribute("src");
@@ -988,7 +988,7 @@ test.describe("rendered HTML layout", () => {
   });
 
   test("a stored split layout shows HTML in one pane and survives for Markdown", async ({ page }) => {
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await chooseLayout(page, "split-h");
     await expect(page.locator("#preview")).toHaveClass(/is-split/);
 
     await openFile(page, PAGE);

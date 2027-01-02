@@ -994,6 +994,10 @@ export type QueuedMessage = {
   paused?: true;
   // Admission/resume/withdrawal may have applied. Reconcile read-only, never resend.
   unconfirmed?: true;
+  // Present while the user edits the held message: the edit in progress. The
+  // message keeps its place, and delivery waits at it until that edit is
+  // saved or cancelled. The client whose edit it is knows this identity.
+  editId?: string;
   // Server-issued only for settled unknown admission; never resume/withdrawal.
   admissionUncertaintyId?: string;
   requestId?: string;
@@ -1004,8 +1008,20 @@ export type QueuedMessage = {
 
 // What a `conversation.queue` event announces about one entry. `held` and
 // `steered` are admissions; `switched` a delivery change; `paused` and
-// `resumed` the paused state changing; `removed` and `delivered` the ends.
-export type QueueChangeKind = "held" | "steered" | "removed" | "switched" | "paused" | "resumed" | "delivered";
+// `resumed` the paused state changing; `editing` and `edited` an edit's start
+// and its end, saved or cancelled; `removed` and `delivered` the ends.
+export const QUEUE_CHANGE_KINDS = ["held", "steered", "removed", "switched", "paused", "resumed", "editing", "edited", "delivered"] as const;
+export type QueueChangeKind = typeof QUEUE_CHANGE_KINDS[number];
+
+/** One step of editing a pending message in its place. `begin` holds it (and
+ * takes over an edit another client left open); the others end that edit. */
+export type QueueEdit =
+  | { action: "begin" }
+  | { action: "save"; editId: string; text: string; attachments?: MessageAttachment[] }
+  | { action: "cancel"; editId: string };
+/** `messageId` is the entry as it now stands. `begin` also answers with the
+ * edit's identity, the content being edited and the model it goes to. */
+export type QueueEditResult = { messageId: string; editId?: string; text?: string; attachments?: MessageAttachment[]; model?: ModelSelection };
 
 export type ConversationSnapshot = {
   conversation: ConversationSummary;

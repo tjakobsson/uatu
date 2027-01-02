@@ -5,6 +5,8 @@
 // `engine.ts`). Pointing the same bar at the preview and at the terminal is
 // what keeps ⌘F feeling like one feature rather than two that share a key.
 
+import { leadToMatch } from "../preview/both-panes";
+import { settlePinnedFocus } from "../preview/pinned-focus";
 import { appState } from "../shell/state";
 import { materializeChatActivity, revealChatMatch } from "../chat/timeline-renderer";
 import { findDocument } from "../shared/types";
@@ -14,6 +16,8 @@ import { supportsHighlights } from "./highlight";
 import { revealChatRange } from "./chat-reveal";
 import { DEFAULT_MATCH_OPTIONS, type MatchOptions } from "./matcher";
 import { createPreviewEngine } from "./preview-engine";
+import { previewScrollRoot } from "../shell/preview-scroll-root";
+import { readingPlaced, settleReading } from "../shell/reading-anchor";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel } from "../chat/surface";
 import { currentFloatingShellOutput, revealShellOutputMatch, shellOutputWindow } from "../chat/shell-output-window";
@@ -21,6 +25,7 @@ import { applyViewMode } from "../preview/view-mode";
 
 const findBarElementMaybe = document.querySelector<HTMLElement>("#find-bar");
 const queryInputMaybe = document.querySelector<HTMLInputElement>("#find-query");
+const scopeElementMaybe = document.querySelector<HTMLElement>("#find-scope");
 const statusElementMaybe = document.querySelector<HTMLElement>("#find-status");
 const showSourceButtonMaybe = document.querySelector<HTMLButtonElement>("#find-show-source");
 const caseToggleMaybe = document.querySelector<HTMLButtonElement>("#find-case");
@@ -77,7 +82,7 @@ const previewFindSlot: HTMLElement = previewFindSlotMaybe;
 // enough that the counter still feels live.
 const SEARCH_DEBOUNCE_MS = 120;
 
-const previewEngine = createPreviewEngine(previewElement, previewShellElement, previewFindSlot);
+const previewEngine = createPreviewEngine(previewElement, previewShellElement, previewFindSlot, { prepareReveal: leadToMatch });
 function chatTarget(): HTMLElement {
   const floating = currentFloatingShellOutput();
   if (floating) return floating.owner.element;
@@ -306,6 +311,27 @@ function isWithinPreview(node: Node): boolean {
   return false;
 }
 
+// In the preview's slot the bar takes a strip above the document. Showing,
+// hiding or moving it leaves a reader who has scrolled on the same text; at the
+// top the text makes room, or the bar would lie over its first lines.
+function keepText(change: () => void): void {
+  // Find can also come from the native host, with no keydown on this page.
+  settlePinnedFocus();
+  settleReading();
+  const panes = [...previewElement.querySelectorAll<HTMLElement>(":scope > .preview-pane")];
+  const boxes = panes.length > 0 ? panes.map(pane => ({ box: pane, scroller: pane })) : [{ box: previewElement, scroller: previewScrollRoot() }];
+  const read = boxes.filter(({ scroller }) => scroller.scrollTop > 0).map(entry => ({ ...entry, top: entry.box.getBoundingClientRect().top, scrolled: entry.scroller.scrollTop }));
+  change();
+  for (const { box, scroller, top, scrolled } of read) {
+    // Where the text went: a pane's own top, or the document's in its scroller.
+    // From the offset before, which a pane that grew may already have clamped.
+    const moved = box.getBoundingClientRect().top - top + (box === scroller ? 0 : scroller.scrollTop - scrolled);
+    scroller.scrollTop = scrolled + moved;
+  }
+  // The strip has moved the line they read from, not them.
+  readingPlaced();
+}
+
 // Open the bar against `target`. Reopening against a different surface swaps
 // the engine and clears the previous one, so one surface's highlights never
 // linger while another is being searched.
@@ -327,17 +353,16 @@ export function openFindBar(target: FindEngine): void {
   engine = target;
   engine.setOnOutcome(receiveOutcome);
   engine.watch?.(refreshAfterContentChange);
-  mountOn(engine);
-
   const seed = selectionSeed(target);
-  if (!open) {
-    open = true;
+  open = true;
+  keepText(() => {
+    mountOn(target);
     findBarElement.hidden = false;
-  }
+  });
   if (seed.length > 0) {
     queryInput.value = seed;
   }
-  queryInput.focus();
+  queryInput.focus({ preventScroll: true });
   queryInput.select();
   run(true);
 }
@@ -356,7 +381,7 @@ export function closeFindBar(): void {
     return;
   }
   open = false;
-  findBarElement.hidden = true;
+  keepText(() => { findBarElement.hidden = true; });
   if (debounceHandle !== null) {
     window.clearTimeout(debounceHandle);
     debounceHandle = null;
@@ -393,6 +418,7 @@ function mountOn(target: FindEngine): void {
     if (currentFloatingShellOutput()) shellOutputWindow().layout();
   }
   const description = `Find in ${target.label}`;
+  if (scopeElementMaybe) scopeElementMaybe.textContent = target.label;
   queryInput.placeholder = description;
   queryInput.setAttribute("aria-label", description);
 }
@@ -401,7 +427,7 @@ function toggleOption(key: keyof MatchOptions): void {
   options = { ...options, [key]: !options[key] };
   run(true);
   render();
-  queryInput.focus();
+  queryInput.focus({ preventScroll: true });
 }
 
 // Boot-time wiring. Called once by app.ts.

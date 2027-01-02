@@ -16,6 +16,8 @@ export interface OutstandingRequestsContext extends Pick<ChatContext, "projectio
   placing(): boolean;
   /** Whether the chat is the surface in front. */
   inFront(): boolean;
+  /** The observer said whether the card is on screen. */
+  onReport(): void;
   /** Takes the reader to the request's card in the parent's timeline. */
   jumpTo(itemId: string): void;
 }
@@ -27,6 +29,10 @@ export interface OutstandingRequestsPill {
   syncVisibility(): void;
   /** The timeline came to rest where it was placed. */
   settle(): void;
+  /** The card the pill leads to. */
+  target(): Element | null;
+  /** The card is on screen, or no report has said yet that it is not. */
+  atTarget(): boolean;
 }
 
 export function createOutstandingRequestsPill(context: OutstandingRequestsContext): OutstandingRequestsPill {
@@ -108,6 +114,7 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
       if (awaitingRequestReport && context.placing() && items.contains(card)) return;
       awaitingRequestReport = false;
       syncRequestsJumpVisibility();
+      context.onReport();
     }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
     requestObserver.observe(card);
   };
@@ -153,5 +160,11 @@ export function createOutstandingRequestsPill(context: OutstandingRequestsContex
     context.jumpTo(id);
   });
 
-  return { sync: syncOutstandingRequests, syncVisibility: syncRequestsJumpVisibility, settle: settleRequestReport };
+  return {
+    sync: syncOutstandingRequests,
+    syncVisibility: syncRequestsJumpVisibility,
+    settle: settleRequestReport,
+    target: () => outstandingCount > 0 ? observedRequestCard : null,
+    atTarget: () => requestTargetVisible || awaitingRequestReport,
+  };
 }

@@ -93,6 +93,74 @@ function withBottomPadding(padding: number, run: (reads: { count: number }) => v
 }
 
 describe("coordinated scrolling", () => {
+  test("a clamp left by a layout change goes on following, and the reader's own scroll still pauses", () => {
+    const f = fixture();
+    f.grow(900); f.owner.request(); f.flush(1);
+    expect(f.element.scrollTop).toBe(600);
+    // The surface passed through a taller scrollport and back within one task.
+    f.owner.layoutChanged();
+    f.move(587); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.flush(2); f.flush(3);
+    expect(f.element.scrollTop).toBe(600);
+    // The change is over: the next movement up is the reader's.
+    f.move(560); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+
+  test("an upward way longer than the window beside the scrollport is the reader's, also during a layout change", () => {
+    const f = fixture();
+    Object.defineProperty(f.document, "defaultView", { configurable: true, value: { innerHeight: 500 } });
+    f.grow(2000); f.owner.request(); f.flush(1);
+    f.owner.layoutChanged();
+    f.move(1400); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+
+  test("a reveal of a focused transcript control during a layout change is not a clamp", () => {
+    const f = fixture();
+    f.grow(900); f.owner.request(); f.flush(1);
+    f.owner.layoutChanged();
+    const control = f.document.createElement("button");
+    f.element.append(control as unknown as Node);
+    Object.defineProperty(f.document, "activeElement", { configurable: true, value: control });
+    f.move(300); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+
+  test("upward input during a layout change is the reader's", () => {
+    const f = fixture();
+    f.grow(900); f.owner.request(); f.flush(1);
+    f.owner.layoutChanged();
+    f.event("wheel", { deltaY: -40 });
+    f.move(560); f.event("scroll");
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+
+  for (const saved of [{ kind: "following" as const }, { kind: "anchor" as const, anchor: { itemId: "line", offset: -100 } }]) {
+    test(`the outgoing end's clamp during a layout change does not replace a staged ${saved.kind} position`, () => {
+      const f = fixture();
+      Object.defineProperty(f.document, "defaultView", { configurable: true, value: { innerHeight: 500 } });
+      f.grow(900); f.owner.request(); f.flush(1);
+      f.owner.restorePosition(saved);
+      f.owner.layoutChanged();
+      f.move(580); f.event("scroll");
+      expect(f.owner.capturePosition()).toEqual(saved);
+      // Further from the end than the scrollport can have grown: the reader's.
+      f.move(390); f.event("scroll");
+      expect(f.owner.capturePosition()).toEqual({ kind: "paused", top: 390 });
+    });
+  }
+
+  test("a reader's input during staging still wins over a layout change", () => {
+    const f = fixture();
+    f.grow(900); f.owner.request(); f.flush(1);
+    f.owner.restorePosition({ kind: "anchor", anchor: { itemId: "line", offset: -100 } });
+    f.owner.layoutChanged();
+    f.event("wheel", { deltaY: -20 }); f.move(580); f.event("scroll");
+    expect(f.owner.capturePosition()).toEqual({ kind: "paused", top: 580 });
+  });
+
   test("pending position capture survives empty layout, cancellation and hide until an actual render", () => {
     const f = fixture();
     const saved = { kind: "anchor" as const, anchor: { itemId: "line", offset: -100 } };
@@ -2395,6 +2463,16 @@ describe("coordinated scrolling", () => {
     f.move(695);
     f.event("scroll");
     expect(f.anchor.isPinned()).toBe(true);
+  });
+  test("a resized box shows a following reader the end at once, and new content still eases", () => {
+    const f = fixture(() => "smooth");
+    f.owner.request(); f.flush(0);
+    f.resize(120);
+    f.owner.request(); f.flush(16);
+    expect(f.element.scrollTop).toBe(480);
+    f.grow(900);
+    f.owner.request(); f.flush(32);
+    expect(f.element.scrollTop).toBeLessThan(780);
   });
   test("revealBy(0) preserves following when idle at the bottom with no catch-up, including fractional DPR", () => {
     const f = fixture(() => "smooth");

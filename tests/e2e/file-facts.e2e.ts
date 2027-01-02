@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -27,7 +28,7 @@ test("facts strip remains visible across Rendered, Source, and split layouts", a
   await expect(strip(page).locator(".file-facts-sha")).toHaveText(/^[0-9a-f]{7,}$/);
 
   // Source uses the same document facts presentation.
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).toContainText("Uatu Test");
   await expect(strip(page)).toContainText("lines");
@@ -36,11 +37,11 @@ test("facts strip remains visible across Rendered, Source, and split layouts", a
   await expect(strip(page)).not.toContainText("uncommitted");
 
   // Back to Rendered: the strip remains in shared preview chrome.
-  await page.locator("#view-rendered").click();
+  await chooseView(page, "rendered");
   await expect(strip(page)).toBeVisible();
 
   // Split layout still has one shared strip, never one copy per pane.
-  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  await chooseLayout(page, "split-h");
   await expect(page.locator("#preview.is-split.is-split-h")).toBeVisible();
   await expect(strip(page)).toBeVisible();
   await expect(page.locator("#file-facts-strip")).toHaveCount(1);
@@ -61,7 +62,7 @@ test("Diff view strip shows the compare base and addition/deletion counts", asyn
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).toContainText("vs ");
@@ -74,7 +75,7 @@ test("an on-disk edit flips the freshness segment to uncommitted and pulses the 
   await page.reload();
   await expect(page.locator("#preview-path")).toHaveText("README.md");
 
-  await page.locator("#view-source").click();
+  await chooseView(page, "source");
   await expect(strip(page)).toBeVisible();
   await expect(strip(page)).not.toContainText("uncommitted");
 
@@ -131,4 +132,20 @@ test("Rendered view refreshes and pulses its facts strip when the active file ch
   await expect(strip(page)).toHaveClass(/is-updated/);
   await expect(chip).toBeHidden();
   await expect(strip(page)).not.toHaveClass(/is-updated/, { timeout: 10_000 });
+});
+
+test("the header's age and the tree's age of one file advance together", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { git: true, dirty: { "links-demo.md": "# Changed\n" } } });
+  await page.clock.install();
+  await page.goto("/links-demo.md");
+  await expect(page.locator("#preview-path")).toHaveText("links-demo.md");
+  const age = strip(page).locator(".file-facts-age");
+  const row = treeRow(page, "links-demo.md");
+  await expect(age).toHaveText("modified just now");
+  await expect(row).toContainText("now");
+
+  // Nothing is written and nothing is fetched: only time passes.
+  await page.clock.fastForward(5 * 60_000 + 40_000);
+  await expect(age).toHaveText("modified 5m ago");
+  await expect(row).toContainText("5m");
 });

@@ -117,7 +117,7 @@ afterAll(async () => {
 });
 
 describe("provider coexistence (6.4)", () => {
-  test("a Uatu-created worktree is an ordinary linked checkout any tool can use as a working directory", async () => {
+  test("a UatuCode-created worktree is an ordinary linked checkout any tool can use as a working directory", async () => {
     const result = await service.create("reviewer", {
       sourceWorkspaceId: parentWorkspaceId,
       mode: "new-branch",
@@ -138,7 +138,7 @@ describe("provider coexistence (6.4)", () => {
     expect((await git(repository, ["worktree", "list"]))).toContain(folder);
   });
 
-  test("Uatu writes no provider configuration, hooks or ownership marker into the tree or the repository", async () => {
+  test("UatuCode writes no provider configuration, hooks or ownership marker into the tree or the repository", async () => {
     const result = await service.create("reviewer", {
       sourceWorkspaceId: parentWorkspaceId,
       mode: "new-branch",

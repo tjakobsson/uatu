@@ -93,7 +93,9 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
     Object.assign(window.visualViewport!, { width: innerWidth });
     window.visualViewport!.dispatchEvent(new Event("resize"));
   });
-  await expect.poll(() => page.locator("#chat-surface").evaluate(node => node.getBoundingClientRect().height)).toBe(844);
+  // No keyboard is up, so the tab bar stays and Chat ends where it begins.
+  await expect.poll(() => page.locator("#chat-surface").evaluate(node =>
+    node.getBoundingClientRect().height - Math.min(844, innerHeight - document.querySelector("#touch-tab-bar")!.getBoundingClientRect().height))).toBeCloseTo(0, 0);
   expect(await page.locator(".chat-hold-origin").evaluate(node => {
     const box = node.getBoundingClientRect(), css = getComputedStyle(node);
     return { inert: (node as HTMLElement).inert, hidden: node.getAttribute("aria-hidden"), width: box.width, height: box.height, pointer: css.pointerEvents, tabIndex: (node as HTMLElement).tabIndex };

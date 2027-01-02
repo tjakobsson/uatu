@@ -58,7 +58,7 @@ async function expectStopped(page: Page): Promise<void> {
 
 async function expectRecovered(page: Page): Promise<void> {
   await expect(indicatorLabel(page)).toHaveText("Connected");
-  await expect(indicator(page)).toHaveAttribute("title", "Connected to the uatu backend");
+  await expect(indicator(page)).toHaveAttribute("title", "Connected to the UatuCode backend");
   await expect(chipDot(page)).toHaveClass(/is-live/);
   await expect(page.locator("#connection-error")).toBeHidden();
   await expectNotReloaded(page);
@@ -72,7 +72,7 @@ async function openTab(context: BrowserContext, workspace: HubE2EWorkspace): Pro
   const page = await context.newPage();
   await page.goto(workspace.sessionUrl);
   await expect(indicatorLabel(page)).toHaveText("Connected");
-  await expect(page.locator("#preview-path")).not.toHaveText("Waiting for viewable files");
+  await expect(page.locator("#preview-path")).not.toHaveText("Waiting for the file list");
   return page;
 }
 

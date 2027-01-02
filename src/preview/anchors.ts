@@ -5,13 +5,16 @@
 
 import { appDocumentRelativePath } from "../shared/app-url";
 import { hasLinkModifier } from "../shared/link-click";
+import { isPreviewableFile } from "../shared/types";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
 import { buildInPageAnchorUrl, clickedAnchor } from "./anchor-url";
 import { loadDocument } from "./mount";
-import { renderEmptyPreview } from "./empty";
+import { continueFrom } from "./pinned-focus";
+import { renderDocumentNotFound, renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
 import { syncFollowToggle } from "../shell/follow";
 import { pushSelection, scrollToFragment } from "../shell/history";
+import { goTo } from "../shell/reading-anchor";
 import { setSessionUrl } from "../shell/hub-return";
 import { appState } from "../shell/state";
 import { setPreviewMode, setSelectedId } from "../shell/selection";
@@ -64,7 +67,8 @@ export function initInPageAnchorHandler() {
       return;
     }
     event.preventDefault();
-    element.scrollIntoView({ behavior: "smooth", block: "start" });
+    goTo(element);
+    continueFrom(element);
 
     // Push a history entry so the browser back button returns the user to
     // the previous scroll state of the *same* document (fragment-less URL
@@ -93,8 +97,8 @@ export function cssEscape(value: string): string {
 // performs a full navigation to that URL — the static-file fallback then
 // serves the raw `.adoc`/`.md` text (or triggers a download), bypassing the
 // renderer entirely. We only intercept when the resolved URL maps to a
-// non-binary document we know about; everything else (binary files,
-// off-root paths, external URLs, modifier-clicks, target="_blank") falls
+// known document (including previewable media on commit pages); other files,
+// off-root paths, external URLs, modifier-clicks and target="_blank" fall
 // through to the browser's default behavior.
 export function initCrossDocAnchorHandler() {
   previewElement.addEventListener("click", event => {
@@ -153,10 +157,9 @@ export function initCrossDocAnchorHandler() {
 
     const doc = findDocumentByRelativePath(relativePath);
 
-    // Binary docs are non-clickable in the sidebar but a hand-authored link
-    // to one (e.g. a PDF) should still let the browser fetch it through the
-    // static-file fallback.
-    if (doc && doc.kind === "binary") {
+    // Commit links open the preview; hand-authored binary links still
+    // fetch the original file through the static-file fallback.
+    if (doc?.kind === "binary" && !(appState.previewMode.kind === "commit" && isPreviewableFile(doc))) {
       return;
     }
 
@@ -187,7 +190,7 @@ export function initCrossDocAnchorHandler() {
       setSessionUrl("push", null, resolved.pathname);
       syncFollowToggle();
       renderSidebar();
-      renderEmptyPreview("Document not found", `Document not found at ${relativePath}.`);
+      renderDocumentNotFound(relativePath);
       return;
     }
 

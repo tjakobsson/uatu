@@ -41,6 +41,14 @@ export function renderGitLog() {
   }
 
   gitLogElement.innerHTML = appState.repositories.map(repository => {
+    if (repository.metadata.noCommits) {
+      return `
+        <section class="git-log-group">
+          <h3>${escapeHtml(repository.label)}</h3>
+          <p class="pane-empty">No commits yet.</p>
+        </section>
+      `;
+    }
     if (repository.metadata.status !== "git") {
       return `
         <section class="git-log-group">
@@ -84,19 +92,6 @@ export function renderGitLog() {
   commitAgesRendered();
 }
 
-export function baseModeLabel(mode: RepositorySnapshot["base"]["mode"]): string {
-  switch (mode) {
-    case "remote-default":
-      return "remote default";
-    case "fallback":
-      return "fallback base";
-    case "dirty-worktree-only":
-      return "dirty worktree only";
-    case "unavailable":
-      return "base unavailable";
-  }
-}
-
 export function persistGitLogLimit() {
   try {
     presentationLocalStorage()?.setItem(GIT_LOG_LIMIT_KEY, String(appState.gitLogLimit));
@@ -106,6 +101,17 @@ export function persistGitLogLimit() {
 }
 
 export function initGitLogClickHandler(): void {
+  // The arrow keys, Home and End walk the commits, as in the other lists.
+  gitLogElement.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const commits = [...gitLogElement.querySelectorAll<HTMLAnchorElement>("a[data-commit-sha]")];
+    const index = commits.indexOf(document.activeElement as HTMLAnchorElement);
+    const next = index < 0 ? -1 : event.key === "ArrowDown" ? Math.min(index + 1, commits.length - 1)
+      : event.key === "ArrowUp" ? Math.max(index - 1, 0) : event.key === "Home" ? 0 : event.key === "End" ? commits.length - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    commits[next]!.focus();
+  });
   gitLogElement.addEventListener("click", event => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) {

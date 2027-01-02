@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatComposerHalfCap, chatContentWidth, chatInputMax, chatInputTwoLinesFit, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
+import { chatComposerHalfCap, chatContentWidth, chatInputMax, chatInputTwoLinesFit, chatIsLow, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
@@ -52,6 +52,13 @@ function harness(markup = TOUCH_MARKUP) {
     },
   };
 }
+
+test("low and wide is a folded display or a phone on its side, never a phone held upright", () => {
+  expect(chatIsLow(621 - 45, 792)).toBe(true);
+  expect(chatIsLow(340, 844)).toBe(true);
+  expect(chatIsLow(500, 390)).toBe(false);
+  expect(chatIsLow(892, 1156)).toBe(false);
+});
 
 describe("the width Chat is laid out in", () => {
   const root = (split: string | null, primaryRight: string | null) => ({
@@ -346,12 +353,13 @@ describe("chat visual viewport geometry", () => {
       root.style.setProperty("--split-primary-top", "380px");
       f.viewport.height = 760;
       f.controller.start();
-      expect(f.style("--chat-input-max")).toBe("144px");
+      expect(f.style("--chat-input-max")).toBe("138px");
       sizes.header = 120;
       observed.get(f.surface.querySelector("header")!)!();
       f.runFrames();
-      // 380 - 120 - 72 - 46 = 142, as in a 380px window. By the window it would be 40% of 760.
-      expect(f.style("--chat-input-max")).toBe("142px");
+      // 380 - 120 - 72 - 46 = 142, less the 80 the transcript keeps while no
+      // keyboard is up. By the window it would be 40% of 760.
+      expect(f.style("--chat-input-max")).toBe("62px");
     } finally {
       f.restoreAll();
       if (previous) Object.defineProperty(globalThis, "ResizeObserver", previous);

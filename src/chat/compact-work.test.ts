@@ -156,6 +156,20 @@ test("duplicate item ids retain first launcher clocks and last session metadata"
   expect(workers[0]).toMatchObject({ name: "First launcher", since: 10, settledAt: 30, completedAt: 30, model: undefined, effort: null, costUsd: 0 });
 });
 
+test("a short panel folds what opened by itself and keeps what the reader opened", () => {
+  const state = new CompactDisclosure();
+  expect(state.paint("a", 1, "desktop")).toBe(true);
+  expect(state.paint("a", 1, "desktop", undefined, true)).toBe(false);
+  // With room again it is as it was.
+  expect(state.paint("a", 1, "desktop")).toBe(true);
+  state.paint("a", 1, "desktop", undefined, true);
+  state.toggled(true);
+  expect(state.paint("a", 2, "desktop", undefined, true)).toBe(true);
+  state.toggled(false);
+  expect(state.paint("a", 2, "desktop", undefined, true)).toBe(false);
+  expect(state.paint("a", 2, "desktop")).toBe(false);
+});
+
 test("touch disclosure is deliberate, conversation-scoped, and survives settlement and reselection", () => {
   const state = new CompactDisclosure();
   expect(state.paint("a")).toBe(false);
@@ -321,6 +335,7 @@ test("worker summaries describe only visible work without losing terminal outcom
   expect(workerSummary(workers.filter(worker => worker.state === "working"))).toBe("1 working");
   expect(workerSummary(workers.filter(worker => worker.state !== "working"))).toBe("2 finished");
   expect(workerSummary(workers)).toBe("1 working · 2 finished");
+  expect(workerSummary(workers, true)).toBe("1 still working · 2 finished");
   expect(workerSummary([])).toBe("No workers");
 });
 

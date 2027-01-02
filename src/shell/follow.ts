@@ -11,7 +11,7 @@
 import { chooseSelectionForFileEvent, selectionForChipTurnOn } from "./follow-rules";
 import { findDocumentById } from "./storage";
 import { loadDocument } from "../preview/mount";
-import { renderEmptyPreview } from "../preview/empty";
+import { renderNoDocumentPreview } from "../preview/empty";
 import { renderSidebar } from "../sidebar/shell";
 import { pushSelection, recordEmptySelection } from "./history";
 import { appState } from "./state";
@@ -46,26 +46,6 @@ const followToggleElement: HTMLButtonElement = followToggleElementMaybe;
 // so `followEnabled` keeps a single visible representation at any moment.
 const railFollowToggleElement = document.querySelector<HTMLButtonElement>("#rail-follow-toggle");
 
-// Touch mode's sidebar menu: the Follow row opens from a header button
-// instead of taking a full-width row (styles.css hides the button on
-// desktop, where the row stays). The menu stays open while Follow is
-// switched, so the change is seen; a tap elsewhere or Escape closes it.
-const sidebarMenuToggleElement = document.querySelector<HTMLButtonElement>("#sidebar-menu-toggle");
-const sidebarModeRowElement = document.querySelector<HTMLElement>("#sidebar-mode-row");
-
-function setSidebarMenuOpen(open: boolean): void {
-  if (!sidebarMenuToggleElement || !sidebarModeRowElement) return;
-  // Shown first: a closed touch menu is display:none and has no offsetParent.
-  sidebarModeRowElement.toggleAttribute("data-open", open);
-  if (open) {
-    // Anchored under the button, inside the sidebar (the Files surface).
-    const sidebar = sidebarModeRowElement.offsetParent?.getBoundingClientRect();
-    const button = sidebarMenuToggleElement.getBoundingClientRect();
-    if (sidebar) sidebarModeRowElement.style.setProperty("--sidebar-menu-top", `${Math.round(button.bottom - sidebar.top + 4)}px`);
-  }
-  sidebarMenuToggleElement.setAttribute("aria-expanded", String(open));
-}
-
 export function initFollowToggle(): void {
   followToggleElement.addEventListener("click", () => {
     applyChipClick();
@@ -73,30 +53,6 @@ export function initFollowToggle(): void {
   railFollowToggleElement?.addEventListener("click", () => {
     applyChipClick();
   });
-  sidebarMenuToggleElement?.addEventListener("click", event => {
-    const open = sidebarMenuToggleElement.getAttribute("aria-expanded") !== "true";
-    setSidebarMenuOpen(open);
-    // From the keyboard, focus goes to the switch (the row is elsewhere in
-    // the tab order); a tap leaves focus where it is.
-    if (open && event.detail === 0) followToggleElement.focus();
-  });
-  document.addEventListener("pointerdown", event => {
-    const target = event.target as Node | null;
-    if (sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
-    if (target && (sidebarMenuToggleElement.contains(target) || sidebarModeRowElement?.contains(target))) return;
-    setSidebarMenuOpen(false);
-  });
-  // Escape closes the open menu wherever focus went meanwhile (Tab moves it
-  // out of the menu without closing it), unless another control already
-  // answered that Escape; focus returns to the menu's button.
-  document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
-    event.preventDefault();
-    event.stopPropagation();
-    setSidebarMenuOpen(false);
-    sidebarMenuToggleElement.focus();
-  });
-  onUiModeChange(() => setSidebarMenuOpen(false));
 }
 
 // Counts Follow switches, so a decision Follow deferred while it was on
@@ -110,13 +66,47 @@ export function getFollowSwitches(): number {
 // Owner mutator for `appState.followEnabled`. The four follow-mode rules in
 // this module flip it; boot / URL routing / navigation call sites use this
 // instead of assigning directly (module-structure appState field ownership).
+// `restore` is for boot, which reads the state a page starts with: nothing the
+// user just did, so it neither resumes a selection nor says Follow paused.
 export function setFollowEnabled(next: boolean, restore = false): void {
   if (!next) pendingCatchUp = null;
+  if (next) endPausedCue();
+  else if (appState.followEnabled && !restore) startPausedCue();
   if (next !== appState.followEnabled) followSwitches++;
-  // Reading a saved Follow preference during boot is not a user enabling it.
   if (next && !restore) resumeDocumentSelection();
   appState.followEnabled = next;
   persistPersonalWorkspaceState({ follow: next });
+}
+
+// Choosing what to show pauses Follow. The chip says so for a moment where its
+// label was, and a status region says it to a screen reader, so the switch
+// does not go off unnoticed.
+const PAUSED_CUE_MS = 5000;
+let pausedCueTimer: ReturnType<typeof setTimeout> | null = null;
+
+function startPausedCue(): void {
+  if (pausedCueTimer !== null) clearTimeout(pausedCueTimer);
+  pausedCueTimer = setTimeout(endPausedCue, PAUSED_CUE_MS);
+  paintPausedCue(true);
+}
+
+function endPausedCue(): void {
+  if (pausedCueTimer === null) return;
+  clearTimeout(pausedCueTimer);
+  pausedCueTimer = null;
+  paintPausedCue(false);
+}
+
+function paintPausedCue(paused: boolean): void {
+  followToggleElement.toggleAttribute("data-paused", paused);
+  const label = followToggleElement.querySelector(".follow-switch-label");
+  if (label) {
+    label.textContent = paused ? "Follow paused" : "Follow latest change";
+    // What touch mode has room for, beside the search button.
+    label.setAttribute("data-short", paused ? "Follow paused" : "Follow latest");
+  }
+  const status = document.querySelector("#follow-status");
+  if (status) status.textContent = paused ? "Follow paused" : "";
 }
 
 // Rule B: user clicks the Follow chip. Flip `followEnabled`. When flipping
@@ -128,6 +118,8 @@ export function applyChipClick(): void {
   }
   const wasEnabled = appState.followEnabled;
   setFollowEnabled(!wasEnabled);
+  // The switch itself says it is off when it is what was pressed.
+  endPausedCue();
   syncFollowToggle();
 
   if (!wasEnabled && appState.followEnabled) {
@@ -191,7 +183,7 @@ export function applyUserAncestorCollapse(): void {
   recordEmptySelection();
   syncFollowToggle();
   renderSidebar();
-  renderEmptyPreview("No document selected", "Waiting for viewable files");
+  renderNoDocumentPreview();
 }
 
 
@@ -207,17 +199,11 @@ export function syncFollowToggle(): void {
   followToggleElement.title = pinned
     ? "Single-file session — no other files to follow"
     : pressed
-      ? "Follow the latest changed document"
-      : "Click to follow the latest changed document";
+      ? "On: the preview moves to each file as it changes. Choosing a file pauses it."
+      : "Off: turn on to show the latest changed file and follow new changes";
   if (railFollowToggleElement) {
     railFollowToggleElement.setAttribute("aria-pressed", String(pressed));
     railFollowToggleElement.disabled = pinned;
     railFollowToggleElement.title = followToggleElement.title;
-  }
-  if (sidebarMenuToggleElement) {
-    const label = `Sidebar menu, Follow ${pressed ? "on" : "off"}`;
-    sidebarMenuToggleElement.toggleAttribute("data-follow-on", pressed);
-    sidebarMenuToggleElement.setAttribute("aria-label", label);
-    sidebarMenuToggleElement.title = label;
   }
 }

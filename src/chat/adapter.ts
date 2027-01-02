@@ -20,7 +20,7 @@ import { WorkerAccounting } from "./adapter/worker-accounting";
 import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
-import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
+import type { ChatActionContext, AutomaticBackgroundFeedback, QueueEdit, QueueEditResult } from "./types";
 import type {
   BackgroundTaskOutput,
   ChatActivity,
@@ -527,8 +527,7 @@ export class ChatAdapter {
   }
 
   async prompt(conversationId: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<PromptAcceptance> {
-    if (sideQuestionOperation(text)) throw new SideGenerationUnsupportedError("Use the separate side-answer action for /btw; it is never sent to conversation history");
-    if (!text.trim() && !attachments?.length) throw new Error("prompt must not be empty");
+    this.assertPromptContent(text, attachments);
     context = context ? { ...context } : undefined;
     // The Dock runs the receipt, the admission lane and the decision table
     // (opencode-v2-steering D6); preparation validates inside both.
@@ -548,9 +547,7 @@ export class ChatAdapter {
       // have changed or gone unavailable since — and a refusal is not cached
       // (a rejected receipt is dropped), so a transient listing failure
       // stays retryable.
-      if (attachments?.length && text.startsWith("/") && parseSlashCommand(text, await this.provider.listCommands()) !== undefined) {
-        throw new CommandAttachmentsError();
-      }
+      await this.refuseCommandAttachments(text, attachments);
       const session = await this.requireSession(conversationId);
       const projection = this.projection(conversationId);
       const currentConfiguration = await this.configuration(conversationId);
@@ -578,6 +575,25 @@ export class ChatAdapter {
 
   removeQueued(conversationId: string, messageId: string, requestId: string): Promise<{ removed: true }> {
     return this.dock.removeQueued(conversationId, messageId, requestId);
+  }
+
+  async editQueued(conversationId: string, messageId: string, requestId: string, edit: QueueEdit): Promise<QueueEditResult> {
+    if (edit.action === "save") this.assertPromptContent(edit.text, edit.attachments);
+    return this.dock.edit(conversationId, messageId, requestId, edit, async (text, attachments) => {
+      await this.refuseCommandAttachments(text, attachments);
+      return this.validateAttachments(attachments);
+    });
+  }
+
+  private assertPromptContent(text: string, attachments?: MessageAttachment[]): void {
+    if (sideQuestionOperation(text)) throw new SideGenerationUnsupportedError("Use the separate side-answer action for /btw; it is never sent to conversation history");
+    if (!text.trim() && !attachments?.length) throw new Error("prompt must not be empty");
+  }
+
+  private async refuseCommandAttachments(text: string, attachments?: MessageAttachment[]): Promise<void> {
+    if (attachments?.length && text.startsWith("/") && parseSlashCommand(text, await this.provider.listCommands()) !== undefined) {
+      throw new CommandAttachmentsError();
+    }
   }
 
   /**

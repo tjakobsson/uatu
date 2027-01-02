@@ -4,6 +4,7 @@
 // owns the entire render-on-load flow.
 
 import { appBasePath, appUrl } from "../shared/app-url";
+import { previewBusy } from "./busy";
 import { deferHiddenPreview } from "./deferred";
 import { contextualAppUrl } from "../shell/watch-context";
 import type { DocumentDiffPayload } from "./diff-view";
@@ -17,12 +18,15 @@ import { applyDiffForActiveDocument } from "./diff";
 import { renderEmptyPreview } from "./empty";
 import {
   clearPreviewType,
-  previewPathElement,
+  markDocumentTitle,
   previewBaseUrl,
-  previewTitleElement,
+  setFileHeading,
+  setFilePath,
   setPreviewBase,
   setPreviewType,
 } from "./header";
+import { attachOverflowCue } from "../shared/overflow-cue";
+import { fitTables } from "./table-fit";
 import { applySourceWrap, attachCopyButtons, attachLineNumbers } from "./code-block";
 import {
   applyAutoStackIfNeeded,
@@ -31,6 +35,8 @@ import {
   mountLayoutToolbar,
   syncLayoutChooser,
 } from "./layout";
+import { attachLinkScroll, leadWith } from "./link-scroll";
+import { arriveInView, leaveView, type LeftView } from "./reading-place";
 import { renderImagePreview } from "./image";
 import { imageSources, refreshImageRevisions } from "./image-revision";
 import { preparePreviewHtml } from "./svg-images";
@@ -46,11 +52,12 @@ import { refreshOutline } from "./outline";
 import { htmlFrameUrl, presentHtmlFrame } from "./html-frame";
 import { clearUpdateSignal, signalActiveDocumentUpdated, syncFileFactsStrip } from "./file-facts-strip";
 import { attachMetadataCardToggleListener, renderMetadataCard } from "./metadata-card";
-import { syncViewToggle } from "./view-mode";
+import { documentShown, leaveShownDocument } from "./scroll-memory";
+import { openViewFor, syncViewToggle, wrapsNow } from "./view-mode";
 import { getSelectedDestination, getSelectionActivation, getSelectionGeneration, setPreviewMode } from "../shell/selection";
 import { createDocumentLoadGuard } from "./load-generation";
 import { documentRevisionKey } from "../shell/document-state";
-import { enrichDocumentFacts, forgetDocumentFacts } from "./facts-enrichment";
+import { enrichDocumentFacts, forgetDocumentFacts, keepShownGitFacts } from "./facts-enrichment";
 import {
   classifyDocumentResponse,
   createDocumentLoadRetry,
@@ -220,35 +227,30 @@ export function refreshPreviewImages(roots: RootGroup[]): void {
   syncPreviewViewer();
 }
 
-// Mount a fetched document payload into the preview body. Centralizes the
-// DOM mutations that follow either a cache hit (toggle path) or a fresh
-// network fetch (loadDocument). In single layout this renders just the
-// given payload; in split layouts it ensures both Source and Rendered
-// representations are cached and renders them together.
-export async function applyDocumentPayload(
-  payload: RenderedDocument,
-  isCurrent?: () => boolean,
-): Promise<void> {
-  if (!isCurrent) {
-    const loadToken = documentLoadGuard.begin(
-      payload.id,
-      appState.viewMode,
-      appState.viewLayout,
-    );
-    isCurrent = () => documentLoadGuard.isCurrent(
-      loadToken,
-      appState.selectedId,
-      appState.viewMode,
-      appState.viewLayout,
-    );
-  }
+// The view the render under way replaced, until the reader is put back.
+let leftView: LeftView | null = null;
+
+// A cached view change supersedes the previous load and may still need
+// to fetch the other pane of Both. Fresh loads already own both guards.
+export function applyDocumentPayload(payload: RenderedDocument): Promise<void> {
+  const loadToken = documentLoadGuard.begin(payload.id, appState.viewMode, appState.viewLayout);
+  const isCurrent = () => documentLoadGuard.isCurrent(
+    loadToken,
+    appState.selectedId,
+    appState.viewMode,
+    appState.viewLayout,
+  );
+  const settled = previewBusy();
+  return mountDocumentPayload(payload, isCurrent).finally(settled);
+}
+
+async function mountDocumentPayload(payload: RenderedDocument, isCurrent: () => boolean): Promise<void> {
   if (!isCurrent()) return;
   releaseMediaPreview();
   // Common header / title updates are payload-driven and identical across
   // single and split layouts.
   setPreviewMode({ kind: "document" });
-  previewTitleElement.textContent = payload.title;
-  previewPathElement.textContent = payload.path;
+  setFileHeading(payload.title, payload.path);
   setPreviewType(payload);
   previewElement.classList.remove("empty");
   setPreviewBase(payload.path);
@@ -258,9 +260,13 @@ export async function applyDocumentPayload(
   // Rendered and Source share the repository/filesystem facts presentation;
   // Diff wires its comparison-specific variant in diff.ts. In split layouts
   // this shared chrome slot still renders exactly once above both panes.
+  keepShownGitFacts(payload);
   syncFileFactsStrip({ kind: "document", facts: payload.fileFacts });
   void enrichDocumentFacts(payload, isCurrent);
 
+  // Read when the new view replaces the old one: a second view may still have
+  // to be fetched, and the reader scrolls on meanwhile.
+  leftView = null;
   if (appState.viewLayout === "single" || !documentSupportsSplit(payload)) {
     await renderSinglePayload(payload, isCurrent);
   } else {
@@ -270,6 +276,8 @@ export async function applyDocumentPayload(
   if (!isCurrent()) return;
   syncViewToggle(payload);
   syncLayoutChooser(payload);
+  arriveInView(payload.id, leftView);
+  leftView = null;
   // The previous document's content (and any selection within it) was just
   // replaced. Re-evaluate so the pane reflects the new state instead of a
   // stale capture from the prior document.
@@ -309,6 +317,20 @@ export function firstAvailableViewMode(payload: RenderedDocument | null): ViewMo
   return null;
 }
 
+// A short piece of inline code reads as one word: `--` or `x-y` is not broken
+// at its hyphens. Longer code still wraps.
+const SHORT_CODE = 16;
+
+function keepShortCodeWhole(content: ParentNode): void {
+  for (const code of content.querySelectorAll<HTMLElement>("code:not(pre code)")) {
+    code.classList.toggle("is-short", (code.textContent ?? "").length <= SHORT_CODE);
+  }
+}
+
+// What scrolls sideways in a document: code inside its block, a bare literal
+// block, a table.
+const SIDEWAYS_SCROLLERS = "pre > code, pre:not(:has(> code)), table";
+
 // Render a single-pane layout for the given payload. This is the legacy
 // (pre-split) DOM shape: #preview itself carries the body content directly.
 export async function renderSinglePayload(
@@ -316,6 +338,7 @@ export async function renderSinglePayload(
   isCurrent: () => boolean = alwaysCurrent,
 ): Promise<void> {
   if (!isCurrent()) return;
+  leftView = leaveView(payload.id, payload.view);
   if (payload.kind === "html" && payload.view === "rendered") {
     await mountHtmlFrame(payload, isCurrent);
     return;
@@ -324,7 +347,9 @@ export async function renderSinglePayload(
   previewElement.removeAttribute("data-auto-stack");
   const cardHtml = renderMetadataCard(payload.metadata);
   mountPreviewMedia(() => {
-    previewElement.replaceChildren(preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(payload.html)));
+    const content = preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(payload.html));
+    if (payload.view === "rendered") markDocumentTitle(content, payload.title);
+    previewElement.replaceChildren(content);
     refreshImageRevisions(previewElement, appBasePath(), appState.roots, documentRevisionKey);
     return previewElement;
   });
@@ -332,10 +357,8 @@ export async function renderSinglePayload(
   // one with a split form is in the single layout only, or in a split that
   // fell back to it (presentedRender.covers lets a reload in that split keep it).
   notePresentedRender(payload.id, documentSupportsSplit(payload) ? "single" : appState.viewLayout);
-  // For markdown / asciidoc, mount the inline layout chooser above the
-  // preview body so users can switch between Single / Side by side /
-  // Stacked from beside the content — same pattern as the diff view's
-  // Unified / Split.
+  // Both views chosen, and only one could be loaded: how to arrange them stays
+  // on offer.
   mountLayoutToolbar(documentSupportsSplit(payload));
   attachMetadataCardToggleListener(previewElement);
   // Installs lazy rendering and resolves on setup — diagrams stream in as
@@ -349,9 +372,12 @@ export async function renderSinglePayload(
   // so the inspector pane can produce accurate `@path#L<a>-<b>` references.
   if (payload.view === "source") {
     attachLineNumbers(previewElement);
-    applySourceWrap(previewElement, appState.wrap);
+    applySourceWrap(previewElement, wrapsNow());
   }
   attachCopyButtons(previewElement);
+  keepShortCodeWhole(previewElement);
+  fitTables(previewElement);
+  attachOverflowCue(previewElement.querySelectorAll<HTMLElement>(SIDEWAYS_SCROLLERS));
   // Rebuild the outline + action bar from the freshly-mounted content. In
   // Source view this hides the outline (a `<pre>` has no heading elements);
   // in Rendered view it enumerates the headings under #preview.
@@ -452,6 +478,15 @@ export async function fetchDocumentView(
   }
 }
 
+/** The document's source text, as its Source view shows it. */
+export async function documentSource(documentId: string): Promise<string | null> {
+  const payload = documentViewCache.get(documentId)?.source ?? await fetchDocumentView(documentId, "source");
+  if (!payload) return null;
+  const template = document.createElement("template");
+  template.innerHTML = payload.html;
+  return template.content.textContent;
+}
+
 // Mount two payloads as a split layout. The Source pane uses the same
 // source-rendering DOM shape that single Source view uses (whole-file `<pre>`
 // with the distinguishing `uatu-source-pre` class plus the line-number gutter),
@@ -467,6 +502,7 @@ export async function renderSplitPayloads(
   if (!isCurrent()) return;
   const orientation: "split-h" | "split-v" =
     appState.viewLayout === "split-v" ? "split-v" : "split-h";
+  leftView = leaveView(sourcePayload.id, "both", orientation);
   const orientationClass = orientation === "split-h" ? "is-split-h" : "is-split-v";
   const otherOrientationClass = orientation === "split-h" ? "is-split-v" : "is-split-h";
   previewElement.classList.add("is-split", orientationClass);
@@ -483,9 +519,9 @@ export async function renderSplitPayloads(
   const resizer = document.createElement("div");
   resizer.className = "preview-split-resizer";
   resizer.setAttribute("role", "separator");
-  resizer.setAttribute("aria-orientation", orientation === "split-h" ? "vertical" : "horizontal");
   resizer.setAttribute("aria-label", "Resize split panes");
-  resizer.setAttribute("tabindex", "0");
+  // Before the panes are in the page: it measures nothing until they are laid out.
+  attachSplitResizer(resizer, sourcePane);
 
   const renderedPane = document.createElement("div");
   renderedPane.className = "preview-pane preview-pane-rendered markdown-body";
@@ -506,15 +542,19 @@ export async function renderSplitPayloads(
   await renderMermaidDiagrams(renderedPane, currentMermaidThemeInputs(), previewObserverRoot);
   if (!isCurrent()) return;
   attachLineNumbers(sourcePane);
-  applySourceWrap(sourcePane, appState.wrap);
-  attachCopyButtons(sourcePane);
+  attachLinkScroll(sourcePane, renderedPane, renderedPayload.kind);
+  // Restore the reader's pane before the short-window fallback picks one.
+  if (leftView?.view === "both") leadWith(leftView.leading === "source" ? sourcePane : renderedPane);
+  applySourceWrap(sourcePane, wrapsNow());
   attachCopyButtons(renderedPane);
+  keepShortCodeWhole(renderedPane);
+  fitTables(previewElement);
+  attachOverflowCue(previewElement.querySelectorAll<HTMLElement>(SIDEWAYS_SCROLLERS));
 
   // Apply persisted ratio for the active orientation. The auto-stack
   // ResizeObserver may further override the orientation visually, but the
   // ratio is applied to whichever orientation is currently rendered.
   applySplitRatioToDom();
-  attachSplitResizer(resizer);
   applyAutoStackIfNeeded();
   // The rendered pane is always present in split layout, so the outline
   // enumerates it (and scroll-spy roots on that pane, not the shell).
@@ -543,7 +583,9 @@ export async function loadDocument(
     if (current && appState.previewMode.kind === "document") void loadDocument(current,
       same ? onPresented : undefined, same ? trigger : "request");
   })) return false;
-  const presented = await executeLoadDocument(documentId, trigger);
+  const settled = previewBusy();
+  const presented = await executeLoadDocument(documentId, trigger).finally(settled);
+  if (presented && appState.selectedId === documentId) documentShown(documentId);
   if (selectionGeneration === getSelectionGeneration() && appState.selectedId === documentId) onPresented?.();
   return presented;
 }
@@ -552,6 +594,10 @@ export async function loadDocument(
 // False when the fetch failed (the preview shows why, or keeps the render the
 // reload failed to replace) or a newer load overtook this one.
 async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrigger): Promise<boolean> {
+  if (lastLoadedDocumentId !== documentId) {
+    leaveShownDocument();
+    openViewFor(documentId);
+  }
   const requestedView = appState.viewMode;
   const requestedLayout = appState.viewLayout;
   const loadToken = documentLoadGuard.begin(documentId, requestedView, requestedLayout);
@@ -587,8 +633,8 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     // Reset synchronously *before* fetch + innerHTML swap so the new content
     // paints at the top in a single layout pass. Doing it after the swap can
     // briefly flash the new content at the previous doc's scroll offset.
-    // Whichever element scrolls — the shell on desktop, the page in touch mode
-    // and the stacked layout, where scrolling the shell does nothing and the
+    // Whichever element scrolls — the shell on desktop, the page in touch mode,
+    // where scrolling the shell does nothing and the
     // reader lands mid-document.
     previewScrollRoot().scrollTo({ top: 0 });
   }
@@ -693,8 +739,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
       // The kept render stands in for the reader's choice, which may differ
       // from it (the pane a split fell back to, or a split kept through a
       // layout or view switch). A switch during the outage may also have
-      // cleared the toolbars (a layout switch that found nothing cached hides
-      // the view chooser), even when the kept render is exactly the one asked
+      // changed what the toolbars offer, even when the kept render is exactly the one asked
       // for. So the toolbars are re-synced every time; the layout chooser
       // only for a document that can split.
       mountLayoutToolbar(documentSupportsSplit(doc));
@@ -715,7 +760,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
   const landsFailedReload = reloadNoticeShown() && fileChanged(presentedFile, fileStamp(documentId));
   rememberDocumentPayload(payload);
   if (payload.view !== "rendered") void learnEmbeddedImages(documentId);
-  await applyDocumentPayload(payload, isCurrent);
+  await mountDocumentPayload(payload, isCurrent);
   if (!isCurrent()) return false;
   if (landsFailedReload) signalActiveDocumentUpdated();
   return true;
@@ -758,7 +803,7 @@ function renderUnavailableDocument(
   const destination = getSelectedDestination();
   setPreviewMode({ kind: "empty" });
   renderEmptyPreview(destination?.name ?? "File unavailable", message);
-  previewPathElement.textContent = destination?.relativePath ?? documentId;
+  setFilePath(destination?.relativePath ?? documentId);
   refreshOutline(null);
   syncFileFactsStrip({ kind: "hidden" });
   mountLayoutToolbar(false);

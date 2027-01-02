@@ -14,7 +14,7 @@ beforeAll(() => {
 // ordering tests around drafts look past it.
 const withoutDays = (host: Element) => Array.from(host.children).filter(child => !child.classList.contains("chat-day-separator"));
 
-const { QueueDockRenderer, RevertedMessagesDockRenderer, TimelineRenderer, materializeChatActivity, awaitingFirstResponse, formatElapsed, permissionCallArguments, subagentEntries, subagentLabel, workingLabel } = await import("./timeline-renderer");
+const { QueueDockRenderer, RevertedMessagesDockRenderer, TimelineRenderer, decorateFileLinks, materializeChatActivity, awaitingFirstResponse, formatElapsed, permissionCallArguments, subagentEntries, subagentLabel, workingLabel } = await import("./timeline-renderer");
 // The track's one-line summary reads the same entries, so what the entries
 // say about a running run is checked where the entries are built.
 const { subagentTrackSummary } = await import("./receipt-view");
@@ -56,6 +56,46 @@ test("closed activity defers its body and find materializes current sanitized co
   materializeChatActivity(target);
   expect(target.innerHTML).toBe(before);
   } finally { Reflect.set(globalThis, "NodeFilter", previousFilter); }
+});
+
+test("each message is named by its author and time, and follows a renamed author", () => {
+  const host = dom.document.createElement("div") as unknown as HTMLElement;
+  const renderer = new TimelineRenderer();
+  const at = new Date(2026, 0, 5, 7, 47).getTime();
+  const items: ConversationItem[] = [
+    { id: "mine", type: "user_message", createdAt: at, text: "Hello" },
+    { id: "reply", type: "assistant_message", createdAt: at, markdown: "Hi" },
+  ];
+  const names = () => Array.from(host.querySelectorAll("article")).map(node => node.getAttribute("aria-label"));
+  renderer.setAuthors("You", "Agent");
+  renderer.render(host, projectionWith(items), new Set());
+  expect(names()).toEqual(["You, 07:47", "Agent, 07:47"]);
+  renderer.setAuthors("You", "Claude Code");
+  expect(names()).toEqual(["You, 07:47", "Claude Code, 07:47"]);
+});
+
+test("a path written as inline code opens the file once the reply is complete", async () => {
+  const { appState } = await import("../shell/state");
+  const roots = appState.roots;
+  const previousFilter = Reflect.get(globalThis, "NodeFilter");
+  Reflect.set(globalThis, "NodeFilter", { SHOW_TEXT: 4 });
+  appState.roots = [{ id: "/w", label: "w", path: "/w", docs: [{ id: "/w/src/server.ts", rootId: "/w", relativePath: "src/server.ts", name: "server.ts", mtimeMs: 1, kind: "text" }], hiddenCount: 0 }] as unknown as typeof roots;
+  try {
+    const markup = '<div class="markdown-body"><p><code>src/server.ts</code> <code>src/absent.ts</code> <code>run src/server.ts</code></p><pre><code>src/server.ts</code></pre><details><summary><code>src/server.ts</code></summary></details></div><details><summary>src/server.ts</summary></details>';
+    const node = dom.document.createElement("article") as unknown as HTMLElement;
+    node.dataset.complete = "false";
+    node.innerHTML = markup;
+    decorateFileLinks(node);
+    expect(node.querySelectorAll("[data-file-ref]")).toHaveLength(0);
+    node.dataset.complete = "true";
+    decorateFileLinks(node);
+    decorateFileLinks(node);
+    const links = Array.from(node.querySelectorAll<HTMLElement>("[data-file-ref]"));
+    expect(links.map(link => [link.dataset.fileRef, link.closest("p > code") !== null])).toEqual([["src/server.ts", true]]);
+  } finally {
+    appState.roots = roots;
+    Reflect.set(globalThis, "NodeFilter", previousFilter);
+  }
 });
 
 function projectionWith(items: ConversationItem[], overrides: Partial<ChatProjection> = {}): ChatProjection {
@@ -742,7 +782,7 @@ describe("TimelineRenderer", () => {
 
     expect(host.querySelector("form[data-question-form]")).toBeNull();
     // The outcome recedes into the summary; the form is gone.
-    expect(host.querySelector(".chat-request-trace")!.textContent).toBe("Answered");
+    expect(host.querySelector(".chat-request-trace")!.textContent).toBe("Answered: a");
     expect(host.querySelector("details.chat-request")!.hasAttribute("open")).toBe(false);
     expect(host.querySelector("[data-question-custom-toggle]")).toBeNull();
   });
@@ -1656,7 +1696,7 @@ describe("presentation details", () => {
       const tag = (id: string) => host.querySelector(`[data-chat-queued-id="${id}"] .chat-queued-tag`)!.textContent;
       dock.render(host, [native, before, head, behind], steering);
       const follower = host.querySelector('[data-chat-queued-id="behind"]');
-      expect(tag("before")).toBe("Sends after your next message");
+      expect(tag("before")).toBe("Resumes when you send a message");
       expect(tag("head")).toBe("Do not repeat this pending message");
       expect(tag("behind")).toBe("Blocked by unconfirmed admission");
       expect(follower?.querySelector(".chat-queued-paused")?.textContent).toBe("Paused");
@@ -1679,9 +1719,11 @@ describe("presentation details", () => {
       expect(entries.map(entry => entry.classList.contains("is-steer"))).toEqual([true, false, true]);
       expect(entries.map(entry => entry.querySelector(".chat-queued-tag")?.textContent)).toEqual([
         "Next step",
-        "Sends after your next message",
-        "Sends after your next message",
+        "",
+        "",
       ]);
+      // Said once, for the whole list.
+      expect(host.querySelector(".chat-queue-header")!.textContent).toContain("PausedResumes when you send a message");
       expect(entries.map(entry => entry.hasAttribute("data-paused"))).toEqual([false, true, true]);
       expect(note.hidden).toBe(false);
       expect(note.textContent).toContain("model and mode");
@@ -1709,7 +1751,7 @@ describe("presentation details", () => {
       // The same agent at rest (dormant or idle): a queued message is sent
       // now, which steers it; a command still cannot be steered.
       dock.render(host, [queued({ id: "held-1", text: "later", paused: true }), queued({ id: "held-2", text: "/review all", paused: true })], { ...steering, running: false });
-      expect(actions(entry("held-1"))).toEqual(["Send now", "Edit", "Remove"]);
+      expect(actions(entry("held-1"))).toEqual(["Send only this", "Edit", "Remove"]);
       expect(entry("held-1").querySelector("[data-queue-send-now='held-1']")).not.toBeNull();
       expect(actions(entry("held-2"))).toEqual(["Edit", "Remove"]);
       // Send now without steering (Claude Code): only while nothing runs,
@@ -1718,13 +1760,29 @@ describe("presentation details", () => {
       dock.render(host, [queued({ id: "held-1", text: "later" }), queued({ id: "held-2", text: "/review all" })], { ...claude, running: true });
       expect(actions(entry("held-1"))).toEqual(["Edit", "Remove"]);
       dock.render(host, [queued({ id: "held-1", text: "later", paused: true }), queued({ id: "held-2", text: "/review all", paused: true })], { ...claude, running: false });
-      expect(actions(entry("held-1"))).toEqual(["Send now", "Edit", "Remove"]);
-      expect(actions(entry("held-2"))).toEqual(["Send now", "Edit", "Remove"]);
+      expect(actions(entry("held-1"))).toEqual(["Send only this", "Edit", "Remove"]);
+      expect(actions(entry("held-2"))).toEqual(["Send only this", "Edit", "Remove"]);
+      expect(host.querySelector(".chat-queue-header")!.textContent).toContain("Your next message sends these first, in this order");
       // Neither capability (OpenCode 1.x): remove and edit only.
       dock.render(host, [queued({ id: "held-1", text: "later", paused: true })], { steering: false, sendNow: false, running: false, isCommand: steering.isCommand });
       expect(actions(entry("held-1"))).toEqual(["Edit", "Remove"]);
       expect(entry("held-1").querySelector("[data-queue-edit='held-1']")).not.toBeNull();
       expect(entry("held-1").querySelector("[data-queue-remove='held-1']")).not.toBeNull();
+    });
+
+    test("a message being edited keeps its place without actions here, and can be taken over elsewhere", () => {
+      const dock = new QueueDockRenderer();
+      const host = target();
+      const list = [queued({ id: "held-1", text: "first", editId: "edit-1" }), queued({ id: "held-2", text: "second" })];
+      const card = (id: string) => host.querySelector(`[data-chat-queued-id="${id}"]`)!;
+      dock.render(host, list, { ...steering, editId: "edit-1" });
+      expect([...host.querySelectorAll("[data-chat-queued-id]")].map(node => node.getAttribute("data-chat-queued-id"))).toEqual(["held-1", "held-2"]);
+      expect(card("held-1").querySelector(".chat-queued-heading")!.textContent).toBe("QueueBeing editedLater messages wait for it");
+      expect(actions(card("held-1"))).toEqual([]);
+      expect(actions(card("held-2"))).toEqual(["Steer", "Edit", "Remove"]);
+      dock.render(host, list, steering);
+      expect(card("held-1").querySelector(".chat-queued-tag")!.textContent).toBe("On another screen. Later messages wait for it");
+      expect(actions(card("held-1"))).toEqual(["Edit", "Remove"]);
     });
 
     test("a change of delivery, paused state, or available actions re-renders the entry in place", () => {
@@ -2205,7 +2263,7 @@ describe("dialogs and elicitations reuse the question card", () => {
 
     renderer.render(host, projectionWith([{ ...elicitation, status: "resolved", outcome: { kind: "answered", answers: [["octocat"], ["No"]] } } as ConversationItem]), new Set());
     const resolved = host.querySelector('[data-chat-item-id="question:el-1"]')!;
-    expect(resolved.querySelector(".chat-request-trace")?.textContent).toBe("Answered");
+    expect(resolved.querySelector(".chat-request-trace")?.textContent).toBe("Answered: Your login: octocat · verbose: No");
     expect(resolved.querySelector(".chat-request-raw")).toBeNull();
   });
 });
@@ -2637,7 +2695,7 @@ describe("permission choices state the authority they grant", () => {
     const host = renderPending();
     const outcomes = [...host.querySelectorAll("[data-permission-outcome]")]
       .map(node => (node as HTMLElement).dataset.permissionOutcome);
-    expect(outcomes).toEqual(["approved-once", "approved-session", "rejected"]);
+    expect(outcomes).toEqual(["approved-once", "rejected", "approved-session"]);
 
     // The transported value is unchanged — only the human-facing text moved.
     const persistent = host.querySelector('[data-permission-outcome="approved-session"]') as HTMLElement;
@@ -2884,7 +2942,8 @@ describe("a request's state is visible without reading it", () => {
   test("a queued request is never described as obsolete", () => {
     const queued = stack().querySelector('[data-chat-item-id="permission:queued"]')!;
     const text = queued.textContent ?? "";
-    expect(text).toContain("Waiting its turn");
+    // Said once, by the badge.
+    expect(text.split("Waiting its turn")).toHaveLength(2);
     for (const lie of ["Superseded", "superseded", "obsolete", "Resolved"]) {
       expect(text).not.toContain(lie);
     }
@@ -2900,7 +2959,13 @@ describe("a request's state is visible without reading it", () => {
     const states = [...host.querySelectorAll("[data-request-state]")]
       .map(node => (node as HTMLElement).dataset.requestState);
     expect(states).toEqual(["queued", "needs-answer"]);
-    expect(host.querySelector('[data-chat-item-id="question:older"]')?.textContent).toContain("Waiting its turn");
+    const waiting = host.querySelector('[data-chat-item-id="question:older"]')!;
+    expect(waiting.textContent!.split("Waiting its turn")).toHaveLength(2);
+    // What it asks is readable before its turn, and nothing in it answers.
+    const asked = question.questions[0]!;
+    expect(waiting.querySelector(".chat-question-upcoming > p")!.textContent).toBe(asked.prompt);
+    expect(waiting.querySelectorAll(".chat-question-upcoming li")).toHaveLength(asked.options.length + (asked.allowFreeForm ? 1 : 0));
+    expect(waiting.querySelector("input, button, form")).toBeNull();
   });
 });
 

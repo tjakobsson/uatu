@@ -49,24 +49,24 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await expect(badge(page)).toBeHidden();
       if (viewport.touch) {
         await expect(viewingMark(page)).toBeHidden();
-        await expect(page.locator("#touch-tab-chat")).toHaveAccessibleName("Chat");
+        await expect(page.locator("#touch-tab-chat")).not.toHaveAccessibleName(/viewing/);
       }
 
       expect((await renderTool(request, "render_open", { path: "site/render.html" }, conversationId)).isError).toBeUndefined();
       await expect(badge(page)).toBeVisible();
       await expect(badge(page)).toContainText(viewport.touch ? "Agent is viewing" : "Agent is viewing this file");
       await expect(badgeWatch(page)).toBeVisible();
-      // Inside the header's meta row and heading, never widening them into
+      // Inside the header's meta row and details, never widening them into
       // the toolbar beside them.
       const meta = await page.locator(".preview-meta").boundingBox();
-      const heading = await page.locator(".preview-heading").boundingBox();
+      const details = await page.locator(".preview-details").boundingBox();
       const shownBadge = await badge(page).boundingBox();
       expect(shownBadge!.y).toBeGreaterThanOrEqual(meta!.y - 1);
       expect(shownBadge!.y + shownBadge!.height).toBeLessThanOrEqual(meta!.y + meta!.height + 1);
-      expect(shownBadge!.x + shownBadge!.width).toBeLessThanOrEqual(heading!.x + heading!.width + 1);
+      expect(shownBadge!.x + shownBadge!.width).toBeLessThanOrEqual(details!.x + details!.width + 1);
       if (viewport.touch) {
         await expect(viewingMark(page)).toBeVisible();
-        await expect(page.locator("#touch-tab-chat")).toHaveAccessibleName("Chat, agent is viewing a page");
+        await expect(page.locator("#touch-tab-chat")).toHaveAccessibleName(/^Chat\b.*, agent is viewing a page$/);
       }
       await captureScreenshot(page, testInfo, `preview-viewing-badge-${viewport.name}`);
 
@@ -117,7 +117,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await expect(badge(page)).toBeHidden();
       if (viewport.touch) {
         await expect(viewingMark(page)).toBeHidden();
-        await expect(page.locator("#touch-tab-chat")).toHaveAccessibleName("Chat");
+        await expect(page.locator("#touch-tab-chat")).not.toHaveAccessibleName(/viewing/);
       }
     });
 
@@ -149,7 +149,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
         await expect(badgeWatch(fresh)).toBeHidden();
         if (viewport.touch) {
           await expect(viewingMark(fresh)).toBeVisible();
-          await expect(fresh.locator("#touch-tab-chat")).toHaveAccessibleName("Chat, agent is viewing a page");
+          await expect(fresh.locator("#touch-tab-chat")).toHaveAccessibleName(/^Chat\b.*, agent is viewing a page$/);
           await expect(fresh.locator("html")).not.toHaveAttribute("data-active-tab", "chat");
         }
         // The page ends while this tab still has not opened Chat: the
@@ -268,7 +268,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       await expect(badge(other)).toBeHidden();
       if (viewport.touch) {
         await expect(viewingMark(other)).toBeHidden();
-        await expect(other.locator("#touch-tab-chat")).toHaveAccessibleName("Chat");
+        await expect(other.locator("#touch-tab-chat")).not.toHaveAccessibleName(/viewing/);
       }
     });
   });

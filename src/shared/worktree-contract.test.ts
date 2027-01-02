@@ -126,13 +126,13 @@ const FIXTURES: Record<string, Fixture> = {
   missing: { inventory: inventory({ checkouts: [checkout({ checkoutId: "checkout-review", workspaceId: "atlas-review", ownership: "external", branch: "review/accessibility", availability: "missing", sourceRef: undefined })] }) },
   replaced: { inventory: inventory({ checkouts: [checkout({ checkoutId: "checkout-review", workspaceId: "atlas-review", ownership: "uncertain", branch: "review/accessibility", availability: "replaced", sourceRef: undefined })] }) },
   // --- deletion blockers ---------------------------------------------------
-  dirty: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Save or discard tracked changes outside Uatu, then try again. Files and registration retained.", retry: "none" } }) },
-  untracked: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Preserve or remove untracked files outside Uatu, then try again. Files and registration retained.", retry: "none" } }) },
-  ignored: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Preserve or remove ignored files outside Uatu, then try again. Files and registration retained.", retry: "none" } }) },
-  locked: { result: failure({ kind: "delete", phase: "preflight", error: { code: "git-lock", message: "Resolve the Git lock outside Uatu, then try again. Files and registration retained.", retry: "none" } }) },
-  "in-use": { result: failure({ kind: "delete", phase: "preflight", error: { code: "external-activity", message: "External activity is using this checkout. Stop it outside Uatu, then try again.", retry: "none" } }) },
-  nested: { result: failure({ kind: "delete", phase: "preflight", error: { code: "nested-dependency", message: "Resolve the nested checkout dependency outside Uatu, then try again.", retry: "none" } }) },
-  "stop-failure": { result: failure({ kind: "delete", phase: "stopping", error: { code: "stop-failed", message: "Could not stop the Uatu session. Checkout and registration retained; no removal occurred.", retry: "retry-delete" } }) },
+  dirty: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Save or discard tracked changes outside UatuCode, then try again. Files and registration retained.", retry: "none" } }) },
+  untracked: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Preserve or remove untracked files outside UatuCode, then try again. Files and registration retained.", retry: "none" } }) },
+  ignored: { result: failure({ kind: "delete", phase: "preflight", error: { code: "local-data", message: "Preserve or remove ignored files outside UatuCode, then try again. Files and registration retained.", retry: "none" } }) },
+  locked: { result: failure({ kind: "delete", phase: "preflight", error: { code: "git-lock", message: "Resolve the Git lock outside UatuCode, then try again. Files and registration retained.", retry: "none" } }) },
+  "in-use": { result: failure({ kind: "delete", phase: "preflight", error: { code: "external-activity", message: "External activity is using this checkout. Stop it outside UatuCode, then try again.", retry: "none" } }) },
+  nested: { result: failure({ kind: "delete", phase: "preflight", error: { code: "nested-dependency", message: "Resolve the nested checkout dependency outside UatuCode, then try again.", retry: "none" } }) },
+  "stop-failure": { result: failure({ kind: "delete", phase: "stopping", error: { code: "stop-failed", message: "Could not stop the UatuCode session. Checkout and registration retained; no removal occurred.", retry: "retry-delete" } }) },
 };
 
 describe("worktree contract fixtures", () => {
@@ -185,7 +185,7 @@ describe("worktree contract fixtures", () => {
 });
 
 describe("deletion is gated on verified ownership alone", () => {
-  test("only verified Uatu-created present checkouts may be deleted", () => {
+  test("only verified UatuCode-created present checkouts may be deleted", () => {
     const cases: [string, unknown, boolean][] = [
       ["owned and present", checkout(), true],
       ["the main checkout", checkout({ checkoutId: "checkout-main", workspaceId: "atlas", parentWorkspaceId: undefined, path: "/atlas", main: true, ownership: "main", sourceRef: undefined }), false],

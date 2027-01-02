@@ -64,14 +64,15 @@ export type WorktreeDialogSource = {
 
 /** One item of openWorktreeMenu's menu: `id` keys it across setItems
  *  (default: its label), `danger` colours it, `choose` runs once the menu has
- *  closed. */
-export type WorktreeMenuItem = { id?: string; label: string; danger?: boolean; choose: () => void };
+ *  closed. `divided` draws a line above it, and `unavailable` says why it
+ *  cannot be chosen now: it is listed, and does nothing. */
+export type WorktreeMenuItem = { id?: string; label: string; danger?: boolean; divided?: boolean; unavailable?: string; choose: () => void };
 
 export type WorktreeDialogOptions = {
   /** `/api/hub/state`'s `worktreeApi` — the published family's base path. */
   api: string;
   source: WorktreeDialogSource;
-  /** `discover` is the fork menu's "Register worktree…" view: the compact
+  /** `discover` is the fork menu's "Add existing worktree" view: the compact
    *  list of checkouts Git lists for this repository that Uatu has NOT
    *  registered. There is no general inventory view — every registered
    *  checkout is managed from the switcher's and the dashboard's own rows. */
@@ -139,7 +140,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   branches: ReturnType<typeof createWorktreeBranchRules>,
   parsers: typeof worktreeParsers,
 ) {
-  const { WORKTREE_BRANCH_NAME_MAX_LENGTH, validWorktreeBranch, initialWorktreeBase, localTrackingBranch } = branches;
+  const { WORKTREE_BRANCH_NAME_MAX_LENGTH, worktreeBranchProblem, validWorktreeBranch, initialWorktreeBase, localTrackingBranch, worktreeDestinationCandidates } = branches;
   async function readResponse<T>(response: Response, parse: (value: unknown) => T): Promise<T> {
     if (!response.ok) throw new Error("Request failed. Nothing was retried automatically.");
     try { return parse(await response.json()); }
@@ -152,7 +153,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  can only produce that refusal. A remote ref whose derived local
    *  tracking name already exists locally is excluded for the same reason:
    *  the existing rule makes that a conflict, never a reset, so this dialog
-   *  could never create it either. "New branch / worktree" is deliberately
+   *  could never create it either. "From a new branch" is deliberately
    *  unaffected — a checked-out base is perfectly valid to branch FROM. */
   function worktreeExistingRefs(
     rows: { branch?: string }[],
@@ -174,7 +175,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   /** F11 (2026-09-19 live test): the fork glyph — a long sideways trunk
    *  with a branch curving off it — that the dashboard's fork controls draw
    *  (hub/pages.ts reads it by this plain name off `window` from its inlined
-   *  copy of this module). The switcher's `+ New` is a text control and
+   *  copy of this module). The switcher's `+ New worktree` is a text control and
    *  does not use it. */
   const worktreeForkIcon = '<svg viewBox="0 0 32 20" width="30" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="6" r="2.4"/><circle cx="28" cy="6" r="2.4"/><circle cx="28" cy="15" r="2.4"/><path d="M6.4 6h19.2M6.4 6.8c7 1.5 8 8.2 15 8.2h4.2"/></svg>';
 
@@ -187,15 +188,14 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   // the same because it IS the same stylesheet, now shipped with the client.
   function worktreeDialogStyle(): string {
     return `<style>
-.wt-content{line-height:1.5}
-.wt-branches{max-height:264px;overflow:auto;border:1px solid var(--border-soft);border-radius:8px}.wt-branch{display:flex;gap:8px;align-items:center;padding:10px 12px;min-height:44px;cursor:pointer}.wt-branch span:first-child{flex:1;overflow-wrap:anywhere}.wt-branch small{font-size:11px;border:1px solid var(--border-medium);padding:1px 5px;border-radius:4px;color:var(--text-subtle)}.wt-branch[data-active]{background:var(--surface-hover,#8882)}.wt-branch[aria-selected=true]{box-shadow:inset 3px 0 var(--accent);color:var(--accent)}.wt-branch[aria-selected=true]:after{content:'✓'}.wt-creation .wt-actions{justify-content:flex-end;margin:0}.wt-creation h2{margin-bottom:16px}
-.wt-content *{box-sizing:border-box}.wt-heading{margin:0 0 .4rem;font-size:1.35rem}.wt-lead,.wt-muted{color:var(--text-subtle)}.wt-muted{font-size:.85rem;overflow-wrap:anywhere}
-.wt-toolbar,.wt-actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;margin:.9rem 0}.wt-card{padding:1rem;border:1px solid var(--border-soft);border-radius:8px;margin:8px 0}.wt-card h3{margin:0;font-size:1rem;overflow-wrap:anywhere}.wt-card-top{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}.wt-path{font: .8rem var(--mono-font-family);overflow-wrap:anywhere}
-.wt-card-path{font: .8rem var(--mono-font-family);color:var(--text-subtle);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.wt-content{line-height:1.5;font-size:calc(var(--dialog-text-size,.88rem)*var(--wt-scale))}.wt-content p{margin:.4rem 0}.wt-form>p{margin:0}.wt-combo{position:relative;display:block}.wt-combo svg{position:absolute;right:.6rem;top:50%;translate:0 -50%;pointer-events:none;color:var(--text-subtle)}.wt-form .wt-combo input{padding-right:2rem;text-overflow:ellipsis}
+.wt-branches{max-height:264px;overflow:auto;border:1px solid var(--border-soft);border-radius:8px}.wt-branch{display:flex;gap:8px;align-items:center;padding:10px 12px;min-height:var(--touch-target,44px);cursor:pointer}.wt-branch span:first-child{flex:1;overflow-wrap:anywhere}.wt-branch small{font-size:var(--touch-label,11px);border:1px solid var(--border-medium);padding:1px 5px;border-radius:4px;color:var(--text-subtle)}.wt-branch[data-active]{background:var(--surface-hover,#8882)}.wt-branch[aria-selected=true]{box-shadow:inset 3px 0 var(--accent);color:var(--accent)}.wt-branch[aria-selected=true]:after{content:'✓'}.wt-creation h2{margin-bottom:.75rem}
+.wt-content *{box-sizing:border-box}.wt-heading{margin:0 0 .4rem;font-size:calc(var(--dialog-title-size,1rem)*var(--wt-scale));font-weight:600;line-height:1.4;overflow-wrap:anywhere}.wt-lead,.wt-muted{color:var(--text-subtle)}.wt-muted{font-size:calc(.85rem*var(--wt-scale));overflow-wrap:anywhere}.wt-content .wt-invalid{color:var(--danger);margin:-.6rem 0 0}
+.wt-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:flex-end;margin:1rem 0 0}.wt-form .wt-actions{margin:.25rem 0 0}.wt-card .wt-actions,.wt-notice .wt-actions{justify-content:flex-start;margin-top:.6rem}.wt-card{padding:1rem;border:1px solid var(--border-soft);border-radius:8px;margin:8px 0}.wt-card h3{margin:0;font-size:calc(.9rem*var(--wt-scale));overflow-wrap:anywhere}.wt-card-top{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}.wt-path{font:calc(.8rem*var(--wt-scale)) var(--mono-font-family);overflow-wrap:anywhere}
+.wt-card-path{font:calc(.8rem*var(--wt-scale)) var(--mono-font-family);color:var(--text-subtle);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .wt-form p{overflow-wrap:anywhere}
-.wt-button,.wt-content button{display:inline-flex;align-items:center;min-height:40px;border:1px solid var(--border-medium);border-radius:6px;padding:.45rem .7rem;background:transparent;color:inherit;text-decoration:none;font:inherit}.wt-button.primary,.wt-content button.primary{background:var(--accent);color:white}.wt-content button:disabled{opacity:.5;cursor:wait}.wt-content .danger{border-color:var(--danger);color:var(--danger)}
-.wt-notice{padding:1rem;border:1px solid var(--accent);border-radius:8px;margin:1rem 0;overflow-wrap:anywhere}.wt-notice.error{border-color:var(--danger)}.wt-grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}.wt-form{display:grid;gap:1rem}.wt-form label{display:grid;gap:.35rem;font-weight:600;font-size:.9rem}.wt-form label.check{display:flex;align-items:start;font-weight:400}.wt-form input:not([type=checkbox]),.wt-form select{width:100%;min-width:0;background:var(--surface,#fff);color:inherit;border:1px solid var(--border-medium);border-radius:5px;padding:.55rem}.wt-form fieldset{border:1px solid var(--border-soft);border-radius:6px;min-width:0}.wt-form legend{font-weight:600}.wt-summary{display:grid;grid-template-columns:8rem 1fr;gap:.55rem}.wt-summary dd{margin:0;overflow-wrap:anywhere}.wt-summary dt{color:var(--text-subtle)}.wt-content :focus-visible{outline:2px solid var(--accent);outline-offset:3px}.wt-content [hidden]{display:none!important}
-@media(max-width:600px){.wt-grid{grid-template-columns:1fr}.wt-content button,.wt-button{min-height:44px}.wt-summary{grid-template-columns:1fr;gap:.2rem}.wt-summary dd{margin-bottom:.7rem}}
+.wt-button,.wt-content button{display:inline-flex;align-items:center;justify-content:center;min-height:var(--dialog-button-height,2.25rem);border:1px solid var(--border-medium);border-radius:.375rem;padding:.3rem .85rem;background:var(--surface,transparent);color:inherit;text-decoration:none;font:inherit;font-size:calc(.85rem*var(--wt-scale));font-weight:600}.wt-button.primary,.wt-content button.primary{background:light-dark(#0969da,#1f6feb);border-color:light-dark(#0969da,#1f6feb);color:white}.wt-content button:disabled{opacity:.5;cursor:wait}.wt-content button.danger{background:light-dark(#d1242f,#da3633);border-color:light-dark(#d1242f,#da3633);color:white}.wt-content button.danger:hover{background:light-dark(#b91c25,#b62324)}
+.wt-notice{padding:.75rem;border:1px solid var(--accent);border-radius:.375rem;margin:.75rem 0;overflow-wrap:anywhere}.wt-notice.error{border-color:var(--danger)}.wt-form{display:grid;gap:.75rem}.wt-form label{display:grid;gap:.35rem;font-weight:600;font-size:calc(.9rem*var(--wt-scale))}.wt-form label.check{display:flex;align-items:start;font-weight:400}.wt-form input:not([type=checkbox]),.wt-form select{width:100%;min-width:0;min-height:var(--dialog-button-height,2.25rem);background:var(--surface,#fff);color:inherit;border:1px solid var(--border-medium);border-radius:5px;padding:.55rem;font-weight:400}.wt-content :focus-visible{outline:var(--focus-ring,2px solid var(--accent));outline-offset:2px}.wt-content [hidden]{display:none!important}
 </style>`;
   }
 
@@ -338,16 +338,16 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   function worktreeRowPrimary(row: WorktreeDialogRow): string {
     const h = worktreeEscape;
     if (row.availability) {
-      return `<p role="alert">${h(worktreeRowState(row))}. Restore the original checkout externally, then retry refresh. Nothing will be recreated.</p>`
+      return `<p role="alert">${h(worktreeRowState(row))}. Restore the original folder outside UatuCode, then retry refresh. Nothing will be recreated.</p>`
         + `<button data-action="refresh">Retry refresh</button>`;
     }
     if (!row.registered) {
-      return `<button class="primary" data-action="view" data-view="register" data-id="${h(row.id)}">${row.ownership === "uatu" ? "Retry registration" : "Register workspace"}</button>`;
+      return `<button class="primary" data-action="view" data-view="register" data-id="${h(row.id)}">${row.ownership === "uatu" ? "Try adding again" : "Add worktree"}</button>`;
     }
     if (row.running) {
       return `<a class="wt-button primary" href="/s/${encodeURIComponent(row.id)}/" data-opening>Open</a>`;
     }
-    return `<button class="primary" data-action="start" data-id="${h(row.id)}">Start</button>`;
+    return `<button class="primary" data-action="start" data-id="${h(row.id)}">Start and open</button>`;
   }
 
   /** The whole view as markup. Pure over the model, so every unit test drives
@@ -369,16 +369,16 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     const pending = '<p role="status">Loading worktree inventory…</p>';
     // A compact view's loading state keeps Cancel reachable and names what it
     // is waiting for, rather than leaving the user with nothing clickable.
-    const pendingWith = (text: string) => `<p role="status">${h(text)}</p><div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`;
+    const pendingWith = (text: string) => `<p role="status">${h(text)}</p><div class="wt-actions">${cancel}</div>`;
     // The inventory read (or, for delete, its own preflight) can fail after a
     // compact view has already committed to a specific checkout. When that
     // leaves no matching row, the form must never render silently disabled —
     // it must not render at all, replaced by the actionable reason.
     const notFound = (fallback: string) =>
-      `<p role="alert" tabindex="-1">${h(m.message ?? fallback)}</p><div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`;
+      `<p role="alert" tabindex="-1">${h(m.message ?? fallback)}</p><div class="wt-actions">${cancel}</div>`;
     let body = "";
     if (m.view === "discover") {
-      // "Register worktree…": ONLY the checkouts Git lists for this
+      // "Add existing worktree": ONLY the checkouts Git lists for this
       // repository that Uatu has not registered — a tree created outside
       // Uatu, or a Uatu-created checkout whose registration did not
       // complete. Everything already registered is managed from the rows
@@ -387,14 +387,14 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // the row's menu in the switcher), so there is no
       // general inventory view, no Refresh/Create toolbar and no main row.
       const unregistered = m.rows.filter(row => !row.registered && !row.main);
-      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Register worktree</h2>`
-        + `<p class="wt-lead">Worktrees of <strong>${h(m.source.name)}</strong> that Git lists and Uatu has not registered. Registering never moves files, transfers cleanup ownership or copies conversations.</p>`;
+      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Add existing worktree</h2>`
+        + `<p class="wt-lead">Worktrees of <strong>${h(m.source.name)}</strong> that Git lists and UatuCode does not have yet. Adding one leaves its files where they are.</p>`;
       body += m.loading
         ? pendingWith("Loading worktree inventory…")
         : unregistered.length === 0
-          ? `${m.error ? "" : '<p role="status">Every worktree Git lists is registered.</p>'}<div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`
+          ? `${m.error ? "" : '<p role="status">Every worktree Git lists is already in UatuCode.</p>'}<div class="wt-actions">${cancel}</div>`
           : unregistered.map(r => `<article class="wt-card" data-workspace="${h(r.id)}"><div class="wt-card-top"><h3>${h(r.branch || r.name)}</h3></div><p class="wt-muted">${h(worktreeProvenanceLabel(r))}</p><p class="wt-card-path" title="${h(r.path)}">${h(r.path)}</p><div class="wt-actions">${worktreeRowPrimary(r)}</div></article>`).join("")
-            + `<div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`;
+            + `<div class="wt-actions">${cancel}</div>`;
       body += `</section>`;
     } else if (m.view === "create") {
       const draft = m.draft ?? {};
@@ -414,26 +414,27 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // what the user chose, including an explicitly cleared choice.
       const selection = draft.selection ?? (m.draft || existing ? "" : initialWorktreeBase([...m.refs.local], [...m.refs.remote]));
       const query = draft.query ?? branches.find(({ ref, kind }) => `${kind}:${ref}` === selection)?.ref ?? "";
-      const heading = `${existing ? "Existing branch" : "New branch / worktree"} · ${m.source.name}`;
-      const name = existing ? "" : `<label>Name<input name="branch" value="${h(draft.branch ?? "")}" required></label>`
-        // W2: a name over the shared 64-character ceiling is refused before
-        // Git ever runs. updateWorktreeCreate() keeps this in sync with the
-        // input as the user types; it starts hidden because an untouched
-        // field is never too long.
-        + `<p class="wt-muted" data-branch-name-hint role="status" hidden></p>`;
+      const heading = `New worktree in ${m.source.name}`;
+      const name = existing ? "" : `<label>New branch name<input name="branch" value="${h(draft.branch ?? "")}" required></label>`
+        // updateWorktreeCreate() keeps this in sync with the input as the
+        // user types; it starts hidden.
+        + `<p class="wt-muted wt-invalid" data-branch-name-hint role="status" hidden></p>`;
       const options = branches.map(({ ref, kind }, index) =>
         `<div id="wt-branch-${index}" class="wt-branch" role="option" aria-selected="${selection === `${kind}:${ref}`}" data-value="${h(`${kind}:${ref}`)}" data-search="${h(ref)}"><span>${h(ref)}</span><small>${kind === "remote" ? "Remote" : "Local"}</small></div>`).join("");
       const field = `<input type="hidden" name="selection" value="${h(selection)}">`
-        + `<div style="display:flex;gap:8px;align-items:end"><label style="flex:1;min-width:0">${existing ? "Branch" : "Create from"}<input name="query" value="${h(query)}" data-branch-search role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="wt-branch-list" placeholder="Search branches…" autocomplete="off"></label>`
-        + `<button type="button" data-fetch aria-label="Fetch remote branches" title="Fetch remote branches" style="padding:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/></svg></button></div>`
+        + `<div style="display:flex;gap:8px;align-items:end"><label style="flex:1;min-width:0">${existing ? "Existing branch" : "Create from"}<span class="wt-combo"><input name="query" value="${h(query)}" data-branch-search role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="wt-branch-list" placeholder="Search branches…" autocomplete="off"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m2.5 4.5 3.5 3.5 3.5-3.5"/></svg></span></label>`
+        + `<button type="button" data-fetch aria-label="Fetch remote branches" title="Fetch remote branches" style="padding:8px;min-width:var(--dialog-button-height)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/></svg></button></div>`
         + `<div id="wt-branch-list" class="wt-branches" role="listbox" aria-label="Branches">${options}<p data-branch-empty class="wt-muted" role="status"${noneOffered ? "" : " hidden"} style="padding:12px">${noneOffered ? "Every branch is already checked out. Create a new branch instead." : "No matching branches"}</p></div>`
         // W11: "Existing branch" silently commits mode:"remote-tracking" for a
         // remote selection. bindWorktreeBranches() fills this in, and keeps it
         // in sync, whenever the committed selection is a remote ref — using
         // the exact same derivation the Hub uses server-side.
-        + (existing ? `<p class="wt-muted" data-remote-hint hidden></p>` : "");
+        + (existing ? `<p class="wt-muted" data-remote-hint hidden></p>` : "")
+        // Where the files will be, before they are written: filled in by
+        // updateWorktreeCreate() with the Hub's own rule.
+        + (m.source.path ? `<p id="wt-destination" class="wt-muted" data-destination data-main="${h(m.source.path)}" data-taken="${h(JSON.stringify(m.rows.map(row => row.path)))}"></p>` : "");
       body = `<section class="wt-creation" data-creation><h2 class="wt-heading" tabindex="-1" style="overflow-wrap:anywhere">${h(heading)}</h2>`
-        + (m.loading ? pending : `<form class="wt-form" data-operation="create" data-pending="Creating…">${name}${field}<div class="wt-actions">${cancel}<button class="primary" data-create disabled>Create</button></div></form>`)
+        + (m.loading ? pending : `<form class="wt-form" data-operation="create" data-pending="Creating…">${name}${field}<div class="wt-actions">${cancel}<button class="primary" data-create disabled>Create worktree</button></div></form>`)
         + `</section>`;
     } else if (m.view === "delete") {
       const running = m.requiresStop === true;
@@ -459,15 +460,14 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         + `</ul></div><label class="check"><input type="checkbox" name="acknowledge" required>Permanently delete these files with the worktree.</label>`;
       body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Delete worktree?</h2>${identity}`
         + (m.loading ? pendingWith("Checking worktree…") : m.blocked
-          ? `<p role="alert" tabindex="-1">${h(m.message ?? "Only a verified Uatu-created checkout can be deleted. Restore or verify it outside Uatu.")}</p><div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`
-          : `<form class="wt-form" data-operation="delete" data-pending="Rechecking worktree safety…" novalidate><p>${running ? "Its Uatu terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept." : "The worktree’s files will be removed. The Git branch will be kept."}</p>${warning}${notice}<div class="wt-actions" style="justify-content:flex-end">${cancel}<button class="danger">${running ? "Stop and delete" : "Delete"}</button></div></form>`)
+          ? `<p role="alert" tabindex="-1">${h(m.message ?? "Only a verified UatuCode-created checkout can be deleted. Restore or verify it outside UatuCode.")}</p><div class="wt-actions">${cancel}</div>`
+          : `<form class="wt-form" data-operation="delete" data-pending="Rechecking worktree safety…" novalidate><p>${running ? "Its UatuCode terminal and agent sessions will stop, then the worktree’s files will be removed. The Git branch will be kept." : "The worktree’s files will be removed. The Git branch will be kept."}</p>${warning}${notice}<div class="wt-actions">${cancel}<button class="danger">${running ? "Stop and delete" : "Delete worktree"}</button></div></form>`)
         + `</section>`;
     } else if (m.view === "register") {
       const retry = m.selected?.ownership === "uatu";
-      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Register workspace</h2>${identity}`
+      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Add existing worktree</h2>${identity}`
         + (m.loading ? pendingWith("Loading checkout…") : !m.selected ? notFound("That workspace could not be found. Close and try again.")
-          : `<aside class="wt-notice">Credentials and shared workspace configuration are managed only on <strong>${h(m.source.name)}</strong> and inherited live. Parent updates apply to every child; no child overrides. Authentication: ${h(m.source.authentication ?? "none")}; signing: ${h(m.source.signing ?? "none")}; configuration: default. Files, preview selections, terminals, conversations and personal/device preferences remain separate. Manage them from the parent's Configure on the Hub dashboard.</aside>`
-        + `<form class="wt-form" data-operation="register" data-pending="Verifying the same checkout → registering workspace…"><p>Register as ${h(m.selected?.branch ?? "")} at its existing path. Registration does not move files, transfer cleanup ownership or copy conversations.</p><label class="check"><input type="checkbox" name="start">Start after registration</label><div class="wt-actions">${cancel}<button class="primary">${retry ? "Retry registration" : "Register workspace"}</button></div></form>`)
+          : `<form class="wt-form" data-operation="register" data-pending="Checking and adding the worktree…"><p>UatuCode adds ${h(m.selected.branch || "it")} where it is: its files do not move and no conversations are copied. It uses the credentials assigned to <strong>${h(m.source.name)}</strong> in Settings (authentication: ${h(m.source.authentication ?? "none")}; signing: ${h(m.source.signing ?? "none")}) and keeps its own terminals and conversations.</p><label class="check"><input type="checkbox" name="start">Start it once added</label><div class="wt-actions">${cancel}<button class="primary">${retry ? "Try adding again" : "Add worktree"}</button></div></form>`)
         + `</section>`;
     } else if (m.view === "forget") {
       // One statement of what is true on disk, in the body: an unreadable
@@ -478,25 +478,25 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // ("Missing checkout" / "Missing folder"): the Hub's reason cannot say
       // whether a folder that is gone held a repository. A listed row is a
       // checkout by definition. Removal stops a running workspace first.
-      const removal = "Stop this workspace and remove Hub registration, assignments and personal state.";
+      const removal = "This stops the workspace and removes it from UatuCode, together with its credential assignments and your saved view of it.";
       const gone = m.selected?.availability === "missing"
         ? `This ${m.unreadable !== undefined && m.checkout !== true ? "workspace" : "checkout"}'s folder is already gone.`
         : undefined;
       const consequence = gone !== undefined
-        ? `${gone} ${removal} <strong>Uatu changes nothing on disk.</strong>`
+        ? `${gone} ${removal} <strong>Nothing on disk is changed.</strong>`
         : m.unreadable !== undefined
           ? `${h(m.unreadable)} ${removal} <strong>No files are changed.</strong>`
-          : `${removal} <strong>Checkout, branch, files and creation provenance remain.</strong>`;
+          : `${removal} <strong>Your files and branch stay on disk.</strong>`;
       const dependents = m.dependents ?? 0;
       // The Hub refuses to remove a main workspace while worktrees inherit
       // its settings; say so before offering a confirmation it would refuse.
       const blocker = dependents === 1
-        ? "This repository still has 1 worktree registered in Uatu. Remove it from Uatu first; it inherits this repository's settings."
-        : `This repository still has ${dependents} worktrees registered in Uatu. Remove them from Uatu first; they inherit this repository's settings.`;
-      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Remove from Uatu</h2>${identity}`
+        ? "This repository still has 1 worktree registered in UatuCode. Remove it from UatuCode first; it inherits this repository's settings."
+        : `This repository still has ${dependents} worktrees registered in UatuCode. Remove them from UatuCode first; they inherit this repository's settings.`;
+      body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Remove from UatuCode</h2>${identity}`
         + (m.loading ? pendingWith("Loading checkout…") : !m.selected ? notFound("That workspace could not be found. Close and try again.")
-          : dependents > 0 ? `<p role="alert" tabindex="-1">${h(blocker)}</p><div class="wt-actions" style="justify-content:flex-end">${cancel}</div>`
-          : `<form class="wt-form" data-operation="forget" data-pending="Stopping workspace → removing Hub registration only…"><p>${consequence}</p><label class="check"><input type="checkbox" name="confirm" required>Stop Uatu activity and remove only the Hub registration.</label>${notice}<div class="wt-actions" style="justify-content:flex-end"><button type="button" data-cancel>Keep registration</button><button class="danger">Remove from Uatu</button></div></form>`)
+          : dependents > 0 ? `<p role="alert" tabindex="-1">${h(blocker)}</p><div class="wt-actions">${cancel}</div>`
+          : `<form class="wt-form" data-operation="forget" data-pending="Stopping and removing the workspace…"><p>${consequence}</p>${notice}<div class="wt-actions">${cancel}<button>Remove from UatuCode</button></div></form>`)
         + `</section>`;
     } else {
       body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Open worktree</h2>${identity}`
@@ -515,13 +515,25 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     if (!button) return;
     const name = root.querySelector<HTMLInputElement>('[name="branch"]');
     const selection = root.querySelector<HTMLInputElement>('[name="selection"]');
-    // W2: the one invalid-name reason worth naming inline — the others
-    // (option-like, traversal, …) are refused just as silently as before.
+    // Why Create is disabled, said as soon as the typed name is unusable. An
+    // untouched field says nothing.
     const hint = root.querySelector<HTMLElement>('[data-branch-name-hint]');
     if (hint) {
-      const tooLong = Boolean(name) && [...name!.value].length > WORKTREE_BRANCH_NAME_MAX_LENGTH;
-      hint.hidden = !tooLong;
-      hint.textContent = tooLong ? `Branch names are limited to ${WORKTREE_BRANCH_NAME_MAX_LENGTH} characters in Uatu.` : "";
+      const problem = name?.value ? worktreeBranchProblem(name.value) : null;
+      hint.hidden = !problem;
+      hint.textContent = problem ?? "";
+    }
+    const destination = root.querySelector<HTMLElement>("[data-destination]");
+    if (destination) {
+      // The branch to check out: the new name, or the one an existing choice
+      // stands for. Until there is one, the folder all of them go in.
+      const ref = selection?.value.slice(selection.value.indexOf(":") + 1) ?? "";
+      const branch = name ? name.value : selection?.value.startsWith("remote:") ? localTrackingBranch(ref) : ref;
+      const [preferred, fallback] = worktreeDestinationCandidates(destination.dataset.main!, branch);
+      const taken = JSON.parse(destination.dataset.taken!) as string[];
+      const text = validWorktreeBranch(branch) ? `Creates ${taken.includes(preferred) ? fallback : preferred}`
+        : `Creates a folder in ${preferred.replace(/[/\\][^/\\]*$/, "")}`;
+      if (destination.textContent !== text) destination.textContent = text;
     }
     button.disabled = Boolean((root as Element).hasAttribute?.("data-operation-busy") || root.querySelector('[data-operation-busy]')) || !selection?.value || Boolean(name && !validWorktreeBranch(name.value));
   }
@@ -588,7 +600,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     input.addEventListener("input", () => {
       selected.value = "";
       options.forEach(option => option.setAttribute("aria-selected", "false"));
-      submit.disabled = true;
+      updateWorktreeCreate(root);
       updateRemoteHint();
       filter();
     });
@@ -621,6 +633,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     // nothing. `click` stays for mouse, keyboard-synthesized clicks and DOM
     // stubs with no pointer events; choosing twice is idempotent.
     let pressed: HTMLElement | null = null;
+    let picked: HTMLElement | null = null;
     options.forEach(option => {
       option.addEventListener("pointerdown", event => { pressed = option; keepFocus(event as PointerEvent); });
       option.addEventListener("pointercancel", () => { pressed = null; });
@@ -630,14 +643,30 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         // Refocusing on touch would reopen the on-screen keyboard over the
         // dialog the user has just finished with.
         if ((event as PointerEvent).pointerType === "mouse") input.focus();
+        else { picked = option; input.blur(); }
         choose(option);
+      });
+      // The list has folded by now and the footer has moved up under the
+      // finger, so the tap's own click would press Cancel. The branch is
+      // already chosen: end the gesture here.
+      option.addEventListener("touchend", event => {
+        if (picked === option && event.cancelable) event.preventDefault();
+        picked = null;
       });
       option.addEventListener("click", () => { input.focus(); choose(option); });
     });
     root.querySelectorAll<HTMLElement>(".wt-actions button").forEach(button => {
-      button.addEventListener("pointerdown", keepFocus as EventListener);
+      button.addEventListener("pointerdown", event => keepFocus(event as PointerEvent));
+      for (const end of ["click", "pointercancel"]) button.addEventListener(end, () => { pressingFooter = false; });
     });
-    input.addEventListener("blur", () => expand(false));
+    // A touch moves the focus just before its click. Folding the list then
+    // would lift the footer out from under the finger and lose the tap.
+    let pressingFooter = false;
+    // A press released elsewhere has no click: it is over with the next press or key.
+    const view = input.closest("section") ?? root;
+    view.addEventListener("pointerdown", event => { pressingFooter = (event.target as Element).closest(".wt-actions button") !== null; });
+    view.addEventListener("keydown", () => { pressingFooter = false; }, true);
+    input.addEventListener("blur", () => { if (!pressingFooter) expand(false); });
     const initial = options.find(option => option.dataset.value === selected.value);
     if (initial) choose(initial);
     else { selected.value = ""; filter(); }
@@ -646,10 +675,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** The one committed-operation confirmation: `Created <branch>`, a
-   *  deletion, a removal. It sits at the TOP of the viewport, under the
-   *  desktop WebView's titlebar inset and above the app header, centered —
-   *  where the user is already looking after a dialog closes there, rather
-   *  than at the bottom edge a phone's own chrome competes with. Its colour
+   *  deletion, a removal. It sits at the bottom, clear of navigation: the
+   *  Hub's logo, links and Back are at the top, and a touch workspace's tab
+   *  bar is below it. Its colour
    *  is the app's success palette (`--success` for the border and
    *  `--success-soft` for the tint behind it, both defined by both
    *  stylesheets: src/styles.css for the SPA and SHARED_STYLE for the Hub's
@@ -657,31 +685,44 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  scheme, and never dependent on a `color-mix()` of a `light-dark()`
    *  token, which does not follow the used color scheme in every engine.
    *  Same content,
-   *  same Open/Dismiss buttons, same role=status in both surfaces, because
+   *  same open/Dismiss buttons, same role=status in both surfaces, because
    *  both run THIS function. */
-  function showWorktreeConfirmation(message: string, open?: (button: HTMLButtonElement) => void): void {
+  function showWorktreeConfirmation(message: string, open?: (button: HTMLButtonElement) => void, openLabel = "Start and open"): void {
     document.querySelector("[data-worktree-confirmation]")?.remove();
     const notice = document.createElement("div");
     notice.dataset.worktreeConfirmation = "";
     notice.dataset.tone = "success";
     notice.setAttribute("role", "status");
-    // Below the top inset and centred between the side insets. Both
-    // stylesheets define --usable-*.
-    notice.style.cssText = "position:fixed;z-index:2100;top:calc(16px + var(--titlebar-inset,0px) + var(--usable-top,0px));left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2);transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px - var(--usable-left,0px) - var(--usable-right,0px));display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:14px/20px system-ui";
+    // At the bottom, clear of the way back and the navigation at the top of
+    // either page, and centred between the side insets. Both stylesheets
+    // define --usable-*; the workspace's touch layout says in --toast-bottom
+    // what its tab bar and composer take.
+    notice.style.cssText = "position:fixed;z-index:2100;bottom:calc(16px + var(--toast-bottom,var(--usable-bottom,0px)));left:calc(50% + (var(--usable-left,0px) - var(--usable-right,0px)) / 2);transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px - var(--usable-left,0px) - var(--usable-right,0px));display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--success,#2da44e);border-radius:8px;background:var(--success-soft,#dafbe1);color:var(--text-strong,#1f2328);box-shadow:0 4px 24px #0003;font:calc(14px / var(--rest-scale,1))/1.43 system-ui";
     const check = document.createElement("span");
     check.textContent = "\u2713";
     check.setAttribute("aria-hidden", "true");
     check.style.cssText = "flex-shrink:0;font-weight:700;color:var(--success-strong,var(--success,#1a7f37))";
     notice.append(check);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let held = false;
     const label = document.createElement("span"); label.textContent = message; label.style.cssText = "min-width:0;overflow-wrap:anywhere"; notice.append(label);
-    if (open) { const button = document.createElement("button"); button.type = "button"; button.textContent = "Open"; button.style.cssText = "flex-shrink:0;min-width:44px;min-height:44px;padding:8px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:600;text-decoration:underline"; button.onclick = () => open(button); notice.append(button); }
-    const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.textContent = "\u00d7"; dismiss.setAttribute("aria-label", "Dismiss confirmation"); dismiss.style.cssText = "flex-shrink:0;min-width:44px;min-height:44px;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer"; dismiss.onclick = () => notice.remove(); notice.append(dismiss);
+    if (open) { const button = document.createElement("button"); button.type = "button"; button.textContent = openLabel; button.style.cssText = "flex-shrink:0;min-width:var(--touch-target,44px);min-height:var(--touch-target,44px);padding:8px;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:600;text-decoration:underline"; button.onclick = () => { held = true; clearTimeout(timer); open(button); }; notice.append(button); }
+    const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.textContent = "\u00d7"; dismiss.setAttribute("aria-label", "Dismiss confirmation"); dismiss.style.cssText = "flex-shrink:0;min-width:var(--touch-target,44px);min-height:var(--touch-target,44px);border:0;background:transparent;color:inherit;font:inherit;cursor:pointer"; dismiss.onclick = () => notice.remove(); notice.append(dismiss);
     document.body.append(notice);
+    // It leaves on its own, but never from under a pointer or keyboard focus,
+    // nor while Open is at work or reporting why it failed.
+    const linger = () => { clearTimeout(timer); if (!held) timer = setTimeout(() => notice.remove(), 8000); };
+    const stay = () => clearTimeout(timer);
+    notice.addEventListener("pointerenter", stay);
+    notice.addEventListener("focusin", stay);
+    notice.addEventListener("pointerleave", () => { if (!notice.contains(document.activeElement)) linger(); });
+    notice.addEventListener("focusout", event => { if (!notice.contains(event.relatedTarget as Node | null)) linger(); });
+    linger();
   }
 
   /** The three-item creation/discovery menu a main checkout's fork control
    *  opens. Nothing is mutated here; each item only opens the dialog in its
-   *  view/mode — "Register worktree…" is the one entry point, from both the
+   *  view/mode — "Add existing worktree" is the one entry point, from both the
    *  switcher and the dashboard, to the checkouts Git lists that Uatu has not
    *  registered. Returns the menu, so an owner that hosts it (the
    *  switcher) can tell its own popup from the page behind; `onChoose` runs
@@ -697,12 +738,12 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     returnFocus: HTMLElement = anchor,
   ): HTMLElement {
     const items: { id: string; label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
-      { id: "create-new", label: "New branch / worktree", view: "create", mode: "new" },
-      { id: "create-existing", label: "Existing branch", view: "create", mode: "existing" },
-      { id: "discover", label: "Register worktree…", view: "discover" },
+      { id: "create-new", label: "From a new branch", view: "create", mode: "new" },
+      { id: "create-existing", label: "From an existing branch", view: "create", mode: "existing" },
+      { id: "discover", label: "Add existing worktree", view: "discover" },
     ];
     return openWorktreeMenu({
-      label: "Create worktree",
+      label: "New worktree",
       items: items.map(item => ({
         id: item.id,
         label: item.label,
@@ -738,7 +779,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", options.label);
-    menu.style.cssText = "position:fixed;z-index:2000;width:232px;padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font:14px system-ui";
+    menu.style.cssText = "position:fixed;z-index:2000;width:calc(232px / var(--rest-scale,1));padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font-size:calc(14px / var(--rest-scale,1));font-family:inherit";
     anchor.setAttribute("aria-expanded", "true");
     const controller = new AbortController();
     const restoreAnchorFocus = options.restoreFocus ?? (target => target.focus());
@@ -755,34 +796,87 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         button.addEventListener("blur", () => shown.style.background = "transparent");
       }
       button.dataset.menuItemId = itemKey(item);
-      if (button.textContent !== item.label) button.textContent = item.label;
-      button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:${button === document.activeElement ? "var(--surface-hover,#8882)" : "transparent"};color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
+      const text = item.label + (item.unavailable ?? "");
+      if (button.textContent !== text) {
+        button.textContent = item.label;
+        if (item.unavailable) {
+          const reason = document.createElement("span");
+          reason.textContent = item.unavailable;
+          reason.style.cssText = "display:block;font-size:.86em;color:var(--text-subtle)";
+          button.append(reason);
+        }
+      }
+      for (const [name, value] of [["aria-disabled", item.unavailable && "true"], ["aria-label", item.unavailable && item.label], ["aria-description", item.unavailable]] as const) {
+        if (value) button.setAttribute(name, value); else button.removeAttribute(name);
+      }
+      button.style.cssText = `display:block;text-align:left;width:100%;min-height:var(--touch-target,44px);padding:10px;border:0;border-radius:6px;background:${button === document.activeElement ? "var(--surface-hover,#8882)" : "transparent"};color:${item.unavailable ? "var(--text-subtle)" : item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:${item.unavailable ? "default" : "pointer"}`;
       button.onclick = () => {
+        if (item.unavailable) return;
         close();
         item.choose();
       };
       return button;
     };
-    for (const item of options.items) menu.append(itemButton(item));
+    // The items with their lines between them, each line kept by its item.
+    const lines = new Map<string, HTMLElement>();
+    const withLines = (items: WorktreeMenuItem[], buttons: HTMLButtonElement[]) => items.flatMap((item, index) => {
+      if (!item.divided || index === 0) return [buttons[index]!];
+      const line = lines.get(itemKey(item)) ?? document.createElement("div");
+      lines.set(itemKey(item), line);
+      line.setAttribute("role", "separator");
+      line.style.cssText = "margin:6px 4px;border-top:1px solid var(--border-soft,#8883)";
+      return [line, buttons[index]!];
+    });
+    menu.append(...withLines(options.items, options.items.map(item => itemButton(item))));
+    let fit = () => {};
     const setItems = (items: WorktreeMenuItem[]) => {
       if (!menu.isConnected) return;
       const hadFocus = menu.contains(document.activeElement);
       if (items.length === 0) { close(hadFocus); return; }
       const shown = new Map([...menu.querySelectorAll<HTMLButtonElement>("button")].map(button => [button.dataset.menuItemId ?? button.textContent ?? "", button]));
       const next = items.map(item => itemButton(item, shown.get(itemKey(item))));
-      for (const button of shown.values()) if (!next.includes(button)) button.remove();
+      const nodes = withLines(items, next);
+      for (const node of [...menu.children]) if (!nodes.includes(node as HTMLElement)) node.remove();
       // Kept items stay where they are; only new ones are placed, so the
       // focused item is never detached.
-      next.forEach((button, index) => {
+      nodes.forEach((node, index) => {
         const at = menu.children[index];
-        if (at !== button) menu.insertBefore(button, at ?? null);
+        if (at !== node) menu.insertBefore(node, at ?? null);
       });
+      fit();
       if (hadFocus && !menu.contains(document.activeElement)) next[0]!.focus();
     };
     (options.container ?? document.body).append(menu);
     const rect = anchor.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(rect.right - 232, innerWidth - 240))}px`;
-    menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.right, innerWidth - 8) - menu.offsetWidth)}px`;
+    // Under the button, clear of the home indicator too (the switcher's sheet
+    // opens it low); above it where that does not fit; beside it, or scrolling
+    // on the roomier side, where neither does. Never over the button. The
+    // stylesheet knows the insets, so whether it fits is read off the result.
+    const top = "calc(8px + var(--usable-top, 0px) + var(--titlebar-inset, 0px))";
+    const bottom = (height: number) => `calc(${innerHeight - height - 8}px - var(--usable-bottom, 0px))`;
+    const above = () => `max(${top}, ${rect.top - 4 - menu.offsetHeight}px)`;
+    let opensUp = false;
+    menu.style.top = `min(${rect.bottom + 4}px, ${bottom(menu.offsetHeight)})`;
+    if (menu.getBoundingClientRect().top < rect.bottom + 3) {
+      menu.style.top = above();
+      opensUp = menu.getBoundingClientRect().bottom <= rect.top - 3;
+      if (!opensUp && rect.left - 4 - menu.offsetWidth >= 8) {
+        menu.style.left = `${rect.left - 4 - menu.offsetWidth}px`;
+        menu.style.boxSizing = "border-box";
+        menu.style.overflowY = "auto";
+        menu.style.maxHeight = `calc(${bottom(0)} - ${top})`;
+        menu.style.top = `max(${top}, ${bottom(menu.offsetHeight)})`;
+      } else if (!opensUp) {
+        opensUp = rect.top > innerHeight - rect.bottom;
+        menu.style.boxSizing = "border-box";
+        menu.style.overflowY = "auto";
+        menu.style.maxHeight = opensUp ? `calc(${rect.top - 4}px - ${top})` : `calc(${bottom(0)} - ${rect.bottom + 4}px)`;
+        menu.style.top = opensUp ? above() : `${rect.bottom + 4}px`;
+      }
+    }
+    // A new list grows or shrinks away from the button.
+    fit = () => { if (opensUp) menu.style.top = above(); };
     options.onOpen?.(menu, setItems, close);
     menu.querySelector("button")!.focus();
     menu.addEventListener("keydown", event => {
@@ -823,9 +917,13 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     const dialog = document.createElement("dialog");
     dialog.setAttribute("aria-label", "Worktrees");
     // A modal dialog is laid out in its inset box. That box is the usable
-    // area, so the dialog starts below the top inset and is centred between
-    // the side insets.
-    dialog.style.cssText = "inset:var(--usable-top,0px) var(--usable-right,0px) var(--usable-bottom,0px) var(--usable-left,0px);width:min(420px,calc(100vw - 24px - var(--usable-left,0px) - var(--usable-right,0px)));max-height:calc(100dvh - 48px - var(--titlebar-inset,0px) - var(--usable-top,0px) - var(--usable-bottom,0px));margin:calc(24px + var(--titlebar-inset,0px)) auto 24px;padding:0;border:1px solid var(--border-medium);border-radius:12px;background:var(--surface);color:var(--text-strong);box-shadow:0 16px 64px #0004";
+    // area, so the dialog is centred between the insets, as every other
+    // dialog is (the --dialog-* tokens both stylesheets define). --wt-scale
+    // brings its rem sizes to points where the page rests below scale 1; the
+    // Hub's pages have grown rem itself and say so with --rem-scale.
+    dialog.style.cssText = "--wt-scale:var(--rem-scale,calc(1 / var(--rest-scale,1)));inset:calc(var(--usable-top,0px) + var(--titlebar-inset,0px)) var(--usable-right,0px) var(--usable-bottom,0px) var(--usable-left,0px);width:min(calc(var(--dialog-width,28rem)*var(--wt-scale)),calc(100vw - 2rem - var(--usable-left,0px) - var(--usable-right,0px)));max-height:calc(100dvh - 2rem - var(--titlebar-inset,0px) - var(--usable-top,0px) - var(--usable-bottom,0px));margin:auto;padding:0;overflow:auto;border:1px solid var(--border-medium);border-radius:var(--dialog-radius,.5rem);background:var(--surface-raised,var(--surface));color:var(--text-strong);box-shadow:var(--dialog-shadow)";
+    // Each page gives it the backdrop its other confirmations have.
+    dialog.setAttribute("data-worktree-dialog", "");
     const host = document.createElement("div");
     dialog.append(host);
     const root = host.attachShadow({ mode: "open" });
@@ -836,7 +934,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     // The page's rule that keeps a focused field from zooming iOS does not
     // reach into a shadow root, so the fields here carry their own copy
     // (shared/zoom-free-text). `--zoom-free-text` is inherited from the root.
-    root.innerHTML = `<style>:host{font:14px system-ui}main{padding:16px}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}@media (any-pointer:coarse){input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea{font-size:max(var(--zoom-free-text,16px),1em)}}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
+    root.innerHTML = `<style>:host{font-size:calc(14px / var(--rest-scale,1));font-family:inherit}main{padding:var(--dialog-padding,1.25rem)}button,input,select{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}@media (any-pointer:coarse){input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea{font-size:max(var(--zoom-free-text,16px),1em)}}a{color:inherit}button,a{cursor:pointer}[hidden]{display:none!important}</style><main></main>`;
     const main = root.querySelector("main")!;
     const close = () => dialog.close();
 
@@ -938,12 +1036,29 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       const title = main.querySelector<HTMLElement>("h2");
       if (title) dialog.setAttribute("aria-label", title.textContent!);
       bindWorktreeBranches(main);
+      place();
       // An actionable reason outranks everything. Otherwise a form view puts
       // the caret where the user types; the register list, which has no
-      // field, focuses its heading rather than its Cancel button.
+      // field, focuses its heading rather than its Cancel button. A deletion
+      // starts on Cancel, before the checkbox that agrees to a loss.
       (main.querySelector<HTMLElement>("[role=alert]")
-        ?? (view === "discover" ? title : main.querySelector<HTMLElement>('input:not([type=hidden]), [data-cancel]')))?.focus();
+        ?? (view === "discover" ? title : main.querySelector<HTMLElement>(view === "delete" ? "[data-cancel]" : "input:not([type=hidden]), [data-cancel]")))?.focus();
     }
+
+    // The branch list opens inside the dialog. Centred by its own margins the
+    // dialog would grow both ways and move the field from under a press, so
+    // its top is fixed where it is centred with the list open.
+    function place(): void {
+      const topWith = (margin: string) => { dialog.style.margin = margin; return dialog.offsetTop; };
+      const list = main.querySelector<HTMLElement>("#wt-branch-list");
+      if (!list) { dialog.style.margin = "auto"; return; }
+      const closed = list.hidden;
+      list.hidden = false;
+      const top = topWith("auto") - topWith("0px auto auto");
+      list.hidden = closed;
+      dialog.style.margin = top > 0 ? `${top}px auto auto` : "auto";
+    }
+    window.addEventListener("resize", place, { signal: controller.signal });
 
     async function request<T>(path: string, parse: (value: unknown) => T, body?: Record<string, unknown>): Promise<T> {
       let response: Response;
@@ -1080,13 +1195,15 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     }
 
     // A committed operation: the dialog closes, every open page is told, and
-    // the outcome is a small confirmation with an explicit Open — never an
+    // the outcome is a small confirmation whose button says what the row it
+    // is about says, `Start and open` or, once `started`, `Open`: never an
     // automatic switch. `removedId` names a workspace this operation
     // unregistered: if this page is showing it, the existing safe exit is a
     // navigation back to the source rather than a toast over a dead session.
-    function committed(text: string, openId?: string, removedId?: string): void {
+    function committed(text: string, openId?: string, removedId?: string, started = false): void {
+      const openLabel = started ? "Open" : "Start and open";
       close();
-      window.dispatchEvent(new Event("uatu:worktrees-changed"));
+      window.dispatchEvent(new CustomEvent("uatu:worktrees-changed", { detail: { createdId: openId } }));
       if (removedId !== undefined && location.pathname.startsWith(`/s/${encodeURIComponent(removedId)}/`)) {
         location.assign(`/s/${encodeURIComponent(source.id)}/`);
         return;
@@ -1100,7 +1217,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ sourceWorkspaceId: source.id, reference: openId, start: true }),
           });
-          if (!response.ok) throw new Error("Could not open workspace. Retry Open.");
+          if (!response.ok) throw new Error("Could not start the workspace. Try again.");
           const outcome = await readResponse(response, value => parsers.parseWorktreeEndpointResult(value, "start"));
           if (outcome.ok === true && outcome.started === true) {
             location.assign(`/s/${encodeURIComponent(openId)}/`);
@@ -1112,9 +1229,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
           openWorktreeDialog({ api, source, view: "result", id: openId, message: reason, error: true }, returnFocus);
         } catch (failure) {
           button.parentElement!.querySelector("span")!.textContent = failure instanceof Error ? failure.message : String(failure);
-          button.disabled = false; button.textContent = "Open";
+          button.disabled = false; button.textContent = openLabel;
         }
-      });
+      }, openLabel);
     }
 
     async function startWorkspace(id: string): Promise<void> {
@@ -1309,7 +1426,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         const outcome = await request(`${api}/register`, value => parsers.parseWorktreeEndpointResult(value, "register"), { reference: row.id, start });
         if (outcome.ok === true) {
           const checkout = outcome.checkout;
-          committed(checkout?.branch ? `${checkout.ownership === "uatu" ? "Created" : "Registered"} ${checkout.branch}` : "Worktree registered.", checkout?.workspaceId);
+          committed(checkout?.branch ? `${checkout.ownership === "uatu" ? "Created" : "Added"} ${checkout.branch}` : "Worktree added.", checkout?.workspaceId, undefined, outcome.started);
           return;
         }
         endBusy();
@@ -1326,18 +1443,12 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     async function submitForget(form: HTMLFormElement): Promise<void> {
       const row = model().selected;
       if (!row) return;
-      if (form.querySelector<HTMLInputElement>('[name="confirm"]')?.checked !== true) {
-        message = "Confirm to continue. Nothing changed.";
-        error = true;
-        render();
-        return;
-      }
       // Said as it was shown: a folder already gone was not "kept".
       const outcomeText = row.availability === "missing"
-        ? "Removed from Uatu. Its folder was already gone; nothing on disk was changed."
+        ? "Removed from UatuCode. Its folder was already gone; nothing on disk was changed."
         : model().unreadable !== undefined
-          ? "Removed from Uatu. No files were changed."
-          : "Removed from Uatu. Checkout, branch and files were kept.";
+          ? "Removed from UatuCode. No files were changed."
+          : "Removed from UatuCode. Your files and branch stay on disk.";
       const status = startBusy(form.dataset.pending ?? "Working…");
       try {
         const outcome = await request(`${api}/forget`, value => parsers.parseWorktreeEndpointResult(value, "forget"), { reference: row.id });

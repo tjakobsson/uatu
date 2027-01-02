@@ -48,7 +48,9 @@ describe("context meter", () => {
     meter.sync();
     expect(element.hidden).toBe(true);
     expect(element.open).toBe(false);
-    expect(document.querySelector("#chat-inline-context")?.textContent).toBe("Context not reported");
+    const inline = document.querySelector<HTMLElement>("#chat-inline-context")!;
+    expect(inline.hidden).toBe(true);
+    expect(inline.textContent).toBe("");
   });
 
   test("an agent without the capability takes the meter out, and a declaring one returns it to its place", () => {

@@ -76,14 +76,14 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile mode
   } });
 
   test("shows whole model rows at 704px and 360px heights and lets touch users scroll and select", async ({ page, request }, info) => {
-    await bootPicker(page, request, 2);
+    await bootPicker(page, request, 3);
 
     // First check browser-chrome height, then a keyboard-sized visible area.
     // Both are native viewport resizes, without CSS or viewport API mocks.
     await page.locator("#chat-configuration-trigger").tap();
     await expect(page.locator("#chat-configuration-dialog")).toBeVisible();
-    await expect(page.locator("#chat-configuration-result-status")).toHaveText("2 models");
-    await expect(page.locator(".chat-configuration-model")).toHaveCount(2);
+    await expect(page.locator("#chat-configuration-result-status")).toHaveText("3 models");
+    await expect(page.locator(".chat-configuration-model")).toHaveCount(3);
     await page.evaluate(() => document.fonts.ready);
     const roomy = await pickerGeometry(page);
     await saveEvidence(info, "picker-roomy.json", JSON.stringify(roomy, null, 2));
@@ -112,7 +112,7 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile mode
     await expect(last).toHaveAttribute("aria-pressed", "true");
     await page.locator("#chat-configuration-done").tap();
     await expect(page.locator("#chat-configuration-dialog")).toBeHidden();
-    await expect(page.locator("#chat-configuration-trigger")).toContainText("Model 2");
+    await expect(page.locator("#chat-configuration-trigger")).toContainText("Model 3");
   });
 
   test("recovers complete model rows when the visible viewport expands with the picker open", async ({ page, request }, info) => {

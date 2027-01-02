@@ -1,5 +1,5 @@
 import { ChatAdapter, type ChatAdapterOptions, type ChatEventMetrics } from "./adapter";
-import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
+import type { ChatActionContext, AutomaticBackgroundFeedback, QueueEdit, QueueEditResult } from "./types";
 import { NotificationFeed } from "./notification-feed";
 import { createAttachmentStore, type AttachmentStore, type StoredAttachment } from "./attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
@@ -71,6 +71,8 @@ export interface WorkspaceChatService {
   /** Remove a held message, or withdraw a steer from the agent (D7). */
   removeQueued(id: string, messageId: string, requestId: string): Promise<{ removed: true }>;
   discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string): Promise<{ discarded: true; outcomeUnconfirmed: true }>;
+  /** Edit a pending message where it stands in the queue. */
+  editQueued(id: string, messageId: string, requestId: string, edit: QueueEdit): Promise<QueueEditResult>;
   /** Switch a pending message between steer and queue (D7, D8). */
   changeDelivery(id: string, messageId: string, requestId: string, delivery: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback>;
   /** Send a pending message now (D8). */
@@ -295,6 +297,7 @@ export class LazyChatService implements WorkspaceChatService {
   async subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }) { return (await this.requireAdapter()).subscribe(id, options); }
   async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).prompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt); }
   async removeQueued(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).removeQueued(id, messageId, requestId); }
+  async editQueued(id: string, messageId: string, requestId: string, edit: QueueEdit) { return (await this.requireAdapter()).editQueued(id, messageId, requestId, edit); }
   async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) {
     // Local ownership outlives runtime health. Never start/rebuild an adapter
     // to discard a record only an already-existing adapter can hold.

@@ -12,7 +12,7 @@ import {
   revealRange,
 } from "./highlight";
 import type { FindEngine, FindOutcome } from "./engine";
-import { previewScrollRoot } from "../shell/preview-scroll-root";
+import { previewScrollRootOf } from "../shell/preview-scroll-root";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { findMatches, nearestSpan, stepIndex, type MatchOptions } from "./matcher";
 import { buildTextIndex, FIND_SKIP_ATTRIBUTE, locateSpan, toRange, type TextSpan } from "./text-index";
@@ -52,7 +52,7 @@ export function createPreviewEngine(
   const revealMatch = (range: Range): void => {
     config.prepareReveal?.(range);
     if (!config.revealMatch?.(range)) {
-      revealRange(range, previewScrollRoot());
+      revealRange(range, previewScrollRootOf(range.startContainer));
     }
   };
 

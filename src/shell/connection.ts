@@ -32,6 +32,9 @@ const connectionStateElement: HTMLElement = connectionStateElementMaybe;
 const connectionLabelElement: HTMLElement = connectionLabelElementMaybe;
 const connectionErrorElement: HTMLElement = connectionErrorElementMaybe;
 const buildBadgeElement: HTMLElement = buildBadgeElementMaybe;
+// The same indicator, as a dot, in the rail that stands in for the sidebar.
+const railConnectionElement = document.querySelector<HTMLElement>("#rail-connection");
+const railConnectionErrorElement = document.querySelector<HTMLElement>("#rail-connection-error");
 
 export type ConnectionRawState = "live" | "reconnecting" | "connecting";
 
@@ -58,19 +61,28 @@ export function setConnectionState(state: ConnectionRawState, _label: string) {
 }
 
 function clearConnectionError() {
-  connectionErrorElement.textContent = "";
-  connectionErrorElement.hidden = true;
+  for (const element of [connectionErrorElement, railConnectionErrorElement]) {
+    if (!element) continue;
+    element.textContent = "";
+    element.hidden = true;
+  }
 }
 
 function showConnectionError(message: string) {
-  connectionErrorElement.textContent = message;
-  connectionErrorElement.hidden = false;
+  // The one that is not on screen says nothing to a screen reader either.
+  for (const element of [connectionErrorElement, railConnectionErrorElement]) {
+    if (!element) continue;
+    element.textContent = message;
+    element.hidden = false;
+  }
 }
 
 function syncConnectionDisplay() {
   const state = connectionDisplayState(connectionRawState, sessionStopped);
-  connectionStateElement.classList.remove("is-live", "is-reconnecting", "is-connecting", "is-stopped");
-  connectionStateElement.classList.add(`is-${state}`);
+  for (const element of [connectionStateElement, railConnectionElement]) {
+    element?.classList.remove("is-live", "is-reconnecting", "is-connecting", "is-stopped");
+    element?.classList.add(`is-${state}`);
+  }
   let label: string;
   let title: string;
   let action: string;
@@ -80,28 +92,53 @@ function syncConnectionDisplay() {
     action = "Start the workspace session";
   } else if (state === "reconnecting") {
     label = "Reconnecting";
-    title = "Reconnecting to the uatu backend";
-    action = "Reconnect to the uatu backend";
+    title = "Reconnecting to the UatuCode backend";
+    action = "Reconnect to the UatuCode backend";
   } else if (state === "connecting") {
     label = "Connecting";
-    title = "Connecting to the uatu backend";
-    action = "Reconnect to the uatu backend";
+    title = "Connecting to the UatuCode backend";
+    action = "Reconnect to the UatuCode backend";
   } else {
     label = "Connected";
-    title = "Connected to the uatu backend";
+    title = "Connected to the UatuCode backend";
     action = title;
   }
   connectionLabelElement.textContent = label;
-  connectionStateElement.title = title;
   // The title keeps naming the state — it is what a mouse user hovers for,
   // and it is the string the e2e locators read. The accessible name names
   // the ACTION instead, because that is what activating the control does;
   // only while live, when the control is inert, do the two agree.
-  connectionStateElement.setAttribute("aria-label", action);
   // `aria-disabled`, not `disabled`: a disabled button leaves the tab order
   // and stops showing its tooltip, and the state is still worth reading
   // while the connection is healthy.
-  connectionStateElement.setAttribute("aria-disabled", state === "live" ? "true" : "false");
+  for (const element of [connectionStateElement, railConnectionElement]) {
+    if (!element) continue;
+    element.title = title;
+    element.setAttribute("aria-label", action);
+    element.setAttribute("aria-disabled", state === "live" ? "true" : "false");
+  }
+  syncPreviewStale(state === "reconnecting" || state === "stopped");
+}
+
+// The preview keeps showing the file while nothing can say whether it has
+// changed since. It says so once a gap is no longer the blink of a waking tab.
+const PREVIEW_STALE_AFTER_MS = 2_000;
+let previewStaleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function syncPreviewStale(cutOff: boolean) {
+  const element = document.querySelector<HTMLElement>("#preview-stale");
+  if (!element) return;
+  if (!cutOff) {
+    if (previewStaleTimer !== null) clearTimeout(previewStaleTimer);
+    previewStaleTimer = null;
+    element.textContent = "";
+    element.title = "";
+    return;
+  }
+  previewStaleTimer ??= setTimeout(() => {
+    element.textContent = "May be out of date";
+    element.title = "Not connected to the workspace: changes made since are not shown yet";
+  }, PREVIEW_STALE_AFTER_MS);
 }
 
 // The shell's half of the manual recovery. The Chat surface offers the same
@@ -116,7 +153,7 @@ function syncConnectionDisplay() {
 let manualInFlight = false;
 let startInFlight = false;
 
-connectionStateElement.addEventListener("click", () => {
+for (const element of [connectionStateElement, railConnectionElement]) element?.addEventListener("click", () => {
   const state = connectionDisplayState(connectionRawState, sessionStopped);
   if (state === "live" || startInFlight || manualInFlight) return;
   if (state === "stopped") {
@@ -128,9 +165,11 @@ connectionStateElement.addEventListener("click", () => {
 
 function syncAttempting() {
   const inFlight = manualInFlight || startInFlight;
-  connectionStateElement.classList.toggle("is-attempting", inFlight);
-  if (inFlight) connectionStateElement.setAttribute("aria-busy", "true");
-  else connectionStateElement.removeAttribute("aria-busy");
+  for (const element of [connectionStateElement, railConnectionElement]) {
+    element?.classList.toggle("is-attempting", inFlight);
+    if (inFlight) element?.setAttribute("aria-busy", "true");
+    else element?.removeAttribute("aria-busy");
+  }
 }
 
 onManualRecovery(inFlight => {

@@ -176,6 +176,13 @@ override.
 
 ## Validation
 
+To look at the app as it is on an iPhone Duo without the phone, run
+`bun tests/e2e/duo-device.ts > /tmp/duo.js` and load that file as an init
+script in a Chromium browser sized to one of the displays in
+`tests/e2e/foldable-helpers.ts` (`DUO`). It draws the glass's corners, the
+status area and the cover's camera. It is not iOS: check the keyboard, touch and
+Safari itself on a device or in the Xcode simulator.
+
 Changes that add or change functionality must include tests. Verify
 user-facing behavior with a Playwright e2e test in `tests/e2e/` that drives it
 with real clicks and keys, at desktop and touch sizes where both apply. Keep

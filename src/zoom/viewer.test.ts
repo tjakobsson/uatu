@@ -1851,7 +1851,7 @@ describe("a viewer session across re-renders", () => {
       expect(state().scale).toBeCloseTo((390 - 32) / 3000, 6);
     });
 
-    test("zoom out never enlarges media whose kept scale the larger viewport puts below its minimum", () => {
+    test("a kept scale the larger viewport puts below fit fits again, so zoom out never enlarges", () => {
       const resized = observeResizes();
       // Fits a 480px-wide viewport at (480 - 32) / 3000 ≈ 0.149, under MIN_SCALE.
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 3000 2000", "Large") }, {});
@@ -1864,11 +1864,32 @@ describe("a viewer session across re-renders", () => {
       // Wider, the media fits above MIN_SCALE, so the range starts at 0.2.
       sizeViewport(1600, 1200);
       resized();
-      expect(state().scale).toBeCloseTo(kept, 6);
+      const refitted = state().scale;
+      expect(refitted).toBeCloseTo((1600 - 32) / 3000, 6);
       press("Zoom out");
-      expect(state().scale).toBeLessThanOrEqual(kept + 1e-9);
+      expect(state().scale).toBeLessThan(refitted);
+    });
+
+    test("zoomed media keeps its centre through a rotation and back", () => {
+      const resized = observeResizes();
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      sizeViewport(600, 900);
+      press("Fit to screen");
+      for (let step = 0; step < 6; step += 1) press("Zoom in");
+      pointer("pointerdown", 1, 300, 400, 0);
+      pointer("pointermove", 1, 360, 380, 16);
+      pointer("pointerup", 1, 360, 380, 32);
+      // A step sets the pan at rest.
       press("Zoom in");
-      expect(state().scale).toBeGreaterThan(kept);
+      const centre = (width: number, height: number) => {
+        const { tx, ty, scale } = state();
+        return { x: (width / 2 - tx) / scale, y: (height / 2 - ty) / scale };
+      };
+      const before = { ...centre(600, 900), scale: state().scale };
+      sizeViewport(900, 600);
+      resized();
+      const rotated = { ...centre(900, 600), scale: state().scale };
+      for (const key of ["x", "y", "scale"] as const) expect(rotated[key]).toBeCloseTo(before[key], 4);
     });
 
     test("zoomed media keeps its scale and is brought back within the pan bound", () => {

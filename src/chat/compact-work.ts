@@ -6,17 +6,18 @@ import { workerCanStop, workerExecutionClockRuns, workerIsActive, workerState, t
 import { totalTokens } from "./usage";
 import { workerDismissalIdentities } from "./worker-dismissal-identity";
 
-type DisclosureState = { open: boolean; active: boolean; collapsed: boolean };
+type DisclosureState = { open: boolean; active: boolean; collapsed: boolean; chosen: boolean };
 type DisclosureMode = "touch" | "desktop";
 
-/** Page-local conversation choices; desktop opens new batches, touch never does. */
+/** Page-local conversation choices; desktop opens new batches, touch never does.
+ *  A short desktop panel folds them: only what the reader opened stays open. */
 export class CompactDisclosure {
   private readonly choices = new Map<string, Record<DisclosureMode, DisclosureState>>();
   private conversation: string | null = null;
   private mode: DisclosureMode = "touch";
   private open = false;
 
-  paint(conversation: string | null, activeCount = 0, mode: DisclosureMode = "touch", actualOpen?: boolean): boolean {
+  paint(conversation: string | null, activeCount = 0, mode: DisclosureMode = "touch", actualOpen?: boolean, folded = false): boolean {
     // Native details.toggle is deferred. Observe a human click before repaint
     // can overwrite it; a delayed echo of our last write matches known open.
     if (actualOpen !== undefined) this.toggled(actualOpen);
@@ -24,7 +25,7 @@ export class CompactDisclosure {
     if (conversation === null) return this.open;
     let states = this.choices.get(conversation);
     if (!states) {
-      const closed = (): DisclosureState => ({ open: false, active: false, collapsed: false });
+      const closed = (): DisclosureState => ({ open: false, active: false, collapsed: false, chosen: false });
       states = { desktop: closed(), touch: closed() };
     }
     boundedSet(this.choices, conversation, states, 200);
@@ -36,7 +37,7 @@ export class CompactDisclosure {
     desktop.active = active;
     this.conversation = conversation;
     this.mode = mode;
-    this.open = states[mode].open;
+    this.open = states[mode].open && (states[mode].chosen || !(folded && mode === "desktop"));
     return this.open;
   }
 
@@ -45,7 +46,7 @@ export class CompactDisclosure {
     this.open = open;
     const state = this.conversation && this.choices.get(this.conversation)?.[this.mode];
     if (state) {
-      state.open = open;
+      state.open = state.chosen = open;
       state.collapsed = !open && state.active;
     }
   }
@@ -170,10 +171,11 @@ export function compactWorkers(items: readonly ConversationItem[]): CompactWorke
   });
 }
 
-export function workerSummary(workers: readonly CompactWorker[]): string {
+/** `replyStopped`: the reply that launched them was stopped, which does not stop them. */
+export function workerSummary(workers: readonly CompactWorker[], replyStopped = false): string {
   const count = (state: CompactWorker["state"]) => workers.filter(worker => worker.state === state).length;
   const working = count("working");
   const unknown = count("unknown");
   const finished = workers.filter(worker => !workerIsActive(worker.state)).length;
-  return [working && `${working} working`, unknown && `${unknown} unresolved`, finished && `${finished} finished`].filter(Boolean).join(" · ") || "No workers";
+  return [working && `${working} ${replyStopped ? "still working" : "working"}`, unknown && `${unknown} unresolved`, finished && `${finished} finished`].filter(Boolean).join(" · ") || "No workers";
 }

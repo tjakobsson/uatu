@@ -20,7 +20,9 @@
  * Secrets typed here (keys, codes, addresses) are posted once and never kept:
  * a successful submit drops them, and no answer from the Hub carries one.
  */
-export function createAgentAccountsPane() {
+export function createAgentAccountsPane(
+  askConfirm: (question: { title: string; body: string[]; confirm: string; danger?: boolean }) => Promise<boolean>,
+) {
   type FieldCondition = { key: string; op: "eq" | "neq"; value: string };
   type Field = {
     key: string;
@@ -278,16 +280,16 @@ export function createAgentAccountsPane() {
   }
 
   function agentSummary(agent: Agent): { text: string; chip: string; ok: boolean } {
-    if (agent.state === "not-installed") return { text: "Not installed", chip: "Not installed", ok: false };
+    if (agent.state === "not-installed") return { text: "Not found on this machine", chip: "Not installed", ok: false };
     if (agent.state === "unavailable") return { text: agent.message ?? "Unavailable", chip: "Unavailable", ok: false };
     if (agent.state !== "ready" && !agent.claude && agent.targets.length === 0) return { text: "Checking…", chip: "Checking", ok: false };
     if (agent.agent === "claude") {
       const source = agent.claude?.source;
       const ok = source !== undefined && source !== "none" && source !== "unknown";
-      return { text: claudeSummary(agent), chip: ok ? "Logged in" : "Not logged in", ok };
+      return { text: source === "none" ? "Log in to use Claude Code" : claudeSummary(agent), chip: ok ? "Logged in" : "Not logged in", ok };
     }
     const count = loggedInTargets(agent).length;
-    const text = count === 0 ? "No provider logged in" : count === 1 ? "1 provider logged in" : count + " providers logged in";
+    const text = count === 0 ? "Log in to a provider to use its models" : count === 1 ? "1 provider logged in" : count + " providers logged in";
     return { text, chip: count === 0 ? "Not logged in" : "Logged in", ok: count > 0 };
   }
 
@@ -660,7 +662,7 @@ export function createAgentAccountsPane() {
   }
 
   async function logout(agent: Agent, target: string, credential: string, name: string, key: string): Promise<void> {
-    const confirmed = window.confirm("Log out of " + name + "?\n\nEvery workspace on this Hub, every user of this Hub, and " + agent.name + " itself on this machine lose this login.");
+    const confirmed = await askConfirm({ title: "Log out of " + name + "?", body: ["Every workspace on this Hub, every user of this Hub, and " + agent.name + " itself on this machine lose this login."], confirm: "Log out", danger: true });
     if (!confirmed) return;
     await act(key, "Logging out…", API + "/logout", { agent: agent.agent, target, credential });
   }
@@ -815,7 +817,7 @@ export function createAgentAccountsPane() {
 export const agentAccountsPaneStyle = `
 .agent-accounts-scope { margin: 0; padding: 0.65rem 1rem; color: var(--text-subtle); font-size: 0.78rem; border-bottom: 1px solid var(--border-soft); }
 .agent-accounts-load-error { margin: 0.65rem 1rem; }
-.agent-account-summary { margin: 0.25rem 0 0 1.25rem; color: var(--text-subtle); font-size: 0.76rem; overflow-wrap: anywhere; }
+.agent-account-summary { margin: 0.25rem 0 0; color: var(--text-subtle); font-size: 0.76rem; overflow-wrap: anywhere; }
 .agent-account-version { margin: 0; }
 .agent-account-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0; font-size: 0.8rem; }
 .agent-account-facts dt { color: var(--text-subtle); }
@@ -846,10 +848,10 @@ export const agentAccountsPaneStyle = `
 .agent-device-code-value { font-family: var(--mono-font-family); font-size: 1.6rem; font-weight: 700; letter-spacing: 0.08em; color: var(--text-strong); user-select: all; }
 .agent-attempt > button, .agent-account-logout > button { justify-self: start; }
 .agent-account-logout { display: grid; gap: 0.35rem; }
-.agent-accounts-pane code, #agent-accounts code { font-family: var(--mono-font-family); font-size: 0.92em; }
+.agent-accounts-pane code, #agent-accounts code { font-family: var(--mono-font-family); font-size: max(0.92em, 0.72rem); }
 .agent-account-card .credential-head { flex-wrap: nowrap; align-items: center; }
 .agent-account-card .credential-head strong { flex: 1 1 auto; }
-@media (max-width: 520px) {
+@container (max-width: 30rem) {
   .agent-account-card .credential-head { flex-wrap: nowrap; align-items: center; }
   .agent-account-card .credential-head strong { flex-basis: auto; }
   .agent-credential-actions { margin-left: 0; flex-basis: 100%; }

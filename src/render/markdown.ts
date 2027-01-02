@@ -2,6 +2,7 @@ import { fromHtml } from "hast-util-from-html";
 import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 import { toHtml } from "hast-util-to-html";
 import hljs from "highlight.js/lib/common";
+import asciidoc from "highlight.js/lib/languages/asciidoc";
 import { compile, parse, postprocess, preprocess } from "micromark";
 import type { CompileContext } from "micromark-util-types";
 import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
@@ -100,7 +101,10 @@ export function renderMarkdownToHtml(source: string): RenderedMarkdown {
   markMarkdownCodeBlocks(tree, preOffsets);
   const safe = sanitize(tree, markdownSanitizeSchema);
   sanitizeSrcsets(safe);
-  if (safe.type === "root") applyMarkdownCodeAttribute(safe);
+  if (safe.type === "root") {
+    applyMarkdownCodeAttribute(safe);
+    applyGithubMarkup(safe);
+  }
   markExternalAnchors(safe);
   return { html: highlightCodeBlocks(toHtml(safe)), heading: firstHeadingText(safe), metadata };
 }
@@ -359,6 +363,79 @@ function applyMarkdownCodeAttribute(parent: { children: HtmlNode[] }): void {
   }
 }
 
+// Alerts and task lists on a sanitized tree, shared with chat's own Markdown
+// pipeline (chat/visual-markdown.ts) so both render the same.
+export function applyGithubMarkup(root: { children: HtmlNode[] }): void {
+  applyAlerts(root);
+  applyTaskLists(root);
+}
+
+const ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(\n|$)/i;
+
+// GitHub alerts: a top-level blockquote whose first line is `[!NOTE]` (or TIP,
+// IMPORTANT, WARNING, CAUTION) alone, with content after it, becomes the
+// `.markdown-alert` markup github-markdown-css styles. Runs on the sanitized
+// tree, so the only classes added are these fixed ones and the allowlist stays
+// as it is. A marker with no content stays a plain quote, as on GitHub.
+function applyAlerts(root: { children: HtmlNode[] }): void {
+  for (const node of root.children) {
+    if (node.type !== "element" || node.tagName !== "blockquote") continue;
+    const first = node.children.find(child => child.type === "element");
+    if (first?.type !== "element" || first.tagName !== "p") continue;
+    const text = first.children[0];
+    if (text?.type !== "text") continue;
+    const marker = ALERT_MARKER.exec(text.value);
+    if (!marker) continue;
+    const rest = text.value.slice(marker[0].length);
+    if (marker[2] === "" && first.children.length > 1) continue;
+    if (rest === "" && first.children.length === 1) {
+      if (node.children.filter(child => child.type === "element").length === 1) continue;
+      node.children.splice(node.children.indexOf(first), 1);
+    } else {
+      text.value = rest;
+    }
+    const kind = marker[1]!.toLowerCase();
+    node.tagName = "div";
+    node.properties = { ...node.properties, className: ["markdown-alert", `markdown-alert-${kind}`] };
+    node.children.unshift({
+      type: "element",
+      tagName: "p",
+      properties: { className: ["markdown-alert-title"] },
+      children: [{ type: "text", value: kind[0]!.toUpperCase() + kind.slice(1) }],
+    });
+  }
+}
+
+// A list item's text without the lists nested in it.
+function itemText(node: HtmlNode): string {
+  if (node.type === "text") return node.value;
+  if (node.type !== "element") return "";
+  return node.children.map(child => child.type === "element" && (child.tagName === "ul" || child.tagName === "ol") ? "" : itemText(child)).join("");
+}
+
+// GitHub's task-list classes, which the vendored stylesheet uses to draw the
+// checkbox in place of the list marker. Also after sanitizing, as above.
+export function applyTaskLists(parent: { children: HtmlNode[]; properties?: { className?: unknown } }): void {
+  let hasTask = false;
+  for (const node of parent.children) {
+    if (node.type !== "element") continue;
+    if (node.tagName === "li") {
+      // A loose list wraps the item's text, checkbox included, in a <p>.
+      const lead = node.children.find(child => child.type === "element" || (child.type === "text" && child.value.trim() !== ""));
+      const box = lead?.type === "element" && lead.tagName === "p" ? lead.children[0] : lead;
+      if (box?.type === "element" && box.tagName === "input" && box.properties.type === "checkbox") {
+        hasTask = true;
+        node.properties.className = ["task-list-item"];
+        box.properties.className = ["task-list-item-checkbox"];
+        // The box has no label element: it is named by the item's own text.
+        box.properties.ariaLabel = itemText(node).replace(/\s+/g, " ").trim() || "Task";
+      }
+    }
+    applyTaskLists(node);
+  }
+  if (hasTask && parent.properties) parent.properties.className = ["contains-task-list"];
+}
+
 function extractMarkdownMetadata(source: string): DocumentMetadata | undefined {
   const match = source.match(FRONTMATTER_PATTERN);
   if (!match) {
@@ -374,26 +451,78 @@ function extractMarkdownMetadata(source: string): DocumentMetadata | undefined {
   return normalizeMetadata(raw, fence === "---" ? "yaml" : "toml");
 }
 
+// A callout marker in an AsciiDoc listing, as Asciidoctor writes it.
+const CALLOUT_PATTERN = /<b class="conum">\(\d+\)<\/b>/g;
+
 export function highlightCodeBlocks(html: string): string {
   return html.replaceAll(CODE_BLOCK_PATTERN, (match, preAttrs: string, language: string | undefined, body: string) => {
     if (language === "mermaid") {
       return match;
     }
 
-    const source = decodeHtmlEntities(body);
+    // Callout markers are markup, not source: they are set aside while the
+    // text is highlighted and put back at the same place in it.
+    const callouts: Callout[] = [];
+    let source = "";
+    let cursor = 0;
+    for (const marker of body.matchAll(CALLOUT_PATTERN)) {
+      source += decodeHtmlEntities(body.slice(cursor, marker.index));
+      callouts.push({ offset: source.length, html: marker[0] });
+      cursor = marker.index + marker[0].length;
+    }
+    source += decodeHtmlEntities(body.slice(cursor));
     const highlighted = highlightSource(source, language);
     const classAttribute = highlighted.language
       ? ` class="hljs language-${escapeAttribute(highlighted.language)}"`
       : ' class="hljs"';
 
-    return `<pre${preAttrs}><code${classAttribute}>${highlighted.value}</code></pre>`;
+    return `<pre${preAttrs}><code${classAttribute}>${insertCallouts(highlighted.value, callouts)}</code></pre>`;
   });
+}
+
+type Callout = { offset: number; html: string };
+
+// Insert each callout at its offset in the text `html` shows. A tag is no
+// text and an entity is one character.
+function insertCallouts(html: string, callouts: Callout[]): string {
+  if (callouts.length === 0) return html;
+  let out = "";
+  let text = 0;
+  let next = 0;
+  for (const [piece] of html.matchAll(/<[^>]*>|&[^;]+;|[^<&]/g)) {
+    if (!piece.startsWith("<")) {
+      while (next < callouts.length && callouts[next]!.offset <= text) out += callouts[next++]!.html;
+      text += 1;
+    }
+    out += piece;
+  }
+  return out + callouts.slice(next).map(callout => callout.html).join("");
 }
 
 export type HighlightResult = { value: string; language: string | undefined };
 
+// AsciiDoc is not in highlight.js's common set. Its rules for emphasis that runs
+// over several lines, and for 'quoted' text, read on to the end of the block
+// from every mark: slow on a long one, and mostly wrong. They are left out.
+hljs.registerLanguage("asciidoc", api => {
+  const grammar = asciidoc(api);
+  grammar.contains = grammar.contains.filter(rule => {
+    if (rule.className !== "strong" && rule.className !== "emphasis") return true;
+    const begin = rule.begin instanceof RegExp ? rule.begin.source : String(rule.begin);
+    return !begin.includes("\\n)+") && !begin.includes("\\B'");
+  });
+  return grammar;
+});
+
+// Every mark in an AsciiDoc line is read against the rest of that line.
+const ASCIIDOC_LINE_LIMIT = 2000;
+
+function tooSlowToHighlight(source: string, language: string): boolean {
+  return hljs.getLanguage(language)?.name === "AsciiDoc" && source.split("\n").some(line => line.length > ASCIIDOC_LINE_LIMIT);
+}
+
 function highlightSource(source: string, language: string | undefined): HighlightResult {
-  if (language && hljs.getLanguage(language)) {
+  if (language && hljs.getLanguage(language) && !tooSlowToHighlight(source, language)) {
     try {
       const result = hljs.highlight(source, { language, ignoreIllegals: true });
       return { value: result.value, language };
@@ -415,10 +544,16 @@ export function renderCodeAsHtml(source: string, language: string | undefined): 
     return `<pre class="uatu-source-pre"><code class="hljs">${escapeHtml(source)}</code></pre>`;
   }
 
-  const highlighted = highlightSource(source, language);
+  const frontMatter = language === "markdown" ? source.match(FRONTMATTER_PATTERN) : null;
+  const highlighted = highlightSource(source.slice(frontMatter?.[0].length ?? 0), language);
   const classAttribute = highlighted.language
     ? ` class="hljs language-${escapeAttribute(highlighted.language)}"`
     : ' class="hljs"';
+  if (frontMatter) {
+    // Its own language: to Markdown the closing fence underlines a heading.
+    const language = frontMatter[1] === "---" ? "yaml" : "ini";
+    return `<pre class="uatu-source-pre"><code${classAttribute}>${highlightSource(frontMatter[0], language).value}${highlighted.value}</code></pre>`;
+  }
   return `<pre class="uatu-source-pre"><code${classAttribute}>${highlighted.value}</code></pre>`;
 }
 

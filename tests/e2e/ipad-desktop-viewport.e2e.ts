@@ -97,7 +97,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(page.locator(".app-shell")).toHaveCSS("height", "790px");
       await expect(page.locator(".app-shell")).toHaveCSS("padding-bottom", "0px");
       const accessory = await geometry(page);
-      expect(accessory.composerBottomPadding).toBe("12px");
+      expect(accessory.composerBottomPadding).toBe("8px");
       await captureScreenshot(page, testInfo, `${engine}-ipad-desktop-accessory-bar`);
       await viewport(page, { height: 460, offsetTop: 54 });
       await expectChromeFits(page);
@@ -125,10 +125,11 @@ for (const engine of ["chromium", "webkit"] as const) {
       await page.locator("#chat-input").blur();
       await page.setViewportSize({ width: 834, height: 1194 });
       await viewport(page, { width: 834, height: 1194 });
-      await expect(page.locator(".app-shell")).toHaveCSS("position", "static");
-      await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(0);
+      await expect(page.locator(".app-shell")).toHaveCSS("position", "fixed");
+      // The same fixed shell in portrait: Preview scrolls, the page does not.
       await page.locator(".preview").evaluate(element => { element.scrollIntoView({ block: "end" }); });
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".preview-shell").evaluate(shell => shell.scrollTop)).toBeGreaterThan(0);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
       await page.locator("#rail-ui-mode-toggle").click();
       await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
       expect(await page.locator("html").evaluate(element => element.style.getPropertyValue("--desktop-visual-height"))).toBe("");
@@ -166,7 +167,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
       const preference = await page.evaluate(() => localStorage.getItem("uatu:presentation:v1:%2F:uatu:terminal-state"));
       await page.locator("#chat-input").focus();
-      await viewport(page, { height: 520, offsetTop: 40 });
+      await viewport(page, { height: 640, offsetTop: 40 });
       await expectChromeFits(page);
       const assertTerminal = async () => {
         await expect.poll(() => page.evaluate(() => {
@@ -225,15 +226,16 @@ for (const engine of ["chromium", "webkit"] as const) {
     try {
       const credential = await boot(page, request);
       test.skip(!credential.enabled, "terminal backend unavailable");
-      // A docked terminal, the keyboard's viewport and a multiline draft:
+      // A docked terminal gives Chat its room and shows its header only here.
+      // In a very short viewport with a multiline draft even that is not enough:
       // the header, the transcript's minimum and the composer no longer fit,
       // and unpanned the surface clips the input's lower lines.
       await page.locator("#terminal-toggle").click();
       await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
       await page.locator("#chat-input").fill(Array.from({ length: 8 }, (_, index) => `Draft line ${index}`).join("\n"));
       await page.locator("#chat-input").blur();
-      await viewport(page, { height: 520, offsetTop: 40 });
-      await expect(page.locator(".app-shell")).toHaveCSS("height", "520px");
+      await viewport(page, { height: 220, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "220px");
       const inputInView = () => page.evaluate(() => {
         const surface = document.querySelector<HTMLElement>("#chat-surface")!;
         const clip = surface.getBoundingClientRect();
@@ -264,14 +266,14 @@ for (const engine of ["chromium", "webkit"] as const) {
     try {
       const credential = await boot(page, request, [{ id: "part:code", type: "assistant_message", createdAt: 30, markdown: "```\nbun test\n```" }]);
       test.skip(!credential.enabled, "terminal backend unavailable");
-      // A docked terminal and a short keyboard viewport: the header and the
+      // A docked terminal's header and a very short viewport: the header and the
       // transcript's minimum alone outgrow the panel, so unpanned the surface
       // clips the timeline's lower edge.
       await page.locator("#terminal-toggle").click();
       await expect(page.locator(".terminal-pane-host .xterm-screen").first()).toBeVisible();
       await page.locator("#chat-input").blur();
-      await viewport(page, { height: 200, offsetTop: 40 });
-      await expect(page.locator(".app-shell")).toHaveCSS("height", "200px");
+      await viewport(page, { height: 90, offsetTop: 40 });
+      await expect(page.locator(".app-shell")).toHaveCSS("height", "90px");
       const timeline = page.locator("#chat-timeline");
       const timelineInView = () => timeline.evaluate(element => {
         const surface = document.querySelector<HTMLElement>("#chat-surface")!;
@@ -319,6 +321,8 @@ for (const engine of ["chromium", "webkit"] as const) {
       await viewport(page, { height: LANDSCAPE.height - 390 });
       await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
       await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      // Chat fits its transcript to the new height a frame after the shell.
+      await expect.poll(async () => (await boxOf("composer")).bottom).toBeLessThanOrEqual((await boxOf("shell")).bottom + 1);
       const reference = { shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") };
       await viewport(page, { height: LANDSCAPE.height });
       await expect(shell).toHaveCSS("height", `${LANDSCAPE.height}px`);
@@ -334,6 +338,7 @@ for (const engine of ["chromium", "webkit"] as const) {
       await viewport(page, { height: (LANDSCAPE.height - 390) / 2, width: LANDSCAPE.width / 2, offsetTop: 200, offsetLeft: 0, scale: 2 });
       await expect(shell).toHaveCSS("height", `${LANDSCAPE.height - 390}px`);
       await expect(page.locator("html")).toHaveAttribute("data-desktop-occluded", "");
+      await expect.poll(async () => (await boxOf("composer")).bottom).toBeLessThanOrEqual((await boxOf("shell")).bottom + 1);
       expect({ shell: await boxOf("shell"), composer: await boxOf("composer"), send: await boxOf("send") }).toEqual(reference);
 
       // It closes and the zoom stays: the full workspace returns.

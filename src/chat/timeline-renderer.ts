@@ -18,7 +18,7 @@ import { commandSubject, describeToolDetail, deriveTodoActivities, patchDiffLine
 import type { AcceptedDraft, ChatProjection } from "./projection";
 import { ESTIMATE_LABEL, formatCost, hasPrice } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
-import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
+import { clockTime, dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
 import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolImage, type ToolItem } from "./types";
 import { uatuToolDisplayName } from "./uatu-tools/display-name";
 
@@ -95,6 +95,15 @@ export class TimelineRenderer {
   // this and consumes it after the paint.
   focusAfterPaint: string | undefined;
   deferClosedActivity = false;
+
+  /** Who wrote the messages, for their accessible names. A subagent's
+   *  transcript has other authors than the user's own. */
+  private authors: MessageAuthors = { user: "You", assistant: "Agent" };
+  setAuthors(user: string, assistant: string): void {
+    if (this.authors.user === user && this.authors.assistant === assistant) return;
+    this.authors = { user, assistant };
+    for (const entry of this.entries.values()) nameMessage(entry.node, entry.item, this.authors);
+  }
 
   // `turnStartedAt` is when the running turn began (the surface's per-
   // conversation clock): the working line states the elapsed time from it,
@@ -264,7 +273,8 @@ export class TimelineRenderer {
         deferredBodies.set(node, materialize);
         node.addEventListener("toggle", () => { if (node.hasAttribute("open")) materialize(); });
       }
-      if (completedAssistant) decorateAssistantCopyActions(node);
+      nameMessage(node, item, this.authors);
+      if (item.type === "assistant_message") decorateCodeBlocks(node);
       // The entry rebuilt: its old node is discarded, with its visuals' zoom.
       if (entry) releaseChatVisuals(entry.node);
       entry?.node.remove();
@@ -373,6 +383,7 @@ export class TimelineRenderer {
         continue;
       }
       const node = buildNode(renderDraft(draft));
+      node.setAttribute("aria-label", messageName(this.authors.user, renderNow));
       entry?.node.remove();
       this.draftEntries.set(draft.requestId, { node, draft });
       place(node, renderNow);
@@ -492,7 +503,7 @@ export class TimelineRenderer {
     const auto = autoOpen(metadata.status, output) && !closed;
     const label = item.type === "tool" ? describeToolDetail(item).label : "Shell";
     const status = worker ? workerStateLabel(worker.status, worker.stateUncertain, worker.activity)
-      : item.type === "tool" ? activityStatusText(item.status, item.elapsedMs) : metadata.status;
+      : item.type === "tool" ? activityStatusText(item.status, item.elapsedMs) : activityStatusText(metadata.status, undefined);
     const template = buildNode(activityShell(escapeHtmlAttribute(item.id), worker ? workerActivityStatus(worker) : metadata.status, label, metadata.command, "", open, auto, closed, timestampAttribute(item.createdAt), status));
     const node = old ?? template;
     if (old) {
@@ -575,6 +586,19 @@ export class TimelineRenderer {
     this.focusAfterPaint = undefined;
     this.conversationId = null;
   }
+}
+
+type MessageAuthors = { user: string; assistant: string };
+
+/** "You, 07:47": the day is on the separator above and in the full title. */
+function messageName(author: string, at: number): string {
+  return knownTime(at) ? `${author}, ${clockTime(at)}` : author;
+}
+
+function nameMessage(node: HTMLElement, item: ConversationItem, authors: MessageAuthors): void {
+  if (!node.matches("article")) return;
+  if (item.type === "user_message") node.setAttribute("aria-label", messageName(authors.user, item.createdAt));
+  else if (item.type === "assistant_message") node.setAttribute("aria-label", messageName(authors.assistant, item.createdAt));
 }
 
 function shellMetadata(item: ConversationItem, conversation: string): ShellOutputMetadata | null {
@@ -943,7 +967,7 @@ function renderGroup(id: string, awaiting: boolean, open: boolean): string {
 function stepName(item: ActivityItem): { label: string; subject: string | undefined } {
   if (item.type === "file_change") return { label: FILE_CHANGE_LABELS[item.operation], subject: item.path };
   if (item.type === "command") return { label: "Shell", subject: commandSubject(item.command) };
-  if (item.type === "reasoning") return { label: item.label ?? (item.status === "completed" ? "Thought" : "Thinking"), subject: undefined };
+  if (item.type === "reasoning") return { label: item.label ?? (item.status === "running" || item.status === "pending" ? "Thinking" : "Thought"), subject: undefined };
   if (item.type === "background_task") return { label: backgroundTaskLabel(item), subject: item.description };
   const detail = describeToolDetail(item);
   return { label: detail.label, subject: toolSubject(detail) };
@@ -985,7 +1009,7 @@ export function reasoningLabel(item: Extract<ConversationItem, { type: "reasonin
   // Recalled context carries its own label; only the model's own thinking
   // is "Thought".
   if (item.label) return item.label;
-  if (item.status !== "completed") return "Thinking";
+  if (item.status === "running" || item.status === "pending") return "Thinking";
   const worked = item.durationMs === undefined ? "" : formatWorked(item.durationMs);
   return worked ? `Thought for ${worked}` : "Thought";
 }
@@ -1035,8 +1059,8 @@ function patchInPlace(entry: RenderedEntry, item: ConversationItem, completedAss
       if (focused && content.contains(focused)) focused.focus({ preventScroll: true });
     }
     entry.node.dataset.complete = String(completedAssistant);
-    if (completedAssistant) decorateAssistantCopyActions(entry.node);
-    else entry.node.querySelectorAll("[data-chat-copy]").forEach(control => control.remove());
+    if (!completedAssistant) entry.node.querySelectorAll("[data-chat-copy], [data-chat-wrap]").forEach(control => control.remove());
+    decorateCodeBlocks(entry.node);
     entry.item = item;
     return true;
   }
@@ -1052,7 +1076,7 @@ function patchInPlace(entry: RenderedEntry, item: ConversationItem, completedAss
   if (item.type === "reasoning" && current.type === "reasoning") {
     entry.node.className = `chat-item chat-activity is-${item.status}`;
     const status = entry.node.querySelector(".chat-activity-status");
-    if (status) status.textContent = item.status;
+    if (status) status.textContent = activityStatusText(item.status, undefined);
     const label = entry.node.querySelector("summary > span");
     if (label) label.textContent = reasoningLabel(item);
     const pre = entry.node.querySelector("pre");
@@ -1138,6 +1162,12 @@ export type QueueDockContext = {
   note?: HTMLElement;
   replacement?: boolean;
   pausedSteers?: number;
+  /** The heading says what the paused list waits for, so its cards do not. */
+  pauseExplained?: boolean;
+  /** How many messages are held; one alone is not chosen from others. */
+  heldCount?: number;
+  /** The edit this page's composer holds; any other open edit is elsewhere. */
+  editId?: string;
   // Page-local classification from a withdrawal-specific error, never inferred
   // from the public unconfirmed marker (which also covers admission/resume).
   withdrawalRetries?: Pick<ReadonlySet<string>, "has">;
@@ -1154,9 +1184,18 @@ export function pendingSteerReplacementNote(queued: readonly QueuedMessage[]): s
   return `${steers.length} pending steer${steers.length === 1 ? "" : "s"} will be delivered together with your replacement.`;
 }
 
-function queuedTag(entry: QueuedMessage, heldAdmissionBlocked: boolean): string {
+// What a paused list waits for, said once for all of it. The next message
+// wakes the queue: without steering it joins the end, so the held messages go
+// first; with steering the order depends on how that message is delivered, so
+// none is promised.
+function pausedQueueLine(count: number, steering: boolean): string {
+  return steering ? "Resumes when you send a message" : `Your next message sends ${count === 1 ? "this first" : "these first, in this order"}`;
+}
+
+function queuedTag(entry: QueuedMessage, context: QueueDockContext, heldAdmissionBlocked: boolean, last: boolean): string {
   if (entry.paused && heldAdmissionBlocked) return "Blocked by unconfirmed admission";
-  return entry.paused ? "Sends after your next message" : entry.delivery === "steer" ? "Next step" : "After this turn";
+  if (entry.editId) return [entry.editId === context.editId ? "" : "On another screen", last ? "" : "Later messages wait for it"].filter(Boolean).join(". ");
+  return entry.paused ? context.pauseExplained ? "" : pausedQueueLine(1, context.steering) : entry.delivery === "steer" ? "Next step" : "After this turn";
 }
 
 // The entry's own actions, in rail order (switch or send first, then edit,
@@ -1164,14 +1203,20 @@ function queuedTag(entry: QueuedMessage, heldAdmissionBlocked: boolean): string 
 // and the tests share.
 export function queuedActions(entry: QueuedMessage, context: QueueDockContext): Array<[string, string]> {
   const actions: Array<[string, string]> = [];
-  if (entry.delivery === "steer") {
+  // While it is edited it goes nowhere. Here, the composer saves or cancels;
+  // elsewhere, Edit takes the edit over.
+  if (entry.editId && entry.editId === context.editId) return [];
+  const send = context.pausedSteers ? "Send now + paused steers" : (context.heldCount ?? 0) > 1 ? "Send only this" : "Send now";
+  if (entry.editId) {
+    // Edit and Remove alone.
+  } else if (entry.delivery === "steer") {
     actions.push(["data-queue-queue", "Queue"]);
   } else if (context.steering) {
     // On a steering agent, Send now IS the switch to steer (D8); a command
     // cannot go to the agent's inbox either way.
-    if (!context.isCommand(entry.text)) actions.push(context.running ? ["data-queue-steer", context.pausedSteers ? "Steer + paused steers" : "Steer"] : ["data-queue-send-now", context.pausedSteers ? "Send now + paused steers" : "Send now"]);
+    if (!context.isCommand(entry.text)) actions.push(context.running ? ["data-queue-steer", context.pausedSteers ? "Steer + paused steers" : "Steer"] : ["data-queue-send-now", send]);
   } else if (context.sendNow && !context.running) {
-    actions.push(["data-queue-send-now", "Send now"]);
+    actions.push(["data-queue-send-now", send]);
   }
   actions.push(["data-queue-edit", "Edit"], ["data-queue-remove", "Remove"]);
   return actions;
@@ -1180,7 +1225,7 @@ export function queuedActions(entry: QueuedMessage, context: QueueDockContext): 
 // A pending message is not a timeline item: it renders in the dock above the
 // composer with its delivery label and its actions, and only becomes a
 // transcript entry when the agent delivers it.
-function renderQueued(entry: QueuedMessage, context: QueueDockContext, discriminator?: number, heldAdmissionBlocked = false): string {
+function renderQueued(entry: QueuedMessage, context: QueueDockContext, discriminator?: number, heldAdmissionBlocked = false, last = true): string {
   const id = escapeHtmlAttribute(entry.id);
   const classes = `chat-queued-message ${entry.delivery === "steer" ? "is-steer" : "is-held"}`;
   const message = quotedMessageName(entry.text) || "Image attachment";
@@ -1189,7 +1234,7 @@ function renderQueued(entry: QueuedMessage, context: QueueDockContext, discrimin
       : entry.admissionUncertaintyId ? [["data-queue-discard", "Discard local record"]] : []
     : queuedActions(entry, context);
   const buttons = actions.map(([attribute, label]) => `<button type="button" class="chat-queued-action${attribute === "data-queue-remove" ? " chat-queued-remove" : ""}" aria-label="${escapeHtmlAttribute(`${label} “${message}”${discriminator === undefined ? "" : `, pending message ${discriminator}`}`)}" ${attribute}="${id}"${context.pendingActions?.has(entry.id) ? " disabled" : ""}>${escapeHtml(label)}</button>`).join("");
-  return `<article class="${classes}" role="listitem" data-chat-queued-id="${id}" data-delivery="${entry.delivery}"${entry.paused ? " data-paused" : ""}><div class="chat-queued-heading"><strong class="chat-queued-badge">${entry.delivery === "steer" ? "Steer" : "Queue"}</strong>${entry.unconfirmed ? '<span class="chat-queued-paused">Outcome unconfirmed</span>' : entry.paused ? '<span class="chat-queued-paused">Paused</span>' : ""}<small class="chat-queued-tag">${entry.unconfirmed ? "Do not repeat this pending message" : escapeHtml(queuedTag(entry, heldAdmissionBlocked))}</small></div>${renderMessageAttachments(entry.attachments)}${quotedMessageMarkup(entry.text, "p")}<footer class="chat-queued-row"><span class="chat-queued-actions">${buttons}</span></footer></article>`;
+  return `<article class="${classes}" role="listitem" data-chat-queued-id="${id}" data-delivery="${entry.delivery}"${entry.paused ? " data-paused" : ""}${entry.editId ? " data-editing" : ""}><div class="chat-queued-heading"><strong class="chat-queued-badge">${entry.delivery === "steer" ? "Steer" : "Queue"}</strong>${entry.unconfirmed ? '<span class="chat-queued-paused">Outcome unconfirmed</span>' : entry.editId ? '<span class="chat-queued-paused">Being edited</span>' : entry.paused ? '<span class="chat-queued-paused">Paused</span>' : ""}<small class="chat-queued-tag">${entry.unconfirmed ? "Do not repeat this pending message" : escapeHtml(queuedTag(entry, context, heldAdmissionBlocked, last))}</small></div>${renderMessageAttachments(entry.attachments)}${quotedMessageMarkup(entry.text, "p")}<footer class="chat-queued-row"><span class="chat-queued-actions">${buttons}</span></footer></article>`;
 }
 
 // Only pending-card shapes belong here. In particular, never move a live
@@ -1200,6 +1245,7 @@ function patchQueuedCard(node: HTMLElement, next: HTMLElement, previousHtml: str
   node.className = next.className;
   node.dataset.delivery = next.dataset.delivery;
   node.toggleAttribute("data-paused", next.hasAttribute("data-paused"));
+  node.toggleAttribute("data-editing", next.hasAttribute("data-editing"));
   const heading = node.querySelector<HTMLElement>(".chat-queued-heading")!;
   const nextHeading = next.querySelector<HTMLElement>(".chat-queued-heading")!;
   if (heading.innerHTML !== nextHeading.innerHTML) heading.innerHTML = nextHeading.innerHTML;
@@ -1274,7 +1320,7 @@ export class QueueDockRenderer {
       this.conversationId = context.conversationId;
     }
     target.dataset.expanded = String(context.compactOpen !== false);
-    context = { ...context, pausedSteers: queued.filter(entry => entry.delivery === "steer" && entry.paused).length };
+    context = { ...context, pausedSteers: queued.filter(entry => entry.delivery === "steer" && entry.paused).length, heldCount: queued.filter(entry => entry.delivery === "queue").length };
     let header = target.querySelector<HTMLElement>(":scope > .chat-queue-header");
     if (!header) {
       header = target.ownerDocument.createElement("div");
@@ -1284,9 +1330,14 @@ export class QueueDockRenderer {
     const steers = queued.filter(entry => entry.delivery === "steer").length;
     const paused = queued.some(entry => entry.unconfirmed) ? undefined : queued.find(entry => entry.delivery === "steer" && entry.paused);
     const breakdown = [steers > 0 && `${steers} steer${steers === 1 ? "" : "s"}`, queued.length > steers && `${queued.length - steers} queued`].filter(Boolean).join(" · ");
+    // Open or closed, one line says that the list is paused and what the next message does.
+    const held = queued.filter(entry => entry.paused && !entry.unconfirmed);
+    const pausedLine = held.length > 0 && !queued.some(entry => entry.unconfirmed)
+      ? `<span class="chat-queued-paused">Paused</span><span class="chat-pending-paused">${escapeHtml(pausedQueueLine(held.length, context.steering))}</span>` : "";
+    context.pauseExplained = pausedLine !== "";
     const counts = context.compactOpen === undefined
-      ? `<span>${queued.length} pending</span><span class="chat-queue-breakdown">${breakdown ? ` · ${breakdown}` : ""}</span>`
-      : `<span>${breakdown || "No pending messages"}</span>`;
+      ? `<span>${queued.length} pending</span><span class="chat-queue-breakdown">${breakdown ? ` · ${breakdown}` : ""}</span>${pausedLine}`
+      : `<span>${breakdown || "No pending messages"}</span>${pausedLine}`;
     const heading = context.compactOpen === undefined ? `<strong>${counts}</strong>` : `<button type="button" class="chat-pending-toggle" data-pending-toggle aria-expanded="${context.compactOpen}" aria-controls="chat-queue-items">${counts}</button>`;
     const headerHtml = heading;
     if (header.innerHTML !== headerHtml) {
@@ -1397,7 +1448,7 @@ export class QueueDockRenderer {
       this.pendingNumbers.delete(identity);
       this.pendingNumbers.set(identity, { number, disambiguated });
       if (existing) { existing.number = number; existing.disambiguated = disambiguated; }
-      const html = renderQueued(entry, context, disambiguated ? number : undefined, entry.delivery === "queue" && heldAdmissionBlocked);
+      const html = renderQueued(entry, context, disambiguated ? number : undefined, entry.delivery === "queue" && heldAdmissionBlocked, entry === queued.at(-1));
       if (existing && existing.html === html) {
         ordered.push(existing.node);
         continue;
@@ -1552,7 +1603,9 @@ export class RevertedMessagesDockRenderer {
       }
       this.target.insertBefore(node, cursor);
     }
-    this.label.textContent = `${messages.length} reverted ${messages.length === 1 ? "message" : "messages"}`;
+    const label = `${messages.length} reverted ${messages.length === 1 ? "message" : "messages"}`;
+    // Rewriting the same words on every render would cost a layout each time.
+    if (this.label.textContent !== label) this.label.textContent = label;
     this.shell.hidden = messages.length === 0;
   }
 
@@ -1665,16 +1718,38 @@ function assistantMessageComplete(items: readonly ConversationItem[], index: num
   return !isLiveConversationStatus(status);
 }
 
-export function decorateAssistantCopyActions(container: HTMLElement): void {
+// Whether Chat's code blocks wrap their long lines: one choice for all of
+// them, also while they stream. On until the reader turns it off, since a chat
+// pane is seldom as wide as code. The root carries it for the stylesheet.
+const CODE_NOWRAP_ATTRIBUTE = "data-chat-code-nowrap";
+
+export function codeWrapped(): boolean {
+  return !document.documentElement.hasAttribute(CODE_NOWRAP_ATTRIBUTE);
+}
+
+export function setCodeWrap(wrapped: boolean): void {
+  document.documentElement.toggleAttribute(CODE_NOWRAP_ATTRIBUTE, !wrapped);
+  for (const button of document.querySelectorAll("[data-chat-wrap]")) button.setAttribute("aria-pressed", String(wrapped));
+}
+
+/** Adds Wrap and Copy to a complete message's code blocks. The stylesheet keeps their row free from the first streamed line. */
+export function decorateCodeBlocks(container: HTMLElement): void {
   const article = container.matches(".chat-assistant-message")
     ? container
     : container.querySelector<HTMLElement>(".chat-assistant-message");
-  if (!article || article.dataset.complete !== "true") return;
-  const content = article.querySelector<HTMLElement>(".chat-assistant-content");
-  if (!content) return;
+  const content = article?.querySelector<HTMLElement>(".chat-assistant-content");
+  if (!article || !content) return;
+  if (article.dataset.complete !== "true") return;
   for (const pre of content.querySelectorAll<HTMLPreElement>("pre")) {
-    if (pre.closest(".chat-visual")) continue;
-    if (!pre.querySelector(":scope > code") || pre.querySelector(":scope > [data-chat-copy='code']")) continue;
+    if (pre.closest(".chat-visual") || !pre.querySelector(":scope > code") || pre.querySelector(":scope > [data-chat-copy='code']")) continue;
+    const wrap = document.createElement("button");
+    wrap.type = "button";
+    wrap.className = "chat-copy-action chat-code-copy chat-code-wrap";
+    wrap.dataset.chatWrap = "";
+    wrap.setAttribute("aria-label", "Wrap lines");
+    wrap.title = "Wrap long lines in every code block";
+    wrap.setAttribute("aria-pressed", String(codeWrapped()));
+    pre.append(wrap);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "chat-copy-action chat-code-copy";
@@ -1972,6 +2047,8 @@ export function backgroundTaskLabel(item: Extract<ConversationItem, { type: "bac
 
 /** "running · 12s" for a tool the agent reports elapsed time for, else the bare status. */
 function activityStatusText(status: ActivityStatus, elapsedMs: number | undefined): string {
+  // The wire says cancelled for every step that did not get to finish.
+  if (status === "cancelled") return "stopped";
   if (status !== "running" || elapsedMs === undefined) return status;
   const worked = formatWorked(elapsedMs);
   return worked ? `running · ${worked}` : status;
@@ -2036,9 +2113,13 @@ function renderPermission(item: Extract<ConversationItem, { type: "permission" }
   // intents has no generic pair and so no stage.
   const body = pending && active
     ? renderPermissionActions(item, permissionScopeNote, confirming)
-    : pending ? `<p class="chat-request-outcome">Waiting its turn. Answer the first pending permission.</p>` : "";
+    : pending ? `<p class="chat-request-outcome">Answer the first request before this one.</p>` : "";
   const state = requestState(item.status, active);
-  const summaryTrace = state === "resolved" ? ` <span class="chat-request-trace">${escapeHtml(permissionOutcomeLabel(item.outcome, item))}</span>` : requestBadge(state);
+  // Answered, the row still says what was decided about: the command or the
+  // first resource, cut to the row, and how many more there are.
+  const [first, ...rest] = item.resources.filter(resource => resource.trim() !== "*");
+  const subject = state === "resolved" && first ? ` <code class="chat-request-subject">${escapeHtml(first.trim().split("\n", 1)[0]!)}</code>${rest.length ? ` <span class="chat-request-more">+${rest.length} more</span>` : ""}` : "";
+  const summaryTrace = state === "resolved" ? `${subject} <span class="chat-request-trace">${escapeHtml(permissionOutcomeLabel(item.outcome, item))}</span>` : requestBadge(state);
   // What "Allow" would apply, shown where the choice is made. Only while the
   // request is still open — a receded, resolved card does not re-show the diff.
   const changePreview = pending && item.diff ? `<div class="chat-request-change">${chatDiffMarkup(patchDiffLines(item.diff))}</div>` : "";
@@ -2055,7 +2136,7 @@ function renderPermission(item: Extract<ConversationItem, { type: "permission" }
     ? `<p class="chat-tool-meta chat-request-arguments-lead">Would run with these arguments</p><pre class="chat-request-arguments">${escapeHtml(callArguments)}</pre>`
     : "";
   const resources = callArguments ? [] : item.resources;
-  return `<details class="chat-item chat-request" data-chat-item-id="${escapeHtmlAttribute(item.id)}"${requestAttributes(state)}${timestampAttribute(item.createdAt)}${open || pending ? " open" : ""}><summary>Permission: ${escapeHtml(permissionTitle(item))}${summaryTrace}</summary>${requestOrigin(origin, allowSubagents)}<ul>${resources.map(resource => `<li><code>${escapeHtml(resource)}</code></li>`).join("")}</ul>${argumentsPreview}${planPreview}${changePreview}${body}</details>`;
+  return `<details class="chat-item chat-request" data-chat-item-id="${escapeHtmlAttribute(item.id)}"${requestAttributes(state)}${timestampAttribute(item.createdAt)}${open || pending ? " open" : ""}><summary><span>Permission: ${escapeHtml(permissionTitle(item))}</span>${summaryTrace}</summary>${requestOrigin(origin, allowSubagents)}${resources.length ? `<ul class="chat-request-resources">${resources.map(resource => `<li><code>${escapeHtml(resource)}</code></li>`).join("")}</ul>` : ""}${argumentsPreview}${planPreview}${changePreview}${body}</details>`;
 }
 
 /**
@@ -2140,7 +2221,7 @@ function renderPermissionActions(item: Extract<ConversationItem, { type: "permis
     return `<div class="chat-request-actions">${item.choices.map(choice => `<button type="button" data-permission-choice="${escapeHtmlAttribute(choice.id)}"${choice.description ? ` title="${escapeHtmlAttribute(choice.description)}"` : ""}>${escapeHtml(choice.label)}</button>`).join("")}<button type="button" data-permission-outcome="rejected">Reject</button></div>`;
   }
   if (confirming) return renderAlwaysConfirmation(item, scope);
-  return `<div class="chat-request-actions"><button type="button" data-permission-outcome="approved-once">Allow once</button><button type="button" data-permission-outcome="approved-session">Allow always</button><button type="button" data-permission-outcome="rejected">Reject</button></div>${scope}`;
+  return `<div class="chat-request-actions"><button type="button" data-permission-outcome="approved-once" class="chat-primary-button">Allow once</button><button type="button" data-permission-outcome="rejected">Reject</button><button type="button" data-permission-outcome="approved-session">Allow always</button></div>${scope}`;
 }
 
 // The confirmation stage. What it lists is the agent's own future-approval
@@ -2251,10 +2332,21 @@ function renderQuestion(item: QuestionRequest, open: boolean, active: boolean, o
   // Same receding as a permission: a resolved question carries its outcome in
   // the summary and drops the answered form. Its prompts stay in the collapsed
   // body so what was asked remains reachable.
-  const resolvedBody = item.questions.map(question => `<p class="chat-request-asked">${escapeHtml(question.prompt)}</p>`).join("");
-  const body = pending && active ? `<form data-question-form>${tabs}${questions}<div class="chat-request-actions"><button type="submit" data-question-primary class="chat-primary-button">${stepped ? "Next" : "Answer"}</button><button type="button" data-question-reject title="Declines this question set — the agent is told and continues without answers">Reject</button></div></form>` : pending ? `<p class="chat-request-outcome">Waiting its turn. Answer the active request first.</p>` : resolvedBody;
+  const answers = item.outcome?.kind === "answered" ? item.outcome.answers : [];
+  const answerText = (index: number) => answers[index]?.length ? answers[index]!.join(", ") : "No answer";
+  const resolvedBody = item.questions.map((question, index) => `<p class="chat-request-asked">${escapeHtml(question.prompt)}${answers.length ? `<span class="chat-request-answer">${escapeHtml(answerText(index))}</span>` : ""}</p>`).join("");
+  // What it will ask is read before its turn comes: the answer to the request
+  // in front of it can depend on it.
+  const upcoming = pending && !active ? item.questions.map(question => {
+    const choices = [...question.options.map(option => `${escapeHtml(option.label)}${option.description ? ` <small>${escapeHtml(option.description)}</small>` : ""}`), ...question.allowFreeForm ? ["Your own answer"] : []];
+    return `<div class="chat-question-upcoming"><p>${escapeHtml(question.prompt || question.header)}</p>${choices.length ? `<ul>${choices.map(choice => `<li>${choice}</li>`).join("")}</ul>` : ""}</div>`;
+  }).join("") : "";
+  const body = pending && active ? `<form data-question-form>${tabs}${questions}<div class="chat-request-actions"><button type="submit" data-question-primary class="chat-primary-button">${stepped ? "Next" : "Answer"}</button><button type="button" data-question-reject title="Decline to answer; the agent is told">Decline</button><span class="chat-question-needs" data-question-needs id="${escapeHtmlAttribute(panelId(0))}-needs"></span></div></form>` : pending ? `${upcoming}<p class="chat-request-outcome">Answer the first request before this one.</p>` : resolvedBody;
   const state = requestState(item.status, active);
-  const summaryTrace = state === "resolved" ? ` <span class="chat-request-trace">${item.outcome?.kind === "rejected" ? "Rejected" : "Answered"}</span>` : requestBadge(state);
+  // What was chosen, not only that something was; a set of questions names each.
+  const answered = answers.length === 0 ? "Answered"
+    : `Answered: ${item.questions.map((question, index) => stepped ? `${questionStepLabel(question)}: ${answerText(index)}` : answerText(index)).join(" · ")}`;
+  const summaryTrace = state === "resolved" ? ` <span class="chat-request-trace">${item.outcome?.kind === "rejected" ? "Declined" : escapeHtml(answered)}</span>` : requestBadge(state);
   // A dialog or elicitation says who is asking above the form, offers the
   // link it wants opened as a real link, and keeps the request as received
   // behind a collapsed "Raw request" for a reader auditing what an MCP
@@ -2263,10 +2355,36 @@ function renderQuestion(item: QuestionRequest, open: boolean, active: boolean, o
   const intro = item.intro ? `<p class="chat-request-intro">${escapeHtml(item.intro)}</p>` : "";
   const link = item.link ? `<p class="chat-request-link"><a href="${escapeHtmlAttribute(item.link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.link)}</a></p>` : "";
   const raw = item.schema && pending ? `<details class="chat-request-raw"><summary>Raw request</summary><pre>${escapeHtml(JSON.stringify(item.schema, null, 1))}</pre></details>` : "";
-  return `<details class="chat-item chat-request" data-chat-item-id="${escapeHtmlAttribute(item.id)}"${requestAttributes(state)}${timestampAttribute(item.createdAt)}${open || pending ? " open" : ""}${item.source ? ` data-question-source="${escapeHtmlAttribute(item.source)}"` : ""}><summary>${heading}${summaryTrace}</summary>${requestOrigin(origin, allowSubagents)}${intro}${link}${body}${raw}</details>`;
+  return `<details class="chat-item chat-request" data-chat-item-id="${escapeHtmlAttribute(item.id)}"${requestAttributes(state)}${timestampAttribute(item.createdAt)}${open || pending ? " open" : ""}${item.source ? ` data-question-source="${escapeHtmlAttribute(item.source)}"` : ""}><summary><span>${heading}</span>${summaryTrace}</summary>${requestOrigin(origin, allowSubagents)}${intro}${link}${body}${raw}</details>`;
+}
+
+/** A path written as inline code. Read only once a reply is complete: its
+ *  code is rebuilt with every streamed token. */
+function decorateCodeFileLinks(container: HTMLElement): void {
+  if (container.matches('[data-complete="false"]')) return;
+  for (const code of container.querySelectorAll<HTMLElement>(".markdown-body code")) {
+    if (code.childElementCount > 0 || code.closest("a, button, pre, summary, .chat-visual")) continue;
+    const candidate = code.textContent ?? "";
+    if (candidate.length > 512 || !/^[^\s]*[./][^\s]*$/.test(candidate) || !resolveWorkspaceFileReference(candidate, appState.roots)) continue;
+    code.replaceChildren(fileReferenceButton(candidate));
+  }
+}
+
+function fileReferenceButton(reference: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "chat-inline-file-ref";
+  button.dataset.fileRef = reference;
+  // Label with the workspace-relative path (the reference keeps the
+  // absolute form so navigation still resolves), matching fileButton.
+  // An absolute path as link text overruns a phone-width line on its own.
+  button.textContent = workspaceRelative(reference);
+  button.title = `Open ${reference} in Preview`;
+  return button;
 }
 
 export function decorateFileLinks(container: HTMLElement): void {
+  decorateCodeFileLinks(container);
   for (const anchor of container.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     let candidate: string;
     try { candidate = decodeURIComponent(anchor.getAttribute("href") ?? "").replace(/^\.\//, ""); }
@@ -2284,7 +2402,8 @@ export function decorateFileLinks(container: HTMLElement): void {
   const textNodes: Text[] = [];
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
-    if (!node.parentElement?.closest("a, button, code, pre, textarea")) textNodes.push(node);
+    // A summary is one target already: it opens the row that holds the link.
+    if (!node.parentElement?.closest("a, button, code, pre, summary, textarea")) textNodes.push(node);
   }
   const pattern = /(?:\/|\.\/)?[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)+(?::\d+)?/g;
   for (const node of textNodes) {
@@ -2295,16 +2414,7 @@ export function decorateFileLinks(container: HTMLElement): void {
     let offset = 0;
     for (const match of matches) {
       fragment.append(text.slice(offset, match.index));
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "chat-inline-file-ref";
-      button.dataset.fileRef = match[0];
-      // Label with the workspace-relative path (the reference keeps the
-      // absolute form so navigation still resolves), matching fileButton.
-      // An absolute path as link text overruns a phone-width line on its own.
-      button.textContent = workspaceRelative(match[0]);
-      button.title = match[0];
-      fragment.append(button);
+      fragment.append(fileReferenceButton(match[0]));
       offset = match.index! + match[0].length;
     }
     fragment.append(text.slice(offset));
@@ -2330,7 +2440,7 @@ export function compactionLabel(item: Extract<ConversationItem, { type: "compact
 const WAKEUP_ICON = `<svg class="chat-wakeup-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 export function statusLabel(status: ConversationStatus): string {
-  return ({ idle: "Ready", sending: "Sending", running: "Working", completed: "Completed", interrupted: "Cancelled", failed: "Failed", background: "Background work running", retrying: "Retrying", compacting: "Compacting context", scheduled: "Wakeup scheduled" })[status];
+  return ({ idle: "Ready", sending: "Sending", running: "Working", completed: "Completed", interrupted: "Stopped", failed: "Failed", background: "Background work running", retrying: "Retrying", compacting: "Compacting context", scheduled: "Wakeup scheduled" })[status];
 }
 
 function counts(additions?: number, deletions?: number): string {

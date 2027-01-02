@@ -24,8 +24,9 @@ answers, and `shell/screen-edges-stamp.ts` is its one writer:
   links the stylesheet after the head's script. As a rail the bar takes no
   bottom strip: `tabBarBottomInset()` reports only the bottom inset.
 - The corner allowance (`--corner-top`, part of `--usable-top`): 18 points
-  where a rounded top corner has no inset over it. iOS reports no radius, so
-  the rule in `shared/corner-allowance.ts` is a constant with conditions. It is
+  where a rounded top corner has no inset over it, and 22 on an iPhone Duo's
+  cover display, in landscape only. iOS reports no radius, so the rule in
+  `shared/corner-allowance.ts` is constants with conditions. It is
   self-contained because the Hub's pages embed its source.
 - The status corner (`data-status-corner`, `--surface-top`,
   `--status-corner-width/height`): where a tall top inset holds only a status
@@ -76,15 +77,26 @@ puts a question's field.
 document, and the installed app's root is `100lvh` tall so the layout reaches
 the screen's bottom edge.
 
+**The reading place.** `shell/reading-anchor.ts` keeps what is at the top of
+the Preview there whenever the Preview changes size, whatever the cause and
+whichever element scrolls. It notes an anchor (a heading or block near the top,
+or a line of a tall block's text) and its distance from the header, only when
+the reader's scroll put them there. A `ResizeObserver` on the document and its
+panes puts the anchor back after each reflow, before it is painted. The browser's
+own scroll anchoring is off for the Preview (`overflow-anchor: none`): Chromium's
+answers a change and not its return. Code that scrolls the Preview for the reader
+says so: `goTo(element)` for a jump, `readingPlaced()` after placing a scroll
+itself, `keepInView()` for a match or heading a lower Preview must keep, and
+`keepReading(change)` around a change that lays the document out anew.
+
 **The split.** `shell/split-layout.ts` is the pure layout: from the usable
 area, the tab bar's placement, the stored choice and ratios, the visible
 height and the active tab, it returns `off`, `side` or `stacked` and the two
 pane rectangles. `shell/split.ts` writes them to `<html>` (`data-split`, the
-pane properties), owns the control in the tab bar, the divider and the
-reading-position carry, and announces changes through
-`onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
-points, with the tab bar counted whether or not Chat has hidden it for a
-focused input. Preview-bound navigation leaves the active tab alone while
+pane properties), owns the control in the tab bar and the divider, and
+announces changes through `onSplitLayoutChange`. A viewport is roomy enough for a split by its size in
+points, with the tab bar counted whether or not a software keyboard has
+hidden it. Preview-bound navigation leaves the active tab alone while
 Preview is showing in a pane (`previewShowsBesideActiveTab()`). A navigation
 and Find both need Preview on screen at once (`revealPreviewSurface()`), as
 Project Search needs Files (`revealFilesSurface()`) and the terminal's new-pane
@@ -118,7 +130,7 @@ over Preview (the picker's bar, review mode's sheet, the quote confirmation,
 Add to chat's placement) take Preview's own box from `previewOverlayInsets()`:
 its pane in a split, or the width beside the side insets and a rail above the
 tab bar. Preview's narrow rules apply to a phone-width pane too
-(`data-split-preview="narrow"`), and rendered HTML fills the pane, scrolling
+(`data-pane="narrow"` on `.preview-shell`, `src/shell/preview-header-width.ts`), and rendered HTML fills the pane, scrolling
 inside its frame.
 
 The e2e stand-ins for the iPhone Duo's displays are in

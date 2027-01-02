@@ -11,9 +11,9 @@ async function expectSidebarHeaderFits(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
     const sidebar = box(".sidebar");
-    const wordmark = box(".sidebar-header .brand-wordmark");
+    const brand = box(".sidebar-header .connection-label");
     const controls = box(".sidebar-header-actions");
-    return wordmark.width > 0 && wordmark.right <= controls.left + 1 && controls.right <= sidebar.right + 1;
+    return brand.width > 0 && brand.right <= controls.left + 1 && controls.right <= sidebar.right + 1;
   })).toBe(true);
 }
 
@@ -26,7 +26,7 @@ for (const engine of ["chromium", "webkit"] as const) {
     const context = await browser.newContext({ storageState: await hubContext.storageState(),
       viewport: { width: 1194, height: 834 }, hasTouch: true, isMobile: true });
     const page = await context.newPage();
-    const notifications = page.getByRole("button", { name: "Notifications", exact: true });
+    const notifications = page.getByRole("button", { name: "Manage notifications", exact: true });
     try {
       await page.addInitScript(basePath => {
         localStorage.setItem(`uatu:presentation:v1:${encodeURIComponent(basePath)}:uatu:ui-mode`, "desktop");

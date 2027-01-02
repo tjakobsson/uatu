@@ -79,7 +79,6 @@ export function createRepositoryRefresh(options: {
     const wait = lastStart + gap - clock.now();
     if (wait <= 0) { void refresh(); return; }
     dirty = true;
-    armStaleNotice();
     gapTimer ??= clock.setTimer(() => { gapTimer = null; paced(); }, wait);
   }
 

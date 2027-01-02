@@ -28,7 +28,7 @@ for (const touch of [false, true]) {
       await expect(page.locator("#switcher-footer").getByRole("link", { name: "Settings" })).toBeVisible();
       // No Checkouts heading over an empty list, and no + New.
       await expect(page.locator("#switcher-checkouts-section")).toBeHidden();
-      await expect(menu.getByRole("heading", { name: "Checkouts" })).toBeHidden();
+      await expect(menu.getByRole("heading", { name: "Other workspaces" })).toBeHidden();
       await expect(menu.getByRole("option")).toHaveCount(0);
       await expect(menu.getByRole("button", { name: /^New worktree in / })).toHaveCount(0);
       // A search that finds nothing keeps it folded; clearing it changes nothing.

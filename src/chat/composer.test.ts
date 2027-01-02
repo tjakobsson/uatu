@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Composer, steersWhileBusy, type ComposerConversation, type ComposerPresentation, type ComposerTransport } from "./composer";
+import { Composer, steersWhileBusy, type ComposerConversation, type ComposerEdit, type ComposerPresentation, type ComposerTransport } from "./composer";
 import { ChatTransportError } from "./client";
 import { QUOTE_BOUNDARY } from "../preview/quote";
 import { ConversationProjection } from "./adapter/conversation-projection";
@@ -7,7 +7,7 @@ import { ConversationReplay } from "./replay";
 import { IdempotencyReceipts } from "./receipts";
 import { applyChatEvent } from "./projection";
 import type { ChatProjection } from "./projection";
-import { steerRefusedNotice, type ConversationSnapshot, type MessageAttachment, type QueuedMessage, type ReversibleHistoryResult } from "./types";
+import { steerRefusedNotice, type ConversationSnapshot, type MessageAttachment, type QueuedMessage, type QueueEdit, type QueueEditResult, type ReversibleHistoryResult } from "./types";
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -24,6 +24,8 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
   let projection: ChatProjection = { conversationId: "one", generation: "g", sequence: 0, cursor: "", status: "running", items: [], queued: [], acceptedDrafts: [], queueRevision: 0, configurationRevision: 0 };
   const texts = new Map<string, string>();
   const steering = new Map<string, boolean>();
+  const kept = new Map<string, string>();
+  const edits = new Map<string, ComposerEdit>();
   const released: string[] = [], created: string[] = [], prompts: Parameters<ComposerTransport["prompt"]>[] = [];
   const errors: Array<[string | null, string | undefined]> = [], notes: Array<string | null> = [];
   let refresh: ComposerConversation["refresh"] = async () => true;
@@ -32,6 +34,7 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
     uploadAttachment: async () => ({ id: `upload-${++count}`, mimeType: "image/png", sizeBytes: 5 }),
     attachmentUrl: id => `/attachment/${id}`,
     generate: async () => ({ text: "Answer" }), removeQueued: async () => ({ removed: true }),
+    editQueued: async (_id, messageId, _request, edit) => edit.action === "begin" ? { messageId, editId: "edit-1", ...(({ text, attachments }) => ({ text, attachments }))(projection.queued.find(queued => queued.id === messageId)!) } : { messageId },
     changeDelivery: async (_id, messageId, _request, delivery) => ({ messageId, delivery }),
     sendNow: async (_id, messageId) => ({ messageId, delivery: "steer" }),
     discardUnconfirmedSteer: async () => ({ discarded: true, outcomeUnconfirmed: true }),
@@ -49,17 +52,19 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
   };
   const presentation: ComposerPresentation = {
     changed: () => {}, error: (text, id) => { errors.push([text, id]); }, note: text => { notes.push(text); },
-    announce: () => {}, accepted: () => {}, heldByHold: () => {},
+    announce: () => {}, accepted: () => {}, heldByHold: () => {}, intoTranscript: () => {},
   };
   const quotes = new Map<string, readonly string[]>();
   const composer = new Composer(context, transport, {
     read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); },
     readQuotes: id => quotes.get(id) ?? [], writeQuotes: (id, list) => { quotes.set(id, list); },
+    readKept: id => kept.get(id) ?? "", writeKept: (id, text) => { kept.set(id, text); },
+    readEdit: id => edits.get(id) ?? null, writeEdit: (id, edit) => { if (edit) edits.set(id, edit); else edits.delete(id); },
   }, presentation, {
     create: () => { const url = `blob:preview-${created.length}`; created.push(url); return url; },
     release: url => { released.push(url); }, id: () => `request-${++count}`,
   });
-  return { composer, context, transport, presentation, texts, quotes, prompts, errors, notes, released, created, steering,
+  return { composer, context, transport, presentation, texts, quotes, kept, edits, prompts, errors, notes, released, created, steering,
     projection: () => projection,
     setProjection: (value: Partial<ChatProjection>) => { projection = { ...projection, ...value }; },
     select: (id: string) => { selected = id; projection = { ...projection, conversationId: id }; },
@@ -391,31 +396,290 @@ test("fresh receipt cannot resurrect a queue entry after the stream or projectio
   }
 });
 
-test("pending Edit waits for withdrawal then merges latest originating text and attachments", async () => {
-  const removed = deferred<{ removed: boolean }>(); const f = fixture({ removeQueued: () => removed.promise });
+test("pending Edit waits for the server's hold, then sets the latest draft aside whole", async () => {
+  const begun = deferred<QueueEditResult>(); const f = fixture({ editQueued: () => begun.promise });
   f.setProjection({ queued: [entry({ attachments: [{ id: "stored", name: "old.png", mimeType: "image/png" }] })] });
   f.composer.edit("Draft"); const edited = f.composer.pending("native-original", "edit");
-  expect(f.texts.get("one")).toBe("Draft"); f.composer.edit("Newer"); removed.resolve({ removed: true }); await edited;
-  expect(f.texts.get("one")).toBe("Pending\nNewer"); expect(f.composer.pendingAttachments()[0]?.previewUrl).toBe("/attachment/stored");
+  expect(f.texts.get("one")).toBe("Draft"); f.composer.edit("Newer"); begun.resolve({ messageId: "held", editId: "edit-1", text: "Pending", attachments: [{ id: "stored", name: "old.png", mimeType: "image/png" }] }); await edited;
+  expect(f.texts.get("one")).toBe("Pending"); expect(f.kept.get("one")).toBe("Newer"); expect(f.composer.pendingAttachments()[0]?.previewUrl).toBe("/attachment/stored");
   f.composer.removeAttachment(f.composer.pendingAttachments()[0]!); expect(f.released).toEqual([]);
 });
 
-test("pending Edit appends available references and unavailable placeholders in their original order without owning stored URLs", async () => {
+test("pending Edit loads available references and unavailable placeholders in their original order without owning stored URLs", async () => {
   const f = fixture(); await f.composer.attach([image("draft.png")]); f.composer.edit("Draft");
-  const previousMissing: MessageAttachment = { name: "previous-missing.png", mimeType: "image/png" };
-  f.setProjection({ queued: [entry({ text: "Previous", attachments: [previousMissing] })] }); await f.composer.pending("native-original", "edit");
   const first = { id: "first", name: "first.png", mimeType: "image/png" };
   const missing: MessageAttachment = { name: "missing.png", mimeType: "image/png" };
   const second = { id: "second", name: "second.png", mimeType: "image/png" };
   f.setProjection({ queued: [entry({ attachments: [first, missing, second] })] }); await f.composer.pending("native-original", "edit");
-  expect(f.texts.get("one")).toBe("Pending\nPrevious\nDraft");
-  expect(f.composer.pendingAttachments()).toEqual([
-    { id: "upload-1", name: "draft.png", mimeType: "image/png", previewUrl: "blob:preview-0" },
-    { ...first, previewUrl: "/attachment/first" }, { ...second, previewUrl: "/attachment/second" },
-  ]);
-  expect(f.composer.unavailableAttachments()).toEqual([previousMissing, missing]); expect(f.released).toEqual([]);
+  expect(f.texts.get("one")).toBe("Pending");
+  expect(f.composer.pendingAttachments()).toEqual([{ ...first, previewUrl: "/attachment/first" }, { ...second, previewUrl: "/attachment/second" }]);
+  expect(f.composer.unavailableAttachments()).toEqual([missing]); expect(f.released).toEqual([]);
   f.composer.removeAttachment(f.composer.pendingAttachments()[1]!); expect(f.released).toEqual([]);
+  f.composer.swapKeptDraft(); expect(f.texts.get("one")).toBe("Pending");
+  await f.composer.cancelEdit();
+  expect(f.texts.get("one")).toBe("Draft"); expect(f.composer.pendingAttachments().map(item => item.name)).toEqual(["draft.png"]);
   f.composer.dispose(); expect(f.released).toEqual(["blob:preview-0"]);
+});
+
+const queueEvent = (queued: QueuedMessage[], kind: "editing" | "edited" | "removed" | "delivered", messageId = "native-original") =>
+  ({ type: "conversation.queue" as const, conversationId: "one", generation: "g", sequence: 1, queued, change: { kind, messageId } });
+
+test("a lost answer to a saved steer is settled by the entry it went back to the agent as", async () => {
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    throw new ChatTransportError("Response lost", 502);
+  } });
+  f.setProjection({ queued: [entry()] });
+  await f.composer.pending("native-original", "edit");
+  const frame = (queued: QueuedMessage[], kind: "editing" | "steered") => {
+    f.setProjection({ queued });
+    f.composer.observe({ type: "conversation.queue", conversationId: "one", generation: "g", sequence: 1, queued, change: { kind, messageId: queued[0]!.id } }, true);
+  };
+  frame([entry({ delivery: "queue", editId: "edit-1" })], "editing");
+  f.composer.edit("Pending please"); await f.composer.submit();
+  expect(f.composer.editing()).not.toBeNull();
+  frame([entry({ id: "native-second", text: "Pending please" })], "steered");
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe(""); expect(f.errors.at(-1)![0]).toBeNull();
+});
+
+test("only a message that joins the transcript now takes the reader to its end", async () => {
+  const held = [entry({ delivery: "queue", paused: true })];
+  for (const [status, queued, steering, joins] of [
+    ["idle", [], true, 1], ["idle", [], false, 1],
+    // Behind a backlog it is held, unless a steer wakes the agent.
+    ["idle", held, false, 0], ["idle", held, true, 1],
+    ["running", [], true, 0], ["running", [], false, 0],
+  ] as const) {
+    const f = fixture(); let joined = 0;
+    f.presentation.intoTranscript = () => { joined++; };
+    f.steering.set("one", steering); f.setProjection({ status, queued: [...queued] });
+    f.composer.edit("Text"); await f.composer.submit();
+    expect([status, queued.length, steering, joined]).toEqual([status, queued.length, steering, joins]);
+  }
+});
+
+test("saving puts the edited text back in its place, never sends a prompt, and returns the draft set aside; a refusal keeps both", async () => {
+  const steps: QueueEdit[] = []; let refuse = true;
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+    steps.push(edit);
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    if (refuse) throw new ChatTransportError("Too long", 413);
+    return { messageId };
+  } });
+  f.composer.edit("My draft");
+  f.setProjection({ queued: [entry({ delivery: "queue" }), entry({ id: "later", text: "Later", delivery: "queue" })] });
+  await f.composer.pending("native-original", "edit");
+  expect(f.composer.editing()).toEqual({ messageId: "native-original", editId: "edit-1" });
+  f.setProjection({ queued: f.projection().queued.map(held => held.id === "native-original" ? { ...held, editId: "edit-1" } : held) });
+  f.composer.edit("Pending please");
+  await f.composer.submit();
+  expect(f.texts.get("one")).toBe("Pending please"); expect(f.composer.editing()).not.toBeNull(); expect(f.composer.hasKeptDraft()).toBe(true);
+  expect(f.errors.at(-1)![0]).toContain("not saved yet");
+  refuse = false; await f.composer.submit();
+  expect(steps.at(-1)).toEqual({ action: "save", editId: "edit-1", text: "Pending please" });
+  expect(f.projection().queued.map(held => [held.text, held.editId])).toEqual([["Pending please", undefined], ["Later", undefined]]);
+  expect(f.prompts).toEqual([]); expect(f.composer.editing()).toBeNull();
+  expect(f.texts.get("one")).toBe("My draft"); expect(f.composer.hasKeptDraft()).toBe(false);
+});
+
+test("an edited message's images are judged by the model it goes to, not by the composer's", async () => {
+  const seeing = { providerId: "p", modelId: "seeing" }, blind = { providerId: "p", modelId: "blind" };
+  const stored = { id: "stored", name: "old.png", mimeType: "image/png" };
+  for (const [own, composers, saves] of [[seeing, blind, true], [blind, seeing, false]] as const) {
+    const steps: QueueEdit[] = [];
+    const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+      steps.push(edit);
+      return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending", attachments: [stored], model: own } : { messageId };
+    } });
+    f.context.imageSupport = edit => (edit ? edit.model : composers) === blind ? { supported: false, modelName: "Blind" } : { supported: true };
+    f.setProjection({ queued: [entry({ delivery: "queue", attachments: [stored] })] });
+    await f.composer.pending("native-original", "edit");
+    await f.composer.attach([image("new.png")]);
+    expect(f.composer.pendingAttachments()).toHaveLength(saves ? 2 : 1);
+    await f.composer.submit();
+    expect(steps.some(step => step.action === "save")).toBe(saves);
+    expect(f.composer.editing() === null).toBe(saves);
+    // The picker does not change this message, so it is not offered as a way out.
+    if (!saves) expect(f.errors.map(([text]) => text)).toEqual(expect.arrayContaining([expect.stringContaining("This message goes to Blind, which cannot see images")]));
+  }
+});
+
+test("what is added while a save is on its way stays as a draft, images too", async () => {
+  const saved = deferred<QueueEditResult>(); const steps: QueueEdit[] = [];
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => { steps.push(edit); return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending" } : saved.promise; } });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit");
+  await f.composer.attach([image("with.png")]);
+  const save = f.composer.submit();
+  await f.composer.attach([image("after.png")]); f.composer.edit("Newer");
+  saved.resolve({ messageId: "native-original" }); await save;
+  expect(steps.at(-1)).toMatchObject({ action: "save", attachments: [{ name: "with.png" }] });
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Newer");
+  expect(f.composer.pendingAttachments().map(held => held.name)).toEqual(["after.png"]);
+  expect(f.released).toEqual([f.created[0]!]);
+});
+
+test("a save whose only image does not upload leaves the edit open and the kept draft behind it", async () => {
+  const upload = deferred<never>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("My draft"); f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("");
+  const attached = f.composer.attach([image()]), save = f.composer.submit();
+  upload.reject(new Error("offline")); await attached; await save;
+  expect(f.composer.editing()).not.toBeNull();
+  expect(f.texts.get("one")).toBe(""); expect(f.kept.get("one")).toBe("My draft");
+});
+
+test("a save whose edit ends while its image uploads is kept as a draft, not sent as a message", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Changed");
+  const attached = f.composer.attach([image()]), save = f.composer.submit();
+  f.setProjection({ queued: [] }); f.composer.observe(queueEvent([], "removed"), true);
+  expect(f.composer.editing()).toBeNull();
+  upload.resolve({ id: "late", mimeType: "image/png", sizeBytes: 5 }); await attached; await save;
+  expect(f.prompts).toEqual([]);
+  expect(f.texts.get("one")).toBe("Changed"); expect(f.composer.pendingAttachments()).toHaveLength(1);
+});
+
+test("an unanswered save is repeated under one request, and the queue settles one that stays unanswered", async () => {
+  const requests: string[] = [];
+  const f = fixture({ editQueued: async (_id, messageId, request, edit) => {
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    requests.push(request); throw new ChatTransportError("Offline");
+  } });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Changed"); await f.composer.submit();
+  expect(requests).toHaveLength(2); expect(new Set(requests).size).toBe(1); expect(f.texts.get("one")).toBe("Changed");
+  const saved = [entry({ delivery: "queue", text: "Changed" })];
+  f.setProjection({ queued: saved }); f.composer.observe(queueEvent(saved, "edited"), true);
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("");
+});
+
+test("Cancel frees the message unchanged and puts the draft back", async () => {
+  const steps: QueueEdit[] = [];
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => { steps.push(edit); return edit.action === "begin" ? { messageId, editId: "edit-1", text: "Pending" } : { messageId }; } });
+  f.composer.edit("My draft"); f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Unwanted"); await f.composer.cancelEdit();
+  expect(steps.at(-1)).toEqual({ action: "cancel", editId: "edit-1" });
+  expect(f.projection().queued[0]).toMatchObject({ text: "Pending", editId: undefined }); expect(f.texts.get("one")).toBe("My draft");
+});
+
+test("an image still uploading when its edit is cancelled joins no other draft", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("My draft"); f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  await f.composer.pending("native-original", "edit");
+  const attached = f.composer.attach([image()]);
+  await f.composer.cancelEdit();
+  upload.resolve({ id: "late", mimeType: "image/png", sizeBytes: 5 }); await attached;
+  expect(f.texts.get("one")).toBe("My draft"); expect(f.composer.pendingAttachments()).toEqual([]);
+});
+
+test("the kept draft is not switched to while an image uploads into the other", async () => {
+  const upload = deferred<{ id: string; mimeType: string; sizeBytes: number }>();
+  const f = fixture({ uploadAttachment: () => upload.promise });
+  f.composer.edit("New"); f.kept.set("one", "Kept");
+  const attached = f.composer.attach([image()]);
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("New"); expect(f.errors.at(-1)![0]).toContain("Wait for the images");
+  upload.resolve({ id: "stored", mimeType: "image/png", sizeBytes: 5 }); await attached;
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("Kept"); expect(f.composer.pendingAttachments()).toEqual([]);
+});
+
+test("a refused save ends an edit taken over before the queue ever showed it", async () => {
+  const f = fixture({ editQueued: async (_id, messageId, _request, edit) => {
+    if (edit.action === "begin") return { messageId, editId: "edit-1", text: "Pending" };
+    throw new ChatTransportError("The edit has ended", 409);
+  } });
+  f.setProjection({ queued: [entry({ delivery: "queue" })] });
+  await f.composer.pending("native-original", "edit"); f.composer.edit("Half done");
+  const taken = [entry({ delivery: "queue", editId: "edit-2" })];
+  f.setProjection({ queued: taken }); f.composer.observe(queueEvent(taken, "editing"), true);
+  expect(f.composer.editing()).not.toBeNull();
+  await f.composer.submit();
+  f.composer.observe(queueEvent(taken, "editing"), true);
+  expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Half done");
+});
+
+test("text that comes back while a queued message is edited joins the kept draft, not the edit", async () => {
+  const response = deferred<ReturnType<typeof acceptance>>();
+  const f = fixture({ prompt: async () => response.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  f.composer.edit("On its way"); await f.composer.attach([image()]);
+  const sent = f.composer.submit();
+  await f.composer.pending("native-original", "edit");
+  expect(f.texts.get("one")).toBe("Pending");
+  response.reject(new ChatTransportError("Refused", 422)); await sent;
+  expect(f.texts.get("one")).toBe("Pending"); expect(f.composer.pendingAttachments()).toEqual([]);
+  await f.composer.cancelEdit();
+  expect(f.texts.get("one")).toBe("On its way"); expect(f.composer.pendingAttachments()).toHaveLength(1);
+});
+
+test("a steer the agent refuses while a queued message is edited waits as the kept draft", async () => {
+  const f = fixture({ prompt: async () => acceptance({ awaitingConfirmation: true }) });
+  f.setProjection({ queued: [entry({ delivery: "queue", editId: "edit-1" })] });
+  f.composer.edit("Steer this"); await f.composer.submit();
+  const { requestId } = f.projection().acceptedDrafts[0]!;
+  await f.composer.pending("native-original", "edit");
+  f.composer.observe(refusalEvent(requestId), true);
+  expect(f.texts.get("one")).toBe("Pending"); expect(f.kept.get("one")).toBe("Steer this");
+});
+
+test("history and the edit of a queued message do not overlap", async () => {
+  const undone = deferred<ReversibleHistoryResult>(), begun = deferred<QueueEditResult>();
+  const f = fixture({ undo: () => undone.promise, editQueued: () => begun.promise });
+  f.setProjection({ queued: [entry({ delivery: "queue" })] });
+  const undo = f.composer.history("undo", "one");
+  await f.composer.pending("native-original", "edit");
+  expect(f.composer.editing()).toBeNull(); expect(f.errors.at(-1)![0]).toContain("Wait for");
+  undone.resolve({ outcome: "nothing-to-undo", state: { canUndo: false, canRedo: false, staged: false, revertedMessages: [] } }); await undo;
+  const edit = f.composer.pending("native-original", "edit") as Promise<void>;
+  await f.composer.history("undo", "one");
+  expect(f.errors.at(-1)![0]).toContain("Save or cancel");
+  begun.resolve({ messageId: "native-original", editId: "edit-1", text: "Pending" }); await edit;
+  expect(f.texts.get("one")).toBe("Pending");
+});
+
+test("an edit ended elsewhere keeps the text as a draft; frames older than the edit end nothing", async () => {
+  for (const [queued, kind, words] of [[[entry({ delivery: "queue", editId: "edit-2" })], "editing", "somewhere else"], [[], "removed", "no longer in the queue"]] as const) {
+    const f = fixture(); f.setProjection({ queued: [entry({ delivery: "queue" })] });
+    await f.composer.pending("native-original", "edit"); f.composer.edit("Half done");
+    f.composer.observe(queueEvent(f.projection().queued, "edited", "another"), true);
+    expect(f.composer.editing()).not.toBeNull();
+    const own = [entry({ delivery: "queue", editId: "edit-1" })];
+    f.setProjection({ queued: own }); f.composer.observe(queueEvent(own, "editing"), true);
+    expect(f.composer.editing()).not.toBeNull();
+    f.setProjection({ queued: [...queued] }); f.composer.observe(queueEvent([...queued], kind), true);
+    expect(f.composer.editing()).toBeNull(); expect(f.texts.get("one")).toBe("Half done"); expect(f.errors.at(-1)![0]).toContain(words);
+  }
+});
+
+test("a reload continues the edit with the message's own images", () => {
+  const f = fixture(); f.edits.set("one", { messageId: "native-original", editId: "edit-1" }); f.texts.set("one", "Half done");
+  const held = entry({ delivery: "queue", editId: "edit-1", attachments: [{ id: "stored", name: "old.png", mimeType: "image/png" }] });
+  f.composer.acceptSnapshot({ conversation: { id: "one", title: "One", createdAt: 1, updatedAt: 1, status: "running" }, configuration: {}, generation: "g", cursor: "g:0", items: [], queued: [held] }, []);
+  expect(f.composer.editing()).not.toBeNull(); expect(f.texts.get("one")).toBe("Half done");
+  expect(f.composer.pendingAttachments().map(item => item.id)).toEqual(["stored"]);
+});
+
+test("while editing, neither a second edit, a side question nor a history step runs", async () => {
+  const steps: string[] = []; const f = fixture({ editQueued: async (_id, messageId, _request, edit) => { steps.push(`${edit.action} ${messageId}`); return { messageId, editId: "edit-1", text: "Pending" }; }, undo: async () => { throw new Error("unused"); } });
+  f.setProjection({ queued: [entry({ delivery: "queue" }), entry({ id: "second", delivery: "queue" })] });
+  await f.composer.pending("native-original", "edit");
+  expect(f.composer.pending("second", "edit")).toBeUndefined(); expect(f.errors.at(-1)![0]).toContain("Save or cancel");
+  f.composer.edit("/btw why?"); await f.composer.submit(); expect(f.errors.at(-1)![0]).toContain("cannot wait in the queue");
+  await f.composer.history("undo", "one"); expect(f.errors.at(-1)![0]).toContain("Save or cancel");
+  expect(steps).toEqual(["begin native-original"]); expect(f.prompts).toEqual([]);
+});
+
+test("a third text is refused before anything leaves the queue", async () => {
+  const f = fixture(); f.kept.set("one", "Kept"); f.composer.edit("Another");
+  f.setProjection({ queued: [entry()] });
+  expect(f.composer.pending("native-original", "edit")).toBeUndefined();
+  expect(f.errors.at(-1)![0]).toContain("already kept"); expect(f.texts.get("one")).toBe("Another"); expect(f.composer.editing()).toBeNull();
 });
 
 test("explicit terminal evidence before unknown withdrawal prevents recreating uncertain ownership", async () => {
@@ -426,7 +690,7 @@ test("explicit terminal evidence before unknown withdrawal prevents recreating u
 });
 
 test("withdrawal uncertainty permits cancellation-only retry against the original native ID", async () => {
-  const ids: string[] = []; let attempts = 0; const f = fixture({ removeQueued: async (_id, messageId) => { ids.push(messageId); if (++attempts === 1) throw new ChatTransportError("Unknown", 502); return { removed: true }; } });
+  const ids: string[] = []; const f = fixture({ editQueued: async (_id, messageId) => { ids.push(messageId); throw new ChatTransportError("Unknown", 502); }, removeQueued: async (_id, messageId) => { ids.push(messageId); return { removed: true }; } });
   f.setProjection({ queued: [entry()] }); f.composer.edit("Private"); await f.composer.pending("native-original", "edit");
   expect(f.composer.pending("native-original", "edit")).toBeUndefined(); expect(f.texts.get("one")).toBe("Private");
   await f.composer.pending("native-original", "remove"); expect(ids).toEqual(["native-original", "native-original"]); expect(f.projection().queued).toEqual([]);
@@ -597,9 +861,10 @@ test("history result survives failed refresh; retry refreshes without another mu
 });
 
 test("history replaces available references and unavailable placeholders while releasing only replaced owned previews", async () => {
-  const f = fixture(); await f.composer.attach([image("draft.png")]);
+  const f = fixture();
   f.setProjection({ queued: [entry({ attachments: [{ id: "old", name: "old.png", mimeType: "image/png" }, { name: "old-missing.png", mimeType: "image/png" }] })] });
-  await f.composer.pending("native-original", "edit");
+  await f.composer.pending("native-original", "edit"); await f.composer.attach([image("draft.png")]);
+  f.edits.clear(); // The edit ended elsewhere; its content stayed as a draft.
   const first = { id: "first", name: "first.png", mimeType: "image/png" };
   const missing: MessageAttachment = { name: "missing.png", mimeType: "image/png" };
   const second = { id: "second", name: "second.png", mimeType: "image/png" };
@@ -864,6 +1129,16 @@ test("quotes: a prompt over the byte limit is not sent and nothing is cleared", 
   expect(f.prompts).toHaveLength(0);
   expect(f.texts.get("one")).toBe("Typed"); expect(f.composer.pendingQuotes()).toHaveLength(2);
   expect(f.errors.at(-1)).toEqual(["This message is too large to send: 81 KiB with its quotes, and the limit is 64 KiB. Remove a quote or shorten the text, then send again.", "one"]);
+});
+
+test("quotes: a kept draft has its own quotes, and trades them with the draft being written", () => {
+  const f = fixture();
+  f.kept.set("one", `Kept\n\n${B}\n${QUOTE_A}`);
+  f.composer.edit("New"); f.composer.attachQuotes("one", [QUOTE_B]);
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("Kept"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
+  f.composer.swapKeptDraft();
+  expect(f.texts.get("one")).toBe("New"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_B]);
 });
 
 test("quotes: history restoring a quoted message puts its quotes back as attachments", async () => {

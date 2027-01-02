@@ -1,5 +1,5 @@
-// Sidebar shell — top-level rendering of the sidebar (`renderSidebar`),
-// collapse / expand chrome, and the resizable width control. Extracted
+// Sidebar shell — top-level rendering of the sidebar (`renderSidebar`) and
+// the resizable width control; shell/sidebar-visibility.ts owns collapse. Extracted
 // from `app.ts` so the entire sidebar boot dance + main render lives
 // together in the sidebar/ feature folder.
 
@@ -11,7 +11,7 @@ import {
   filterEmptyStateCopy,
   renderChangeOverview,
 } from "./change-overview";
-import { filesQuery, syncFilesPaneFilterControl } from "./files-filter";
+import { applyFilesPaneFilter, clearFilesQuery, filesQuery, focusFilesQuery, syncFilesPaneFilterControl } from "./files-filter";
 import { renderGitLog } from "./git-log";
 import {
   renderPanelsMenu,
@@ -19,21 +19,23 @@ import {
   syncPaneDom,
 } from "./panes";
 import { ensureTreeView } from "./tree-mount";
+import { findDocument } from "../shared/types";
 import type { DocumentPatch } from "../shared/document-updates";
 import { syncIndexStatus } from "../shell/index-status";
 import { matchesFileQuery, RecentModel } from "./recent-model";
 import { RecentView } from "./recent-view";
+import { copyTreePalette } from "./file-row-look";
+import { onColorSchemeChange } from "../shell/theme";
 import { applyUserRowClick } from "../shell/follow";
+import { initSeparator } from "../shared/separator";
 import { isDocumentVisible } from "../shared/file-visibility";
 import { syncIgnoredVisibilityControl } from "./ignored-visibility";
-import { reconcileSearchVisibility } from "./search-pane";
+import { openSearchPane, reconcileSearchVisibility } from "./search-pane";
 import { auditionFromFiles, filesMediaType } from "./media-browsing";
 import { matchesMediaType } from "./media-browsing-model";
 
 const appShellElementMaybe = document.querySelector<HTMLDivElement>(".app-shell");
 const sidebarResizerElementMaybe = document.querySelector<HTMLDivElement>("#sidebar-resizer");
-const sidebarCollapseElementMaybe = document.querySelector<HTMLButtonElement>("#sidebar-collapse");
-const sidebarExpandElementMaybe = document.querySelector<HTMLButtonElement>("#sidebar-expand");
 const treeElementMaybe = document.querySelector<HTMLDivElement>("#tree");
 const treeEmptyMessageElementMaybe = document.querySelector<HTMLElement>("#tree-empty-message");
 const documentCountElementMaybe = document.querySelector<HTMLElement>("#document-count");
@@ -41,8 +43,6 @@ const documentCountElementMaybe = document.querySelector<HTMLElement>("#document
 if (
   !appShellElementMaybe
   || !sidebarResizerElementMaybe
-  || !sidebarCollapseElementMaybe
-  || !sidebarExpandElementMaybe
   || !treeElementMaybe
   || !treeEmptyMessageElementMaybe
   || !documentCountElementMaybe
@@ -54,15 +54,21 @@ if (
 // throw-if-null guard above doesn't survive into function bodies.
 const appShellElement: HTMLDivElement = appShellElementMaybe;
 const sidebarResizerElement: HTMLDivElement = sidebarResizerElementMaybe;
-const sidebarCollapseElement: HTMLButtonElement = sidebarCollapseElementMaybe;
-const sidebarExpandElement: HTMLButtonElement = sidebarExpandElementMaybe;
 const treeElement: HTMLDivElement = treeElementMaybe;
 const treeEmptyMessageElement: HTMLElement = treeEmptyMessageElementMaybe;
 const documentCountElement: HTMLElement = documentCountElementMaybe;
 const recentElement = document.querySelector<HTMLElement>("#recent-files")!;
 const recentModel = new RecentModel();
 let recentRoots: typeof appState.roots | null = null;
-const recentView = new RecentView(recentElement, recentModel, applyUserRowClick, auditionFromFiles);
+const recentView = new RecentView(recentElement, recentModel, applyUserRowClick, auditionFromFiles, focusFilesQuery, doc => ensureTreeView().gitStatusOf(doc));
+// Recent's rows look like the tree's, whose colours follow the system's scheme.
+let recentHasPalette = false;
+onColorSchemeChange(() => { recentHasPalette = false; queueMicrotask(syncRecentPalette); });
+function syncRecentPalette(): void {
+  if (recentHasPalette || recentElement.hidden) return;
+  copyTreePalette(treeElement, recentElement);
+  recentHasPalette = true;
+}
 
 export function currentAuditionDocuments() {
   return appState.filesPaneFilter === "recent" ? recentView.getDocuments().filter(doc => isDocumentVisible(doc, appState.showIgnored)
@@ -82,28 +88,132 @@ function setResultCount(count: number): void {
 function syncFilesPresentation(): void {
   const view = ensureTreeView();
   view.setQuery(filesQuery);
+  syncHiddenNotice();
   const recent = appState.filesPaneFilter === "recent";
   syncIgnoredVisibilityControl();
   const entries = recentModel.entries(filesQuery).filter(doc => isDocumentVisible(doc, appState.showIgnored) && matchesMediaType(doc, filesMediaType));
   recentElement.hidden = !recent;
-  if (recent) recentView.update(entries, appState.selectedId);
+  syncRecentPalette();
+  if (recent) recentView.update(entries, appState.selectedId, filesQuery);
   const filterEmpty = appState.filesPaneFilter === "changed" && !view.hasFilterMembers();
-  const count = recent ? entries.length : filterEmpty ? 0 : view.getVisibleLeafCount();
+  const listed = recent ? entries.length : filterEmpty ? 0 : view.getVisibleLeafCount();
+  // Changed also lists the open file when it has not changed, so the reader
+  // does not lose it; that row is no changed file and is not counted.
+  const count = !recent && !filterEmpty && view.hasUnchangedSelectionListed() ? listed - 1 : listed;
   setResultCount(count);
   // The count is files only; unlisted ignored folder rows still need a tree.
   const folderRows = !recent && !filterEmpty && view.hasVisibleFolderRows();
-  treeElement.hidden = recent || count === 0 && !folderRows;
+  treeElement.hidden = recent || listed === 0 && !folderRows;
   treeEmptyMessageElement.hidden = count > 0 || folderRows;
-  if (count === 0 && !folderRows) treeEmptyMessageElement.textContent = filesQuery ? "No matching files."
+  if (count === 0 && !folderRows) showEmptyMessage(filesQuery ? emptyQueryCopy(filesQuery)
     : filterEmpty ? filterEmptyStateCopy(appState.repositories)
-    : appState.discovery.status === "ready" ? "No files found in the watched roots."
-    : appState.discovery.status === "error" ? `Indexing failed: ${appState.discovery.message ?? "Unavailable"}` : "Indexing files…";
+    : appState.discovery.status === "ready" ? noFilesCopy()
+    : appState.discovery.status === "error" ? `Indexing failed: ${appState.discovery.message ?? "Unavailable"}` : "Indexing files…",
+    !filesQuery ? null : appState.filesPaneFilter === "changed" ? "all" : "search");
 }
 
-const SIDEBAR_COLLAPSED_KEY = "uatu:sidebar-collapsed";
+// Following a link, Follow or a search result can open a file the filename
+// filter leaves out: the pane says so and offers the way to its row. A filter
+// typed over the file that was open already hides it on purpose.
+let queryBaseline: { query: string; selectedId: string | null } = { query: "", selectedId: null };
+
+function syncHiddenNotice(): void {
+  const { selectedId } = appState;
+  if (queryBaseline.query !== filesQuery) queryBaseline = { query: filesQuery, selectedId };
+  const moved = filesQuery !== "" && selectedId !== null && selectedId !== queryBaseline.selectedId;
+  const doc = moved ? findDocument(appState.roots, selectedId) : undefined;
+  const hidden = doc !== undefined && !matchesFileQuery(recentModel.searchPath(doc), filesQuery) ? doc : null;
+  const notice = document.querySelector<HTMLElement>("#files-hidden-notice")!;
+  const signature = hidden?.id ?? "";
+  if ((notice.dataset.file ?? "") === signature) return;
+  notice.dataset.file = signature;
+  notice.replaceChildren();
+  if (!hidden) return;
+  const text = document.createElement("span");
+  text.textContent = `The filter hides ${hidden.name}.`;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "tree-empty-action";
+  button.textContent = "Clear filter";
+  button.addEventListener("click", () => {
+    clearFilesQuery();
+    if (appState.filesPaneFilter === "recent") recentView.focusFile(hidden.id);
+    else ensureTreeView().focusDocument(hidden.id);
+  });
+  notice.append(text, button);
+}
+
+// Says what the filter searched: only the changed files under Changed.
+function emptyQueryCopy(query: string): string {
+  return appState.filesPaneFilter === "changed" ? `No changed files match “${query}”.` : `No files match “${query}”.`;
+}
+
+// Nothing to list without a filename filter: no file at all, or none that the
+// Files options leave in view.
+function noFilesCopy(): string {
+  return appState.roots.some(root => root.docs.length > 0)
+    ? "The Files options hide every file here." : "No files in this workspace yet.";
+}
+
+// The message is a live region of the pane: rewritten only when it changes.
+// `offer` is the way on from a filename filter without a match.
+function showEmptyMessage(text: string, offer: "all" | "search" | null): void {
+  const signature = `${offer}:${text}`;
+  if (treeEmptyMessageElement.dataset.message === signature) return;
+  treeEmptyMessageElement.dataset.message = signature;
+  treeEmptyMessageElement.textContent = text;
+  if (!offer) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "tree-empty-action";
+  button.textContent = offer === "all" ? "Search all files" : "Search in files instead";
+  button.addEventListener("click", () => {
+    if (offer === "search") {
+      openSearchPane(filesQuery);
+      return;
+    }
+    applyFilesPaneFilter("all");
+    document.querySelector<HTMLInputElement>("#files-query")?.focus();
+  });
+  treeEmptyMessageElement.append(" ", button);
+}
+
+// ArrowDown and Enter from the filename filter: the first match in the order
+// the view lists them.
+export function focusFirstFileMatch(): void {
+  if (appState.filesPaneFilter === "recent") {
+    // The first match can be outside the mounted window.
+    recentView.focusFile(null);
+    return;
+  }
+  const first = firstFileMatch();
+  if (first) ensureTreeView().focusDocument(first.id);
+}
+
+// ArrowDown from an empty filename filter: into the list, at the open file.
+export function focusFilesList(): void {
+  if (appState.filesPaneFilter !== "recent") ensureTreeView().focusList();
+  else recentView.focusFile(appState.selectedId);
+}
+
+export function openFirstFileMatch(): void {
+  const first = firstFileMatch();
+  if (first) applyUserRowClick(first.id);
+}
+
+function firstFileMatch() {
+  const documents = currentAuditionDocuments();
+  const view = ensureTreeView();
+  // The unchanged open file Changed keeps listed is not a match.
+  return appState.filesPaneFilter === "changed"
+    ? documents.find(doc => view.isFilterMember(doc))
+    : documents[0];
+}
+
 const SIDEBAR_WIDTH_KEY = "uatu:sidebar-width";
 const SIDEBAR_MIN_WIDTH = 320;
 const SIDEBAR_MAX_WIDTH = 620;
+let currentWidth = SIDEBAR_MIN_WIDTH;
 
 export function renderSidebar(incremental = false) {
   reconcileSearchVisibility();
@@ -146,18 +256,15 @@ export function renderSidebarPatch(patch: DocumentPatch): void {
   }
   syncFilesPresentation();
   documentCountElement.title = appState.discovery.status === "ready" ? "" : appState.discovery.message ?? "Indexing files…";
-  if (patch.repositories || patch.repositoryState) renderChangeOverview();
+  if (patch.repositories || patch.repositoryState) {
+    renderChangeOverview();
+    schedulePaneHeightNormalization();
+  }
   if (patch.repositories) {
     renderGitLog(); syncFilesPaneFilterControl();
     view.setGitStatus(collectGitStatusEntries(appState.repositories));
+    recentView.refresh();
   }
-}
-
-export function initSidebarCollapse() {
-  const stored = readCollapsedPreference();
-  setSidebarCollapsed(stored, { persist: false });
-  sidebarCollapseElement.addEventListener("click", () => setSidebarCollapsed(true));
-  sidebarExpandElement.addEventListener("click", () => setSidebarCollapsed(false));
 }
 
 export function initSidebarWidth() {
@@ -172,8 +279,9 @@ export function initSidebarWidth() {
     sidebarResizerElement.setPointerCapture(event.pointerId);
     document.body.classList.add("is-resizing-sidebar");
 
+    const held = event.clientX - currentWidth;
     const onMove = (moveEvent: PointerEvent) => {
-      setSidebarWidth(moveEvent.clientX);
+      setSidebarWidth(moveEvent.clientX - held);
     };
     const onUp = () => {
       document.body.classList.remove("is-resizing-sidebar");
@@ -185,6 +293,16 @@ export function initSidebarWidth() {
     sidebarResizerElement.addEventListener("pointermove", onMove);
     sidebarResizerElement.addEventListener("pointerup", onUp);
     sidebarResizerElement.addEventListener("pointercancel", onUp);
+  });
+
+  const sidebar = document.querySelector<HTMLElement>(".sidebar");
+  if (!sidebar) return;
+  initSeparator(sidebarResizerElement, {
+    panel: sidebar,
+    orientation: () => "vertical",
+    grows: () => 1,
+    range: () => ({ now: currentWidth, min: SIDEBAR_MIN_WIDTH, max: SIDEBAR_MAX_WIDTH }),
+    resizeTo: value => setSidebarWidth(value),
   });
 }
 
@@ -202,6 +320,7 @@ function readSidebarWidthPreference(): number {
 
 function setSidebarWidth(width: number, options: { persist?: boolean } = {}) {
   const nextWidth = clampSidebarWidth(width);
+  currentWidth = nextWidth;
   document.documentElement.style.setProperty("--sidebar-width", `${nextWidth}px`);
 
   if (options.persist === false) {
@@ -217,35 +336,4 @@ function setSidebarWidth(width: number, options: { persist?: boolean } = {}) {
 
 function clampSidebarWidth(width: number): number {
   return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(width)));
-}
-
-function readCollapsedPreference(): boolean {
-  try {
-    return presentationLocalStorage()?.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-// Exported for callers that reveal sidebar content programmatically — the
-// project-search shortcut must be able to un-collapse the whole sidebar, or
-// it would focus an input inside `display: none`.
-export function setSidebarCollapsed(collapsed: boolean, options: { persist?: boolean } = {}) {
-  appShellElement.classList.toggle("is-sidebar-collapsed", collapsed);
-  sidebarCollapseElement.setAttribute("aria-expanded", String(!collapsed));
-  sidebarExpandElement.setAttribute("aria-expanded", String(!collapsed));
-
-  if (options.persist === false) {
-    return;
-  }
-
-  try {
-    if (collapsed) {
-      presentationLocalStorage()?.setItem(SIDEBAR_COLLAPSED_KEY, "1");
-    } else {
-      presentationLocalStorage()?.removeItem(SIDEBAR_COLLAPSED_KEY);
-    }
-  } catch {
-    // Ignore storage failures (private mode, quota, etc.).
-  }
 }

@@ -1,5 +1,8 @@
+import { promises as fs } from "node:fs";
+
 import { expect, test } from "./fixtures";
 
+import { workspacePath } from "./config";
 import { treeRow } from "./tree-helpers";
 import { showGitLogPane, standardBeforeEach } from "./fixtures";
 import { captureScreenshot } from "./evidence";
@@ -61,10 +64,34 @@ test("commit preview URLs show an unavailable state when data is missing", async
   await page.goto("/?repository=missing-repo&commit=deadbeef");
 
   await expect(page.locator("#preview-title")).toHaveText("Commit preview unavailable");
-  await expect(page.locator("#preview-path")).toContainText("Repository data is not available for commit deadbeef.");
+  // Said once, where the document would be.
+  await expect(page.locator("#preview")).toContainText("Repository data is not available for commit deadbeef.");
+  await expect(page.locator("#preview-path")).toHaveText("");
   await expect(page.locator("#preview")).toHaveClass(/empty/);
   await showGitLogPane(page);
   await expect(page.locator("#git-log")).toContainText("add feature doc");
+});
+
+test("a commit opens at its top, wherever the document before it was", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { git: true, extras: { "long.md": "# Long\n\n" + "Text.\n\n".repeat(200) } } });
+  // As from a commit with a hundred files.
+  await page.route("**/api/repositories/commit?**", async route => {
+    const { rootPrefixes } = await (await route.fetch()).json();
+    await route.fulfill({ json: { rootPrefixes, total: 100, files: Array.from({ length: 100 }, (_, index) => ({ path: index ? `gone-${index}.ts` : "long.md", lines: { added: 1, removed: 0 } })) } });
+  });
+  await page.goto("/");
+  await showGitLogPane(page);
+  await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+  await expect(page.locator(".commit-files li")).toHaveCount(100);
+  await page.locator(".commit-files a", { hasText: "long.md" }).click();
+  await expect(page.locator("#preview h1")).toHaveText("Long");
+  const shell = page.locator(".preview-shell");
+  await shell.evaluate(element => { element.scrollTop = 1500; });
+  await page.waitForTimeout(300);
+  await page.goBack();
+  await expect(page.locator(".commit-files li")).toHaveCount(100);
+  await page.waitForTimeout(300);
+  expect(await shell.evaluate(element => element.scrollTop)).toBe(0);
 });
 
 test("Git Log rows and the commit preview show the commit's age from its commit time", async ({ page, request }, testInfo) => {
@@ -132,4 +159,79 @@ test("commit ages pause while the page is hidden and catch up when it returns", 
 
   await setHidden(false);
   await expect(age).toHaveText(/^(19|20) minutes ago$/);
+});
+
+test("the arrow keys, Home and End walk the commits, and Enter opens the focused one", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { git: true } });
+  await page.goto("/");
+  await showGitLogPane(page);
+  const commits = page.locator("#git-log .commit-log a");
+  await expect(commits.nth(1)).toBeVisible();
+  await commits.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(commits.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(commits.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(commits.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(commits.first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".commit-preview")).toBeVisible();
+});
+
+test("commit files link previewable images and media but not unsupported binaries", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: {
+    git: true,
+    extras: { "drawing.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+    binaryExtras: {
+      "pixel.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "sound.wav": "AAAA", "clip.mp4": "AAAA", "archive.zip": "AAAA",
+    },
+  } });
+  await page.goto("/");
+  await showGitLogPane(page);
+  await page.locator("#git-log .commit-log a", { hasText: "initial fixture" }).click();
+  const files = page.locator(".commit-files");
+  await expect(files.locator("li > span", { hasText: "archive.zip" })).toBeVisible();
+  for (const name of ["pixel.png", "drawing.svg", "sound.wav", "clip.mp4"]) {
+    const link = files.getByRole("link", { name });
+    await expect(link).toHaveAttribute("href", `/${name}`);
+    await link.click();
+    if (name.endsWith(".png") || name.endsWith(".svg")) {
+      await expect(page.locator("#preview .image-preview img")).toHaveAttribute("alt", name);
+    } else {
+      await expect(page.locator("#preview .media-preview h2")).toHaveText(name);
+    }
+    await page.goBack();
+  }
+});
+
+test("a commit's page has its message once and its files, each opening while it exists", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { git: true } });
+  await page.goto("/");
+  await showGitLogPane(page);
+  await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+  const commit = page.locator(".commit-preview");
+  await expect(page.locator("#preview-title")).toHaveText("add feature doc");
+  await expect(commit.locator("pre")).toHaveText("Full commit message body for review-load hover.");
+  await expect(commit.locator("h3")).toHaveText("1 changed file");
+  await expect(commit.locator("li")).toHaveText(/feature\.md\s*\+3 −0/);
+
+  // A subject alone is the title alone.
+  await page.locator("#git-log .commit-log a", { hasText: "initial fixture" }).click();
+  await expect(page.locator("#preview-title")).toHaveText("initial fixture");
+  await expect(commit.locator("li a").first()).toBeVisible();
+  await expect(commit.locator("pre")).toHaveCount(0);
+  await expect(commit).not.toContainText("initial fixture");
+
+  await page.goBack();
+  await commit.locator("li a", { hasText: "feature.md" }).click();
+  await expect(page.locator("#preview-path")).toHaveText("feature.md");
+  await page.goBack();
+  await fs.rm(workspacePath("feature.md"));
+  await expect(treeRow(page, "feature.md")).toHaveCount(0);
+  await page.reload();
+  await expect(commit.locator("li")).toContainText("feature.md");
+  await expect(commit.locator("li a")).toHaveCount(0);
 });

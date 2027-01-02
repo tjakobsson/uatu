@@ -5,6 +5,7 @@ import {
   ConversationInventoryTracker,
   SerializedInventoryReconciler,
   UNDATED_GROUP,
+  WAITING_GROUP,
   conversationActivitySuffix,
   conversationDayGroup,
   dedupeConversationInventory,
@@ -253,6 +254,17 @@ describe("conversation inventory reconciliation", () => {
     expect(layout(select)).toEqual(["", ["Today", ["old", "new", "earlier-today"]]]);
     expect(select.querySelector("optgroup")).toBe(today);
     expect(select.querySelector("option[value='old']")).toBe(oldOption);
+  });
+
+  test("a waiting conversation stands ahead of the days, and returns to its day when answered", () => {
+    const now = at(9, 25, 15);
+    const { document } = parseHTML("<select></select>");
+    const select = document.querySelector<HTMLSelectElement>("select")!;
+    const list = [conversation("new", "New", at(9, 25, 14)), conversation("old", "Old", at(9, 24, 20))];
+    patchConversationOptions(select, list, item => item.title, item => item.id === "old" ? WAITING_GROUP : conversationDayGroup(item, now));
+    expect(layout(select)).toEqual([["Needs your answer", ["old"]], ["Today", ["new"]]]);
+    patchConversationOptions(select, list, item => item.title, item => conversationDayGroup(item, now));
+    expect(layout(select)).toEqual([["Today", ["new"]], ["Yesterday", ["old"]]]);
   });
 
   test("a list with no dated conversation stays flat, and midnight relabels the headings", () => {

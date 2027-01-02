@@ -28,7 +28,30 @@ export function announceLevelChange(region: HTMLElement, level: () => number, ac
   action();
   const after = level();
   if (Math.abs(after - before) <= LEVEL_EPSILON) return;
-  region.textContent = `Zoom ${zoomLevelLabel(after)}`;
+  sayLevel(region, zoomLevelLabel(after));
+}
+
+function sayLevel(region: HTMLElement, label: string): void {
+  region.textContent = `Zoom ${label}`;
+}
+
+// A fold, a rotation or a resize can change the level with nothing pressed.
+// Run such a change through the function returned: once the size has settled,
+// the level on show (`shown`, "" while there is none) is said, if it is no
+// longer the one from before.
+export function announceSettledLevel(region: HTMLElement, shown: () => string, settleMs = 300): (change: () => void) => void {
+  let before: string | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return change => {
+    before ??= shown();
+    change();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const now = shown();
+      if (before && now && now !== before) sayLevel(region, now);
+      before = null;
+    }, settleMs);
+  };
 }
 
 // A scale change within floating-point rounding is none.

@@ -179,6 +179,50 @@ test.describe("repository preview updates", () => {
     } finally { release(); }
   });
 
+  test("commit files open through the watched spelling of a symlinked repository", async ({ page, request }) => {
+    await page.goto("/README.md");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
+    await deliver(page, state);
+    // Git resolves the link; the document index keeps the watched path.
+    state.repositories[0]!.rootPath = "/physical/real-repository";
+    await deliver(page, repositoryPatch(state));
+    await showGitLogPane(page);
+    await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+    const link = page.locator(".commit-files a");
+    await expect(link).toHaveText("feature.md");
+    await link.click();
+    await expect(page.locator("#preview h1")).toHaveText("Feature");
+  });
+
+  for (const target of ["repository", "subfolder"] as const) test(`a symlink to the ${target} disambiguates a commit file and its nested namesake`, async ({ page, request }) => {
+    await page.goto("/README.md");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    const state: DocumentSnapshot = await request.get("/api/state").then(r => r.json());
+    const root = state.roots[0]!;
+    const file = root.docs.find(doc => doc.relativePath === "feature.md")!;
+    // The same spelling can mean either the whole repository or its
+    // subfolder. Only the server knows which directory the link targets.
+    const folder = root.path.split("/").at(-1)!;
+    const path = `${folder}/feature.md`;
+    root.docs.push({ ...file, id: `${root.path}/${path}`, relativePath: path });
+    state.revision++;
+    await deliver(page, state);
+    state.repositories[0]!.rootPath = "/physical/real-repository";
+    await deliver(page, repositoryPatch(state));
+    const rootPrefixes = { [root.id]: target === "repository" ? "" : `${folder}/` };
+    await page.route("**/api/repositories/commit?*", route => route.fulfill({ json: { files: [{ path, lines: null }], total: 1, rootPrefixes } }));
+    await showGitLogPane(page);
+    await page.locator("#git-log .commit-log a", { hasText: "add feature doc" }).click();
+    const link = page.locator(".commit-files a");
+    await expect(link).toHaveText(path);
+    await expect(link).toHaveAttribute("href", target === "repository" ? `/${path}` : "/feature.md");
+    if (target === "subfolder") {
+      await link.click();
+      await expect(page.locator("#preview h1")).toHaveText("Feature");
+    }
+  });
+
   test("repository patches re-resolve a commit removed from and restored to the log", async ({ page, request }) => {
     await page.goto("/README.md");
     await expect(page.locator("#preview-path")).toHaveText("README.md");
@@ -279,9 +323,8 @@ for (const touch of [false, true]) {
         const selected = state.roots.flatMap(r => r.docs).find(d => d.relativePath === path)!;
         const missing = structuredClone(state);
         missing.roots.forEach(r => { r.docs = r.docs.filter(d => d.id !== selected.id); });
-        // Keep focus on another control and the Files tab throughout background
-        // work (touch mode: the sidebar menu button; the chip is inside its menu).
-        const other = page.locator(touch ? "#sidebar-menu-toggle" : "#follow-toggle");
+        // Keep focus on another control and the Files tab throughout background work.
+        const other = page.locator("#follow-toggle");
         await files(page, touch);
         await other.focus();
         const unrelated = structuredClone(state);

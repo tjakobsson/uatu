@@ -7619,8 +7619,8 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
       declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
       agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
       imageSupport: () => ({ supported: true }), refresh: async () => true, historyEnded: () => {},
-    }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); }, readQuotes: () => [], writeQuotes: () => {} }, {
-      changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
+    }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); }, readQuotes: () => [], writeQuotes: () => {}, readKept: () => "", writeKept: () => {}, readEdit: () => null, writeEdit: () => {} }, {
+      changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {}, intoTranscript: () => {},
     }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });
     try {
       composer.edit("Steer that the agent refuses");

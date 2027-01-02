@@ -4,6 +4,7 @@
 //
 //   data-tab-bar="bottom" | "rail-right" | "rail-left"   where the tab bar goes
 //   --corner-top                 what a bare rounded corner adds to --usable-top
+//   data-bare-corner             a corner with that allowance: sheets keep off the bottom edge
 //   data-status-corner="right"   the surfaces use the band beside the status cluster
 //   --surface-top                where the surfaces start then
 //   --status-corner-width        the room their headers keep free on the right
@@ -66,6 +67,7 @@ export function syncScreenEdges(): ScreenEdges {
   };
   root.setAttribute("data-tab-bar", edges.tabBar);
   property("--corner-top", edges.cornerTop > 0 ? edges.cornerTop : null);
+  root.toggleAttribute("data-bare-corner", edges.cornerTop > 0);
   const corner = edges.statusCorner;
   if (corner) root.setAttribute("data-status-corner", "right");
   else root.removeAttribute("data-status-corner");

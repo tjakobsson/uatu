@@ -5,7 +5,7 @@
     <!-- The embedding page controls where Preview and agent frames may navigate. -->
     <meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>uatu</title>
+    <title>UatuCode</title>
     <base id="preview-base" href="/" />
     <meta name="theme-color" content="#0a1c38" />
     <!-- An installed app covers the whole screen in every orientation and
@@ -18,7 +18,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="stylesheet" href="./styles.css" />
     <!-- Pre-paint stamp: restates resolveUiMode (shell/ui-mode.ts) and
-         readActiveTabPreference (shell/state.ts) because only a classic
+         readBootTab (shell/state.ts) because only a classic
          inline script runs before body parse. Rationale and the equivalence
          tests that keep it from drifting: shell/boot-stamp.test.ts. -->
     <script>
@@ -38,11 +38,25 @@
         const coarse =
           typeof window.matchMedia === "function" &&
           window.matchMedia("(pointer: coarse)").matches;
-        el.setAttribute(
-          "data-ui-mode",
-          mode === "touch" || mode === "desktop" ? mode : coarse ? "touch" : "desktop",
-        );
-        const tab = read("uatu:active-tab");
+        const uiMode = mode === "touch" || mode === "desktop" ? mode : coarse ? "touch" : "desktop";
+        el.setAttribute("data-ui-mode", uiMode);
+        // A document's address shows Preview (shell/state.ts,
+        // opensDocumentAddress); anything else shows the last tab.
+        let opensDocument = false;
+        try {
+          const load = performance.getEntriesByType("navigation")[0]?.type;
+          const url = new URL(window.location.href);
+          const from = document.referrer ? new URL(document.referrer) : null;
+          opensDocument =
+            load !== "reload" &&
+            load !== "back_forward" &&
+            url.pathname.startsWith(base) &&
+            url.pathname.length > base.length &&
+            (!from || from.origin !== url.origin || from.pathname.startsWith(base) || from.pathname === "/login");
+        } catch {
+          /* no address to read: the last tab */
+        }
+        const tab = opensDocument ? "preview" : read("uatu:active-tab");
         el.setAttribute(
           "data-active-tab",
           tab === "files" || tab === "preview" || tab === "chat" || tab === "terminal" ? tab : "preview",
@@ -62,10 +76,48 @@
         } catch (error) {
           /* malformed storage keeps the defaults */
         }
+        // The sidebar's width, restated from sidebar/shell.ts, and what this page
+        // will show once the server has answered: the workspace switcher on a
+        // Hub's page, and the terminal's buttons unless this workspace had none
+        // last time (terminal/panel.ts). Their places are kept until then.
+        const width = Math.max(320, Math.min(620, Math.round(Number(read("uatu:sidebar-width")) || 0)));
+        const collapsed = read("uatu:sidebar-collapsed") === "1";
+        if (document.querySelector('meta[name="uatu-hub"]')?.getAttribute("content") === "true") {
+          el.setAttribute("data-hub-pending", "");
+          el.setAttribute("data-switcher", "");
+        }
+        if (read("uatu:terminal-absent") !== "1") el.setAttribute("data-terminal-pending", "");
         el.setAttribute("data-chat-panel", panelOpen ? "open" : "collapsed");
         if (el.style && el.style.setProperty) {
           el.style.setProperty("--chat-fraction", String(panelFraction));
+          el.style.setProperty("--sidebar-width", `${width}px`);
         }
+        // The panes and the rail, restated from readPaneState (shell/state.ts),
+        // paneCollapsed (sidebar/panes.ts) and resolveChatLayout (chat/surface.ts,
+        // the column that yields to Chat), for the script after the rail.
+        const order = ["change-overview", "search", "files", "git-log", "usage"];
+        const panes = {};
+        let stored = {};
+        try {
+          stored = JSON.parse(read("uatu:sidebar-panes") || "{}") || {};
+        } catch (error) {
+          /* malformed storage keeps the defaults */
+        }
+        for (const id of order) {
+          const value = stored[id] && typeof stored[id] === "object" ? stored[id] : {};
+          panes[id] = {
+            visible: typeof value.visible === "boolean" ? value.visible : id === "change-overview" || id === "files",
+            collapsed: value.collapsed === true,
+          };
+        }
+        if (uiMode === "touch") {
+          const last = read("uatu:touch-expanded-pane");
+          let expanded = last === "none" ? null : order.includes(last) && last !== "search" ? last : "files";
+          if (expanded !== null && !panes[expanded].visible) expanded = panes.files.visible ? "files" : order.find(id => panes[id].visible) ?? null;
+          for (const id of order) panes[id].collapsed = id !== expanded;
+        }
+        const yields = panelOpen && window.innerWidth > 900 && window.innerWidth - width - 6 < 770;
+        window.uatuBootSidebar = { panes, collapsed: collapsed || yields };
       })();
     </script>
   </head>
@@ -101,8 +153,21 @@
          wordmark shows the name, but touch mode hides the sidebar outside
          the Files tab, and a heading must not come and go with it. -->
     <h1 class="sr-only">UatuCode</h1>
+    <!-- Keyboard shortcuts past the chrome (shell/skip-links.ts): out of
+         sight until one has focus. Buttons, because each may have to bring its
+         surface on screen first. -->
+    <nav class="skip-links" aria-label="Skip links">
+      <button type="button" data-skip-to="files">Skip to Files</button>
+      <button type="button" data-skip-to="preview">Skip to Preview</button>
+      <button type="button" data-skip-to="chat">Skip to Chat</button>
+      <button type="button" data-skip-to="terminal" hidden>Skip to Terminal</button>
+      <button type="button" data-skip-to="workspaces" hidden>Switch workspace</button>
+    </nav>
     <div class="app-shell">
-      <aside class="sidebar">
+      <aside id="sidebar" class="sidebar">
+        <!-- One block for everything above the panes: rows on desktop, one
+             slim row that wraps where it must in touch mode. -->
+        <div class="sidebar-top">
         <div class="sidebar-header">
           <div class="brand">
             <svg class="brand-logo" width="56" height="56" viewBox="0 0 804 818" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
@@ -118,8 +183,8 @@
                 id="connection-state"
                 class="connection-state"
                 type="button"
-                title="Connecting to the uatu backend"
-                aria-label="Reconnect to the uatu backend"
+                title="Connecting to the UatuCode backend"
+                aria-label="Reconnect to the UatuCode backend"
               >
                 <span class="indicator-dot" aria-hidden="true"></span>
                 <span class="connection-label">Connecting</span>
@@ -133,30 +198,10 @@
             </div>
           </div>
           <div class="sidebar-header-actions">
-            <!-- Touch mode's sidebar menu (shell/follow.ts): the Follow switch
-                 leaves its full-width row for this menu, and a dot on the
-                 button says Follow is on. CSS-gated to touch mode; desktop
-                 keeps the row. -->
-            <button
-              id="sidebar-menu-toggle"
-              class="icon-button sidebar-menu-toggle"
-              type="button"
-              aria-expanded="false"
-              aria-controls="sidebar-mode-row"
-              aria-label="Sidebar menu"
-              title="Sidebar menu"
-            >
-              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                <circle cx="8" cy="3.25" r="1.35" fill="currentColor" />
-                <circle cx="8" cy="8" r="1.35" fill="currentColor" />
-                <circle cx="8" cy="12.75" r="1.35" fill="currentColor" />
-              </svg>
-              <span class="sidebar-menu-indicator" aria-hidden="true"></span>
-            </button>
             <div class="panels-control">
               <button
                 id="panels-toggle"
-                class="icon-button"
+                class="icon-button panels-toggle"
                 type="button"
                 aria-expanded="false"
                 aria-controls="panels-menu"
@@ -193,8 +238,15 @@
                     stroke-linecap="round"
                   />
                 </svg>
+                <span class="panels-toggle-label">Panes</span>
               </button>
               <div id="panels-menu" class="panels-menu" hidden></div>
+            </div>
+            <div class="panels-control shortcuts-control">
+              <button id="shortcuts-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="shortcuts-menu" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.25" y="3.75" width="13.5" height="8.5" rx="1.25"/><path d="M4 6.5h.01M6.67 6.5h.01M9.33 6.5h.01M12 6.5h.01M4 9.5h.01M6.5 9.5h3M12 9.5h.01"/></svg>
+              </button>
+              <div id="shortcuts-menu" class="panels-menu shortcuts-menu" hidden></div>
             </div>
             <!-- UI-mode toggle: coarse-pointer devices only (CSS-gated).
                  In touch mode this header renders inside the Files tab and
@@ -220,6 +272,7 @@
                 <rect x="4.5" y="1.75" width="7" height="12.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" />
                 <line x1="7" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
               </svg>
+              <span class="ui-mode-toggle-label" aria-hidden="true">Desktop</span>
             </button>
             <button
               id="sidebar-collapse"
@@ -265,9 +318,8 @@
                 <span class="indicator-dot" aria-hidden="true"></span>
               </span>
               <span id="hub-current" class="hub-toggle-label"></span>
-              <!-- Other workspaces' activity, from the live stream: a count
-                   pill while one awaits the user, a quiet dot while agents
-                   merely work. The button's aria-label carries the words. -->
+              <!-- Other workspaces' activity, from the live stream: a pill
+                   that says how many and what they need ("1 other waiting"). The button's aria-label names them. -->
               <span id="hub-activity-badge" class="hub-activity-badge" aria-hidden="true" hidden></span>
               <svg class="switcher-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
                 <path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -275,21 +327,34 @@
             </button>
           </div>
         </div>
+        <!-- Follow, search and the terminal: rows of their own on desktop, one
+             row in touch mode, which has no Terminal button here. -->
+        <div class="sidebar-quick">
         <div class="sidebar-mode-row" id="sidebar-mode-row">
           <button
             id="follow-toggle"
             class="follow-switch"
             type="button"
             aria-pressed="true"
-            title="Follow the latest changed document"
+            aria-label="Follow latest change"
+            title="Follow the latest changed file"
           >
-            <span class="follow-switch-label">Follow</span>
+            <span class="follow-switch-label" aria-hidden="true" data-short="Follow latest">Follow latest change</span>
             <span class="follow-switch-track" aria-hidden="true">
               <span class="follow-switch-thumb"></span>
             </span>
           </button>
         </div>
 
+        <span id="follow-status" class="sr-only" role="status"></span>
+
+        <div class="sidebar-tools-row">
+        <!-- Project search (sidebar/search-pane.ts): opens and focuses the
+             Search pane, which the lean default pane set leaves hidden. -->
+        <button id="sidebar-search" class="terminal-toggle-button sidebar-search-button" type="button" aria-label="Search in files" title="Search in files (Ctrl+Shift+F)" aria-keyshortcuts="Control+Shift+F">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+          <span class="terminal-toggle-label" aria-hidden="true" data-short="Search">Search in files</span>
+        </button>
         <div class="sidebar-terminal-row" hidden>
           <button
             id="terminal-toggle"
@@ -309,14 +374,26 @@
               />
             </svg>
             <span class="terminal-toggle-label">Terminal</span>
-            <kbd class="terminal-toggle-kbd" aria-hidden="true">⌃`</kbd>
+            <kbd class="terminal-toggle-kbd" aria-hidden="true">Ctrl+`</kbd>
           </button>
         </div>
+        <!-- Chat's entry beside the terminal's (chat/surface.ts). The strip at
+             the right edge stays; both carry the waiting mark. -->
+        <button id="sidebar-chat-toggle" class="terminal-toggle-button chat-panel-toggle" type="button" aria-pressed="false" aria-label="Chat" title="Open chat panel">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 2.5h12v8H7l-3.5 3v-3H2z"/></svg>
+          <span class="terminal-toggle-label">Chat</span>
+          <span class="chat-entry-mark" aria-hidden="true"></span>
+        </button>
+        </div>
+        </div>
+        </div>
 
-        <div class="sidebar-body pane-stack">
+        <div class="sidebar-body">
+        <div class="pane-stack">
           <section class="sidebar-pane" data-pane-id="change-overview">
             <header class="pane-header">
               <h2>Change Overview</h2>
+              <span id="change-overview-status" class="pane-status" role="status"></span>
               <div class="pane-actions">
                 <button class="pane-action" type="button" data-pane-collapse="change-overview" aria-label="Collapse Change Overview" title="Collapse pane">−</button>
                 <button class="pane-action" type="button" data-pane-hide="change-overview" aria-label="Hide Change Overview" title="Hide pane">×</button>
@@ -338,18 +415,21 @@
             </header>
             <div class="pane-body search-pane-body">
               <div class="search-controls">
-                <input
-                  id="search-query"
-                  class="search-query"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="Search in files"
-                  aria-label="Search in files"
-                />
+                <div class="search-query-control">
+                  <input
+                    id="search-query"
+                    class="search-query"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Search in files"
+                    aria-label="Search in files"
+                  />
+                  <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" title="Clear search">×</button>
+                </div>
                 <div class="search-toggles" role="group" aria-label="Match options">
                   <button id="search-case" class="find-toggle" type="button" aria-pressed="false" title="Match case" aria-label="Match case">Aa</button>
-                  <button id="search-word" class="find-toggle" type="button" aria-pressed="false" title="Match whole word" aria-label="Match whole word">ab</button>
+                  <button id="search-word" class="find-toggle find-word" type="button" aria-pressed="false" title="Match whole word" aria-label="Match whole word">ab</button>
                   <button id="search-regex" class="find-toggle" type="button" aria-pressed="false" title="Use regular expression" aria-label="Use regular expression">.*</button>
                 </div>
               </div>
@@ -412,18 +492,26 @@
                   <!-- Touch mode folds the field behind this button until it
                        is used (or holds a query); desktop always shows it. -->
                   <button id="files-query-toggle" class="files-query-toggle" type="button" aria-label="Filter filenames and paths" aria-expanded="false" aria-controls="files-query" title="Filter files">
-                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 4.5h11M4.75 8h6.5M6.75 11.5h2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
                   </button>
-                  <input id="files-query" type="search" aria-label="Filter filenames and paths" placeholder="Filter files" title="Filter filenames and paths" autocomplete="off" spellcheck="false">
+                  <input id="files-query" type="search" aria-label="Filter filenames and paths" placeholder="Filter files" title="Filter filenames and paths (Down arrow: to the list, Enter: open the first match)" autocomplete="off" spellcheck="false">
                   <button id="files-query-clear" type="button" aria-label="Clear filename filter" title="Clear filename filter">×</button>
                 </div>
               </div>
+              <!-- Written by sidebar/shell.ts when the filter hides a file opened since. -->
+              <div id="files-hidden-notice" class="files-hidden-notice pane-toolbar" role="status"></div>
+              <p id="tree-empty-message" class="tree-empty" hidden>No files in this workspace yet.</p>
               <div id="tree" class="tree"></div>
               <div id="recent-files" class="recent-files" hidden></div>
-              <p id="tree-empty-message" class="tree-empty" hidden>No files found in the watched roots.</p>
             </div>
             <div class="pane-resizer" data-pane-resizer="files" role="separator" aria-orientation="horizontal" aria-label="Resize Files"></div>
           </section>
+          <!-- In place of a hidden Files pane, so it is never out of sight for
+               good (sidebar/panes.ts). -->
+          <div id="files-restore" class="files-restore" hidden>
+            <span>Files is hidden.</span>
+            <button type="button">Show files</button>
+          </div>
           <section class="sidebar-pane" data-pane-id="git-log">
             <header class="pane-header">
               <h2>Git Log</h2>
@@ -455,12 +543,18 @@
               </div>
             </header>
             <div id="usage-pane" class="pane-body usage-pane">
-              <p class="pane-empty">No usage read yet.</p>
+              <p class="pane-empty">Shows how much of your plan’s limits you have used, once an agent here reports it.</p>
             </div>
             <div class="pane-resizer" data-pane-resizer="usage" role="separator" aria-orientation="horizontal" aria-label="Resize Usage"></div>
           </section>
         </div>
+        </div>
 
+        <!-- After a pane is hidden: its way back, for a while (sidebar/panes.ts). -->
+        <div id="pane-undo" class="pane-undo">
+          <span role="status"></span>
+          <button type="button" hidden>Undo</button>
+        </div>
       </aside>
       <div
         id="sidebar-resizer"
@@ -471,10 +565,12 @@
         title="Resize sidebar"
       ></div>
 
-      <!-- Collapsed-sidebar rail: expand plus Follow / Terminal toggles, so
-           neither capability needs the expanded sidebar or a keyboard
-           shortcut (which touch keyboards cannot produce). The two toggles
-           drive the same state as their expanded-sidebar counterparts. -->
+      <!-- Collapsed-sidebar rail: expand, then what the sidebar holds (Files
+           and project search first, the workspace switcher), then the Follow,
+           Terminal and layout toggles, so none of them needs the expanded
+           sidebar or a keyboard shortcut (which touch keyboards cannot
+           produce). Follow and Terminal drive the same state as their
+           expanded-sidebar counterparts. -->
       <div class="sidebar-rail">
         <button
           id="sidebar-expand"
@@ -494,6 +590,21 @@
             />
           </svg>
         </button>
+        <!-- The connection indicator's place while the sidebar is hidden
+             (shell/connection.ts): the same states, the same recovery. -->
+        <button id="rail-connection" class="rail-button rail-connection" type="button">
+          <span class="indicator-dot" aria-hidden="true"></span>
+        </button>
+        <p id="rail-connection-error" class="connection-error rail-connection-error" role="alert" hidden></p>
+        <button id="rail-files" class="rail-button" type="button" aria-label="Show files" title="Show files">
+          <!-- The Files tab's folder. -->
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M1.75 3.75h4l1.5 1.75h7v7.25H1.75z"/></svg>
+          <span class="rail-label" aria-hidden="true">Files</span>
+        </button>
+        <button id="rail-search" class="rail-button" type="button" aria-label="Search in files" title="Search in files (Ctrl+Shift+F)" aria-keyshortcuts="Control+Shift+F">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+          <span class="rail-label" aria-hidden="true">Search</span>
+        </button>
         <!-- The workspace switcher's rail opener (shell/switcher.ts): the
              chip goes with the collapsed sidebar, so the rail offers the
              same dialog. Hidden unless the page is served through a hub. -->
@@ -509,6 +620,7 @@
           hidden
         >
           <svg class="switcher-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-3.2 2.4-6.2 4"/></svg>
+          <span class="rail-label rail-switcher-name" aria-hidden="true">Switch</span>
           <span class="hub-activity-badge" aria-hidden="true" hidden></span>
         </button>
         <button
@@ -516,8 +628,8 @@
           class="rail-button"
           type="button"
           aria-pressed="false"
-          aria-label="Toggle follow"
-          title="Follow the latest changed document"
+          aria-label="Follow latest change"
+          title="Follow the latest changed file"
         >
           <!-- Eye: matches the Follow chip's "watching" metaphor. -->
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -530,6 +642,34 @@
             />
             <circle cx="8" cy="8" r="2" fill="currentColor" />
           </svg>
+          <span class="rail-label" aria-hidden="true">Follow</span>
+        </button>
+        <button
+          id="rail-terminal-toggle"
+          class="rail-button"
+          type="button"
+          aria-pressed="false"
+          aria-label="Toggle terminal"
+          title="Toggle terminal (Ctrl+`)"
+          hidden
+        >
+          <!-- Prompt glyph: matches the sidebar Terminal row's affordance. -->
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M3 4.5 6.5 8 3 11.5M8 11.5h5"
+            />
+          </svg>
+          <span class="rail-label" aria-hidden="true">Terminal</span>
+        </button>
+        <button id="rail-chat-toggle" class="rail-button chat-panel-toggle" type="button" aria-pressed="false" aria-label="Chat" title="Open chat panel">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 2.5h12v8H7l-3.5 3v-3H2z"/></svg>
+          <span class="rail-label" aria-hidden="true">Chat</span>
+          <span class="chat-entry-mark" aria-hidden="true"></span>
         </button>
         <!-- UI-mode toggle, collapsed-sidebar variant: the header control
              disappears with the sidebar, and desktop mode on a coarse-
@@ -546,29 +686,30 @@
             <rect x="4.5" y="1.75" width="7" height="12.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" />
             <line x1="7" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
           </svg>
-        </button>
-        <button
-          id="rail-terminal-toggle"
-          class="rail-button"
-          type="button"
-          aria-pressed="false"
-          aria-label="Toggle terminal"
-          title="Terminal"
-          hidden
-        >
-          <!-- Prompt glyph: matches the sidebar Terminal row's affordance. -->
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              d="M3 4.5 6.5 8 3 11.5M8 11.5h5"
-            />
-          </svg>
+          <span class="rail-label" aria-hidden="true">Touch</span>
         </button>
       </div>
+
+      <!-- Pre-paint stamp, third part: the sidebar's stored layout, before the
+           page's scripts run. shell/boot-stamp.test.ts covers it too. -->
+      <script>
+        (() => {
+          const boot = window.uatuBootSidebar;
+          if (!boot) return;
+          const root = document.documentElement;
+          document.querySelector(".app-shell")?.classList.toggle("is-sidebar-collapsed", boot.collapsed);
+          for (const id in boot.panes) {
+            const pane = document.querySelector(`[data-pane-id="${id}"]`);
+            if (!pane) continue;
+            pane.hidden = !boot.panes[id].visible;
+            pane.classList.toggle("is-collapsed", boot.panes[id].collapsed);
+          }
+          const show = selector => document.querySelector(selector)?.removeAttribute("hidden");
+          if (root.hasAttribute?.("data-hub-pending")) ["#hub-control", "#rail-switcher"].forEach(show);
+          if (root.hasAttribute?.("data-terminal-pending")) [".sidebar-terminal-row", "#rail-terminal-toggle"].forEach(show);
+          delete window.uatuBootSidebar;
+        })();
+      </script>
 
       <div class="main-stack">
       <!-- Desktop work row: Preview and Chat co-visible as a split
@@ -581,45 +722,65 @@
            Space / PageUp / PageDown scroll the document and the find bar has
            somewhere to hand focus back to. It is never focused automatically —
            only by user action or by dismissing find. -->
-      <main class="preview-shell" tabindex="-1">
+      <main id="preview-surface" class="preview-shell" tabindex="-1">
         <header class="preview-header">
           <div class="preview-heading">
-            <p class="eyebrow">Preview</p>
-            <h2 id="preview-title">No document selected</h2>
-            <div class="preview-meta">
-              <code id="preview-path">Waiting for viewable files</code>
-              <span id="preview-type" class="preview-type" hidden></span>
-              <span id="preview-updated" class="preview-updated" hidden>Updated</span>
-              <!-- The selected conversation's agent has this file open as its
-                   render page (preview/render-badge.ts); Watch only in the tab
-                   that holds the page, like the composer's. -->
-              <span id="preview-render-page" class="preview-render-page" hidden>
-                <span class="preview-render-page-label">Agent is viewing<span class="preview-render-page-extra"> this file</span></span>
-                <button id="preview-render-watch" class="preview-render-watch" type="button" hidden>Watch</button>
-              </span>
-              <span id="preview-reload-status" class="sr-only" role="status"></span>
-              <span id="preview-reload-notice" class="preview-reload-notice" hidden>
-                <span class="preview-reload-message"></span>
-                <button type="button" class="preview-reload-retry" aria-label="Retry loading this file" hidden>Retry</button>
-              </span>
-              <!-- Rendered HTML only (preview/html-frame.ts): which per-file
-                   switches are on, and the notice that external resources
-                   were blocked, with the control that allows them. -->
-              <span id="html-view-modes" class="preview-type html-view-modes" hidden></span>
-              <span id="html-blocked-notice" class="preview-reload-notice" role="status" hidden>
-                <span class="preview-reload-message"><span class="sr-only">External resources blocked</span><span aria-hidden="true">External blocked</span></span>
-                <span aria-hidden="true">·</span>
-                <button type="button" class="preview-reload-retry" id="html-blocked-allow" aria-label="Allow external resources">Allow</button>
-              </span>
-              <!-- A link followed inside the page shows another page than
-                   the opened file: which one, and Back to the opened file. -->
-              <span id="html-linked-notice" class="html-linked-notice" role="status" hidden>
-                <span class="html-linked-message">Showing <code id="html-linked-path"></code><span id="html-linked-outside"></span></span>
-                <span class="html-linked-separator" aria-hidden="true">·</span>
-                <button type="button" class="preview-reload-retry" id="html-linked-back" aria-label="Back to the opened file">Back</button>
-              </span>
+            <h2 id="preview-title">Loading…</h2>
+            <div class="preview-details">
+              <div class="preview-meta">
+                <span class="preview-file">
+                  <code id="preview-path">&nbsp;</code>
+                  <span id="preview-type" class="preview-type" hidden></span>
+                </span>
+                <span id="preview-stale" class="preview-stale" role="status"></span>
+                <span id="preview-updated" class="preview-updated" hidden>Updated</span>
+                <!-- The selected conversation's agent has this file open as its
+                     render page (preview/render-badge.ts); Watch only in the tab
+                     that holds the page, like the composer's. -->
+                <span id="preview-render-page" class="preview-render-page" hidden>
+                  <span class="preview-render-page-label">Agent is viewing<span class="preview-render-page-extra"> this file</span></span>
+                  <button id="preview-render-watch" class="preview-render-watch" type="button" hidden>Watch</button>
+                </span>
+                <span id="preview-reload-status" class="sr-only" role="status"></span>
+                <span id="copy-status" class="sr-only" role="status"></span>
+                <span id="preview-reload-notice" class="preview-reload-notice" hidden>
+                  <span class="preview-reload-message"></span>
+                  <button type="button" class="preview-reload-retry" aria-label="Retry loading this file" hidden>Retry</button>
+                </span>
+                <!-- Rendered HTML only (preview/html-frame.ts): which per-file
+                     switches are on, and the notice that external resources
+                     were blocked, with the control that allows them. -->
+                <span id="html-view-modes" class="preview-type html-view-modes" hidden></span>
+                <span id="html-blocked-notice" class="preview-reload-notice" role="status" hidden>
+                  <span class="preview-reload-message"><span class="sr-only">External resources blocked</span><span aria-hidden="true">External blocked</span></span>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" class="preview-reload-retry" id="html-blocked-allow" aria-label="Allow external resources">Allow</button>
+                </span>
+                <!-- A link followed inside the page shows another page than
+                     the opened file: which one, and Back to the opened file. -->
+                <span id="html-linked-notice" class="html-linked-notice" role="status" hidden>
+                  <span class="html-linked-message">Showing <code id="html-linked-path"></code><span id="html-linked-outside"></span></span>
+                  <span class="html-linked-separator" aria-hidden="true">·</span>
+                  <button type="button" class="preview-reload-retry" id="html-linked-back" aria-label="Back to the opened file">Back</button>
+                </span>
+              </div>
+              <div id="file-facts-strip" class="file-facts-strip" hidden></div>
             </div>
-            <div id="file-facts-strip" class="file-facts-strip" hidden></div>
+          </div>
+          <!-- Narrow widths only: replaces the segmented View control and the
+               Wrap button; its menu is built by preview/view-mode.ts from the
+               same state. -->
+          <div class="view-menu-slot">
+            <button
+              id="view-menu-button"
+              class="action-icon view-menu-button"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label="View"
+              title="Choose view"
+              hidden
+            ></button>
           </div>
           <div class="preview-toolbar" role="group" aria-label="Preview controls">
             <div
@@ -627,7 +788,7 @@
               class="view-control"
               role="radiogroup"
               aria-label="View"
-              title="Switch between Rendered, Source, and Diff view"
+              title="Switch between Rendered, Both, Source and Diff view"
               hidden
             >
               <button
@@ -639,6 +800,16 @@
                 data-view-value="rendered"
                 title="Rendered view"
               >Rendered</button>
+              <button
+                id="view-both"
+                class="view-segment"
+                type="button"
+                role="radio"
+                aria-checked="false"
+                data-view-value="both"
+                aria-label="Both, Source and Rendered"
+                title="Both Source and Rendered"
+              >Both</button>
               <button
                 id="view-source"
                 class="view-segment"
@@ -657,15 +828,6 @@
                 data-view-value="diff"
                 title="Diff view (changes against the compare base)"
               >Diff</button>
-            </div>
-            <div id="wrap-control" class="view-control wrap-control" hidden>
-              <button
-                id="wrap-toggle"
-                class="view-segment"
-                type="button"
-                aria-pressed="false"
-                title="Wrap long lines"
-              >Wrap</button>
             </div>
             <div
               id="preview-action-bar"
@@ -778,6 +940,12 @@
                     d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"
                   />
                 </svg>
+                <svg class="copy-result copy-result-copied" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 8.5l3.5 3.5L13 4.5" />
+                </svg>
+                <svg class="copy-result copy-result-failed" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M4 4l8 8M12 4l-8 8" />
+                </svg>
               </button>
               <button
                 id="outline-toggle"
@@ -795,38 +963,109 @@
                   />
                 </svg>
               </button>
-              <!-- Preview text-size stepper. Coarse-pointer devices only
+              <!-- Preview text size. Coarse-pointer devices only
                    (CSS-gated): touch browsers have no Cmd+/− and pinch zoom
-                   scales the whole layout instead of reflowing the text. -->
-              <button
-                id="preview-text-decrease"
-                class="action-icon text-size-action"
-                type="button"
-                title="Smaller text"
-                aria-label="Decrease preview text size"
-              >A−</button>
-              <button
-                id="preview-text-increase"
-                class="action-icon text-size-action"
-                type="button"
-                title="Larger text"
-                aria-label="Increase preview text size"
-              >A+</button>
+                   scales the whole layout instead of reflowing the text.
+                   The steps open under one button (preview/text-size.ts). -->
+              <div class="text-size-control">
+                <button
+                  id="preview-text-size"
+                  class="action-icon text-size-action"
+                  type="button"
+                  title="Text size"
+                  aria-label="Text size"
+                  aria-expanded="false"
+                  aria-controls="preview-text-steps"
+                >Aa</button>
+                <div id="preview-text-steps" class="text-size-steps" role="group" aria-label="Preview text size" hidden>
+                  <button
+                    id="preview-text-decrease"
+                    class="action-icon text-size-action"
+                    type="button"
+                    title="Smaller text"
+                    aria-label="Decrease preview text size"
+                  >A−</button>
+                  <button
+                    id="preview-text-reset"
+                    class="action-icon text-size-action text-size-current"
+                    type="button"
+                    title="Back to the usual size"
+                  >100%</button>
+                  <button
+                    id="preview-text-increase"
+                    class="action-icon text-size-action"
+                    type="button"
+                    title="Larger text"
+                    aria-label="Increase preview text size"
+                  >A+</button>
+                </div>
+              </div>
             </div>
           </div>
-          <!-- Narrow widths only (CSS): replaces the segmented View control
-               and the Wrap button; its menu is built by preview/view-mode.ts
-               from the same state. -->
-          <button
-            id="view-menu-button"
-            class="action-icon view-menu-button"
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-label="View"
-            title="Choose view"
-            hidden
-          ></button>
+          <!-- What the shown view can be set to, always in this place: how Both
+               arranges its panes (preview/layout-toolbar.ts adds that first) and
+               whether they scroll together, how a diff is laid out and its
+               changes, and whether lines wrap. -->
+          <div id="view-options" class="view-options" role="group" aria-label="View options">
+            <div id="diff-style-control" class="view-control uatu-diff-toolbar" role="radiogroup" aria-label="Diff layout" hidden>
+              <button class="view-segment" type="button" role="radio" aria-checked="true" data-style-value="unified" title="Deletions above additions, in one column">Unified</button>
+              <button class="view-segment" type="button" role="radio" aria-checked="false" data-style-value="split" title="Deletions on the left, additions on the right">Side by side</button>
+            </div>
+            <div id="other-pane-control" class="view-control wrap-control" hidden>
+              <button
+                id="other-pane-toggle"
+                class="view-segment"
+                type="button"
+                title="The Preview is too short for both panes at once"
+              ></button>
+            </div>
+            <div id="link-scroll-control" class="view-control wrap-control" hidden>
+              <button
+                id="link-scroll-toggle"
+                class="view-segment"
+                type="button"
+                aria-pressed="true"
+                title="Scroll Source and Rendered together"
+              >Link scrolling</button>
+            </div>
+            <div id="diff-navigation" class="preview-action-bar" role="group" aria-label="Changes" hidden>
+              <button
+                id="diff-previous-change"
+                class="action-icon"
+                type="button"
+                title="Previous change (Shift+F7)"
+                aria-label="Previous change"
+                aria-keyshortcuts="Shift+F7"
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 13V3M4 7l4-4 4 4" />
+                </svg>
+              </button>
+              <span id="diff-change-count" class="diff-change-count" aria-hidden="true"></span>
+              <button
+                id="diff-next-change"
+                class="action-icon"
+                type="button"
+                title="Next change (F7)"
+                aria-label="Next change"
+                aria-keyshortcuts="F7"
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M8 3v10M4 9l4 4 4-4" />
+                </svg>
+              </button>
+              <span id="diff-change-status" class="sr-only" role="status"></span>
+            </div>
+            <div id="wrap-control" class="view-control wrap-control" hidden>
+              <button
+                id="wrap-toggle"
+                class="view-segment"
+                type="button"
+                aria-pressed="false"
+                title="Wrap long lines"
+              >Wrap</button>
+            </div>
+          </div>
         </header>
 
         <!-- Find-bar slot for the preview. Zero-height and sticky — the same
@@ -837,6 +1076,8 @@
         <div id="preview-find-slot" class="find-slot">
         <div id="find-bar" class="find-bar" hidden>
         <div class="find-bar-inner" role="search" aria-label="Find">
+          <!-- What is searched, while the typed text covers the placeholder. The field's name says it too. -->
+          <span id="find-scope" class="find-scope" aria-hidden="true"></span>
           <input
             id="find-query"
             class="find-query"
@@ -859,7 +1100,7 @@
             >Aa</button>
             <button
               id="find-word"
-              class="find-toggle"
+              class="find-toggle find-word"
               type="button"
               aria-pressed="false"
               title="Match whole word"
@@ -913,8 +1154,7 @@
         </div>
         </div>
 
-        <article id="preview" class="preview markdown-body empty">
-          <p>Add a directory with supported documents or save a file to get started.</p>
+        <article id="preview" class="preview markdown-body empty" aria-busy="true">
         </article>
       </main>
         <div
@@ -933,7 +1173,6 @@
                reopening is an interaction *inside* the surface (which is what
                lets active-surface tracking claim it like any other click). -->
           <button id="chat-expand" class="chat-expand-strip" type="button" aria-label="Open chat panel" title="Open chat panel">
-            <span class="chat-inventory-attention" aria-hidden="true"></span>
             <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
               <path
                 fill="none"
@@ -945,6 +1184,8 @@
               />
             </svg>
             <span class="chat-expand-label">Chat</span>
+            <span class="chat-entry-mark" aria-hidden="true"></span>
+            <span class="chat-expand-state" aria-hidden="true" hidden></span>
           </button>
           <header class="chat-header">
             <div class="chat-identity">
@@ -963,8 +1204,11 @@
               <button id="chat-conversation-unseen-count" class="chat-conversation-unseen-count" type="button" hidden>
                 <span class="chat-conversation-unseen-number" aria-hidden="true">0</span>
               </button>
+              <button id="chat-conversation-waiting" class="chat-conversation-waiting" type="button" hidden>
+                <span class="chat-conversation-waiting-number" aria-hidden="true">0</span><span class="chat-conversation-waiting-text" aria-hidden="true">&nbsp;waiting</span>
+              </button>
               <button id="chat-rename-conversation" class="icon-button chat-rename-button" type="button" aria-label="Rename conversation" title="Rename conversation" hidden>
-                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <svg viewBox="2 1 13 13" width="16" height="16" aria-hidden="true">
                   <path d="M3 11.5V13h1.5l7.8-7.8-1.5-1.5L3 11.5Zm8.9-8.9 1.5 1.5.7-.7a1.05 1.05 0 0 0-1.5-1.5l-.7.7Z" fill="currentColor"/>
                 </svg>
               </button>
@@ -1000,9 +1244,28 @@
                the pinned tracks, the outstanding-request pill, and the
                composer below stay the parent's and stay live. -->
           <div class="chat-transcript-area">
+            <button class="chat-skip" type="button" data-chat-skip="message">Skip to the message field</button>
             <button id="chat-work-toggle" class="chat-work-toggle chat-secondary-button" type="button" aria-controls="chat-work-dock" aria-expanded="false" hidden>Show work</button>
-            <div id="chat-timeline" class="chat-timeline" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
+            <div id="chat-timeline" class="chat-timeline" role="log" aria-label="Conversation messages" aria-live="polite" aria-relevant="additions text" tabindex="0">
               <button id="chat-load-older" class="chat-secondary-button chat-load-older" type="button" hidden>Load older messages</button>
+              <!-- A workspace without conversations: there is no message field
+                   yet, and this is the way to one. -->
+              <div id="chat-start" class="chat-empty" aria-live="off" data-find-skip hidden>
+                <p class="chat-empty-title" role="status"></p>
+                <p class="chat-empty-scope"></p>
+                <button id="chat-start-conversation" class="chat-primary-button" type="button">Start a conversation</button>
+              </div>
+              <!-- A conversation with nothing in it yet; chat/ui.ts names the agent
+                   and fits the keys to it. An example fills the composer only. -->
+              <div id="chat-empty" class="chat-empty" aria-live="off" data-find-skip hidden>
+                <p class="chat-empty-title"></p>
+                <p class="chat-empty-scope"></p>
+                <ul class="chat-empty-examples" aria-label="Example prompts">
+                  <li><button type="button" data-chat-example>Explain how this project is organized.</button></li>
+                  <li><button type="button" data-chat-example>Review the uncommitted changes and point out problems.</button></li>
+                </ul>
+                <ul class="chat-empty-keys" aria-label="Good to know"></ul>
+              </div>
               <div id="chat-items"></div>
             </div>
             <!-- A subagent's transcript is a drill-down into a turn, not a
@@ -1033,7 +1296,7 @@
                    kept current by the same repaint as the composer's task
                    list; it settles into one line when the task does. -->
               <div id="chat-drilldown-task" class="chat-drilldown-task" hidden></div>
-              <div id="chat-drilldown-timeline" class="chat-timeline chat-drilldown-timeline" role="log" aria-live="polite" aria-relevant="additions text" tabindex="0">
+              <div id="chat-drilldown-timeline" class="chat-timeline chat-drilldown-timeline" role="log" aria-label="Subagent messages" aria-live="polite" aria-relevant="additions text" tabindex="0">
                 <!-- A subagent can outrun one page like any conversation; without
                      this its earlier messages are simply absent, with nothing
                      saying so. -->
@@ -1056,7 +1319,7 @@
             <button id="chat-requests-jump" class="chat-requests-jump" type="button" hidden></button>
             <button id="chat-aside-ready" class="chat-aside-ready" type="button" aria-haspopup="dialog" aria-controls="chat-aside-dialog" aria-live="polite" hidden>Side answer ready</button>
           </div>
-          <nav id="chat-prompt-rail" class="chat-prompt-rail" aria-label="Jump to a prompt" hidden></nav>
+          <div id="chat-prompt-rail" class="chat-prompt-rail" role="toolbar" aria-orientation="vertical" aria-label="Jump to a prompt" hidden></div>
           <div id="chat-work-dock" class="chat-work-dock" role="region" aria-label="Work and pending messages">
           <button id="chat-work-close" class="chat-work-close chat-secondary-button" type="button" hidden>Close work</button>
           <details id="chat-compact-workers" class="chat-compact-workers" hidden>
@@ -1103,7 +1366,14 @@
             <span class="chat-render-page-label">Agent is viewing <code id="chat-render-page-path"></code></span>
             <button id="chat-render-watch" class="chat-render-watch" type="button" hidden>Watch</button>
           </div>
+          <!-- The pending message being edited, and a draft set aside for it (Composer). -->
+          <div id="chat-kept-draft" class="chat-kept-draft" role="status" hidden>
+            <span>Your other draft is kept. It returns after you send this message.</span>
+            <button id="chat-kept-draft-swap" class="chat-secondary-button" type="button">Switch to it</button>
+            <button id="chat-edit-cancel" class="chat-secondary-button" type="button" hidden>Cancel edit</button>
+          </div>
           <form id="chat-composer" class="chat-composer" hidden>
+            <button class="chat-skip" type="button" data-chat-skip="conversation">Back to the conversation selector</button>
             <label class="sr-only" id="chat-input-label" for="chat-input">Send a message</label>
             <div id="chat-command-menu" class="chat-command-menu" role="listbox" aria-label="Slash commands" hidden></div>
             <!-- Images staged for the next message: removable thumbnails,
@@ -1119,7 +1389,6 @@
             <div id="chat-composer-notices" class="chat-composer-notices" role="region" aria-label="Composer feedback and errors; scroll for all messages" tabindex="0">
               <p id="chat-configuration-scope" class="chat-queue-discovery" role="note" hidden><span>Steers keep the active turn’s settings. Changes apply to queued or new turns.</span></p>
               <p id="chat-queue-discovery" class="chat-queue-discovery" hidden>Tap to steer · hold to queue</p>
-              <p id="chat-keyboard-hint" class="chat-keyboard-hint" hidden></p>
               <p id="chat-action-feedback" class="chat-composer-error is-notice" role="status" aria-live="polite" hidden></p>
               <p id="chat-composer-error" class="chat-composer-error" hidden></p>
             </div>
@@ -1139,7 +1408,7 @@
                    the fill on its own; opening it shows the reported breakdown. -->
               <details id="chat-context-usage" class="chat-context-usage" hidden>
                 <summary>
-                  <span id="chat-context-usage-meter" class="chat-context-meter"><span class="chat-context-meter-fill" aria-hidden="true"></span><span id="chat-context-usage-label" class="chat-context-label"></span></span>
+                  <span id="chat-context-usage-meter" class="chat-context-meter"><span class="chat-context-meter-fill" aria-hidden="true"></span><span id="chat-context-usage-label" class="chat-context-label"></span><span class="chat-context-unit">context</span></span>
                 </summary>
                 <div class="chat-context-popover">
                   <dl id="chat-context-usage-breakdown" class="chat-context-breakdown"></dl>
@@ -1148,7 +1417,8 @@
               </details>
               <button id="chat-configuration-trigger" class="chat-configuration-trigger" type="button" aria-haspopup="dialog" aria-controls="chat-configuration-dialog" aria-describedby="chat-inline-context" aria-expanded="false" disabled>
                 <span id="chat-inline-configuration" class="chat-inline-configuration"></span>
-                <span id="chat-inline-context" class="chat-inline-context">Context not reported</span>
+                <span id="chat-inline-context" class="chat-inline-context" hidden></span>
+                <span class="chat-configuration-line">
                 <span id="chat-configuration-summary" class="chat-configuration-summary">Chat settings</span>
                 <span id="chat-configuration-details" class="chat-configuration-details" hidden>
                   <span id="chat-configuration-mode-summary" class="chat-configuration-detail"></span>
@@ -1159,17 +1429,20 @@
                     <span id="chat-configuration-variant-value"></span>
                   </span>
                 </span>
+                </span>
               </button>
               <span id="chat-composer-status" class="chat-composer-status" data-state="ready" aria-label="Ready" title="Ready" role="img"></span>
               <span id="chat-composer-status-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
-              <span id="chat-send-help" class="sr-only">Hold Send or Space for 2 seconds to queue. Release partway or press Escape to cancel. Enter activates Send immediately.</span>
-              <!-- Send and Stop retain separate targets. -->
+              <span id="chat-send-help" class="sr-only">Sends the message.</span>
+              <!-- Send and Stop retain separate targets. Stop shows while a
+                   turn runs, before Send, which keeps its place. -->
               <span id="chat-send-group" class="chat-send-group">
+                <button id="chat-stop" class="chat-stop-button" type="button" aria-label="Stop response" title="Stop response" disabled hidden>Stop</button>
                 <button id="chat-send" class="chat-primary-button" type="submit" aria-label="Send message" aria-describedby="chat-send-help" title="Send message" disabled>
                   <span class="chat-send-label">Send</span>
                 </button>
-                <button id="chat-stop" class="chat-stop-button" type="button" aria-label="Stop response" title="Stop response" disabled>Stop</button>
               </span>
+              <p id="chat-keyboard-hint" class="chat-keyboard-hint" hidden></p>
               <!-- Chips the login reports beside the status: plan utilization
                    and a standing rate limit. Their own row under the actions
                    on desktop; in touch mode the summary is a narrow two-line
@@ -1244,11 +1517,11 @@
           <span id="chat-copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
           <dialog id="chat-action-confirm" class="chat-action-confirm" aria-labelledby="chat-action-confirm-title" aria-describedby="chat-action-confirm-body">
             <form method="dialog">
-              <h2 id="chat-action-confirm-title"></h2>
-              <p id="chat-action-confirm-body"></p>
-              <div class="chat-action-confirm-buttons">
-                <button type="submit" class="chat-secondary-button" value="cancel" autofocus>Cancel</button>
-                <button id="chat-action-confirm-accept" type="submit" class="chat-secondary-button" value="confirm">Confirm</button>
+              <h2 id="chat-action-confirm-title" class="modal-title"></h2>
+              <p id="chat-action-confirm-body" class="modal-body"></p>
+              <div class="modal-actions">
+                <button type="submit" class="modal-button modal-button-default" value="cancel" autofocus>Cancel</button>
+                <button id="chat-action-confirm-accept" type="submit" class="modal-button modal-button-primary" value="confirm">Confirm</button>
               </div>
             </form>
           </dialog>
@@ -1256,18 +1529,22 @@
                chip in the composer or under a sent message (chat/quote-chip). -->
           <dialog id="chat-quote-dialog" class="chat-action-confirm chat-quote-dialog" aria-labelledby="chat-quote-dialog-title">
             <form method="dialog">
-              <h2 id="chat-quote-dialog-title"></h2>
+              <h2 id="chat-quote-dialog-title" class="modal-title"></h2>
               <pre id="chat-quote-dialog-text" class="chat-quote-dialog-text" tabindex="0" aria-label="Quoted text"></pre>
-              <div class="chat-action-confirm-buttons">
-                <button type="submit" class="chat-secondary-button" value="close" autofocus>Close</button>
+              <div class="modal-actions">
+                <button type="submit" class="modal-button modal-button-default" value="close" autofocus>Close</button>
               </div>
             </form>
           </dialog>
           <dialog id="chat-configuration-dialog" class="chat-configuration-dialog" aria-labelledby="chat-configuration-title">
             <div class="chat-configuration-sheet">
+              <div class="chat-configuration-grab" aria-hidden="true"></div>
               <header class="chat-configuration-header">
                 <h2 id="chat-configuration-title">Chat configuration</h2>
-                <button id="chat-configuration-done" class="chat-secondary-button" type="button">Done</button>
+                <button id="chat-configuration-done" class="chat-secondary-button" type="button">
+                  <span class="chat-configuration-close-text">Close</span>
+                  <span class="chat-configuration-close"><span class="sr-only">Close</span><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+                </button>
               </header>
               <section id="chat-configuration-models-section" class="chat-configuration-models-section">
                 <label for="chat-configuration-search">Find a model</label>
@@ -1283,6 +1560,7 @@
                 <label id="chat-configuration-variant-section" hidden>Reasoning
                   <select id="chat-configuration-variant" aria-label="Reasoning effort"></select>
                 </label>
+                <p id="chat-configuration-reasoning-note" class="chat-configuration-reasoning-note" role="status"></p>
               </footer>
             </div>
           </dialog>
@@ -1312,10 +1590,14 @@
           aria-label="Terminal"
           data-dock="bottom"
           data-display="normal"
+          tabindex="-1"
           hidden
         >
           <header class="terminal-panel-header">
             <span class="terminal-panel-title">Terminal</span>
+            <!-- Tab and Escape go to the shell, so the header says how the
+                 keyboard leaves it (terminal/panel.ts writes the Mac's key). -->
+            <span id="terminal-leave-hint" class="terminal-leave-hint" title="Ctrl+Shift+↑ leaves the terminal"><kbd>Ctrl+Shift+↑</kbd> <span>leaves the terminal</span></span>
             <div class="terminal-panel-controls" role="group" aria-label="Terminal controls">
               <button
                 id="terminal-split"
@@ -1409,9 +1691,12 @@
                 id="terminal-close"
                 class="terminal-panel-close"
                 type="button"
-                aria-label="Close terminal"
-                title="Close terminal"
-              >×</button>
+                aria-label="End terminal"
+                title="End terminal"
+              >
+                <!-- A bin: this ends the shells, where Minimize puts the panel away. -->
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="M2.5 4h11M6 4V2.5h4V4M4 4l.6 9.5h6.8L12 4M6.6 6.75v4M9.4 6.75v4"/></svg>
+              </button>
             </div>
           </header>
           <!-- The find bar relocates here while the terminal is the surface
@@ -1453,6 +1738,7 @@
         type="button"
         role="tab"
         data-tab="files"
+        aria-controls="sidebar"
         aria-selected="false"
       >
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
@@ -1472,6 +1758,7 @@
         type="button"
         role="tab"
         data-tab="preview"
+        aria-controls="preview-surface"
         aria-selected="false"
       >
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
@@ -1493,13 +1780,14 @@
         type="button"
         role="tab"
         data-tab="chat"
+        aria-controls="chat-surface"
         aria-selected="false"
       >
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
           <path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" d="M2 2.5h12v8H7l-3.5 3v-3H2z"/>
         </svg>
         <span class="touch-tab-label">Chat</span>
-        <span class="touch-tab-badge chat-inventory-attention" aria-hidden="true"></span>
+        <span class="touch-tab-badge chat-entry-mark" aria-hidden="true"></span>
         <span class="touch-tab-viewing" aria-hidden="true"></span>
       </button>
       <button
@@ -1508,6 +1796,7 @@
         type="button"
         role="tab"
         data-tab="terminal"
+        aria-controls="terminal-panel"
         aria-selected="false"
       >
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
@@ -1527,7 +1816,7 @@
       <!-- The split control (touch-split-view): not a tab. On a viewport
            with room for two panes it shows or hides Preview beside the
            active surface. Hidden where the split does not apply. -->
-      <button id="split-toggle" class="touch-split-toggle" type="button" aria-pressed="false" aria-label="Show Preview beside this tab" hidden>
+      <button id="split-toggle" class="touch-split-toggle" type="button" aria-pressed="false" aria-label="Split: Chat left, Preview right" hidden>
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">
           <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.25" />
           <path class="touch-split-glyph-side" d="M8 2.75v10.5" />
@@ -1553,8 +1842,13 @@
           <svg class="switcher-glyph" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-3.2 2.4-6.2 4"/></svg>
         </span>
         <span class="touch-switcher-name" aria-hidden="true"></span>
+        <span class="touch-switcher-branch" aria-hidden="true" hidden></span>
         <span class="hub-activity-badge" aria-hidden="true" hidden></span>
       </button>
+      <script>
+        // The switcher's place in the bar, kept until the Hub has answered.
+        if (document.documentElement.hasAttribute?.("data-hub-pending")) document.querySelector("#switcher-button")?.removeAttribute("hidden");
+      </script>
     </nav>
 
     <!-- The line between the two panes of a split (shell/split.ts): dragged
@@ -1581,20 +1875,20 @@
             <input
               id="switcher-search"
               type="search"
-              placeholder="Search"
+              placeholder="Find a workspace"
               autocomplete="off"
               spellcheck="false"
               role="combobox"
               aria-autocomplete="list"
               aria-expanded="false"
               aria-controls="switcher-checkouts"
-              aria-label="Search checkouts"
+              aria-label="Find a workspace"
             />
           </div>
           <div class="switcher-scroll">
             <section id="switcher-checkouts-section" class="switcher-section" role="group" aria-labelledby="switcher-checkouts-heading" hidden>
               <div class="switcher-section-head">
-                <h3 id="switcher-checkouts-heading">Checkouts</h3>
+                <h3 id="switcher-checkouts-heading">Other workspaces</h3>
                 <span id="switcher-new-slot" class="switcher-section-action"></span>
               </div>
               <div id="switcher-checkouts" class="switcher-list" role="listbox" aria-labelledby="switcher-checkouts-heading"></div>
@@ -1619,8 +1913,8 @@
       hidden
     >
       <div class="modal-card" role="document">
-        <h2 id="terminal-confirm-title" class="modal-title">Close terminal?</h2>
-        <p id="terminal-confirm-body" class="modal-body">You'll lose your shell session and any running processes.</p>
+        <h2 id="terminal-confirm-title" class="modal-title">End this terminal?</h2>
+        <p id="terminal-confirm-body" class="modal-body">You'll lose its shell session and any running processes.</p>
         <div class="modal-actions">
           <button
             id="terminal-confirm-cancel"
@@ -1631,7 +1925,7 @@
             id="terminal-confirm-accept"
             class="modal-button modal-button-danger"
             type="button"
-          >Close</button>
+          >End terminal</button>
         </div>
       </div>
     </div>

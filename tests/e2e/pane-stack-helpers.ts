@@ -1,5 +1,6 @@
 // The desktop pane stack, measured: each expanded pane's height, its minimum
-// (its chrome plus 120px of content, as src/sidebar/pane-stack.ts says) and
+// (its chrome plus 120px of content, as src/sidebar/pane-stack.ts says, or a
+// Change Overview's whole content when that is less) and
 // the heights the page stores for it.
 
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -10,9 +11,11 @@ export function measurePanes(page: Page): Promise<Record<string, PaneMeasure>> {
   return page.evaluate(() => {
     const measures: Record<string, { height: number; minimum: number }> = {};
     for (const pane of document.querySelectorAll<HTMLElement>(".sidebar-pane:not([hidden]):not(.is-collapsed)")) {
-      const chrome = Array.from(pane.querySelectorAll<HTMLElement>(":scope > .pane-header, .pane-toolbar"))
+      const chrome = Array.from(pane.querySelectorAll<HTMLElement>(":scope > .pane-header, .pane-toolbar, .search-controls, .search-scope, .search-notice"))
         .reduce((sum, element) => sum + element.getBoundingClientRect().height, 0);
-      measures[pane.dataset.paneId!] = { height: pane.getBoundingClientRect().height, minimum: Math.ceil(chrome) + 120 };
+      const overview = pane.querySelector<HTMLElement>("#change-overview");
+      const content = overview ? Math.min(120, overview.scrollHeight) : 120;
+      measures[pane.dataset.paneId!] = { height: pane.getBoundingClientRect().height, minimum: Math.ceil(chrome) + content };
     }
     return measures;
   });

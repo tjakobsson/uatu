@@ -456,6 +456,7 @@ describe("agent visual Markdown", () => {
       '<a href="file:///refused" onclick="bad()">File</a><a href="data:text/html,unsafe" style="color:red">Data</a>',
       'text\n\n```js\nconst answer = 42;\n```\n\n    indented\n\n> ```text\n> quote\n> ```',
       '<table><tr><td>Cell</td></tr>text outside</table>',
+      '> [!WARNING]\n> Mind the **gap**.\n\n- [x] Done\n- [ ] Open',
     ];
     // The document renderer adds source-line attributes for preview quoting; chat does not.
     const withoutSourceLines = (html: string) => html.replace(/ data-uatu-lines="\d+-\d+"/g, "");

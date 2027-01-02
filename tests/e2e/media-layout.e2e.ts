@@ -185,7 +185,8 @@ for (const engine of ["chromium", "webkit"] as const) {
         await viewport(page, shape.size.width);
         await dockFits(page); await sameMedia(page);
         // Exercise the real mode control rather than changing the CSS stamp.
-        await page.locator("#ui-mode-toggle").click();
+        // The desktop shape is 900px wide here, where the rail has it.
+        await page.locator("#ui-mode-toggle, #rail-ui-mode-toggle").filter({ visible: true }).click();
         await expect(page.locator("html")).toHaveAttribute("data-ui-mode", shape.mode === "touch" ? "desktop" : "touch");
         await dockFits(page); await sameMedia(page);
         await page.setViewportSize(shape.size); await viewport(page, shape.size.height);
@@ -240,10 +241,10 @@ for (const engine of ["chromium", "webkit"] as const) {
       await viewport(page, 500, 0);
       await expect.poll(async () => (await metrics(page)).dock.bottom).toBeLessThanOrEqual(500);
       const aboveKeyboard = (await metrics(page)).dock;
-      // With the composer still focused and nothing covered (the tab bar
-      // stays away while a draft is edited).
+      // With the composer still focused and nothing covered, the tab bar is
+      // back and the dock sits on it.
       await viewport(page, 844);
-      await expect.poll(async () => (await metrics(page)).dock.bottom).toBeGreaterThan(500);
+      await expect.poll(async () => (await metrics(page)).dock.bottom).toBeCloseTo(844 - 90, 0);
       const uncovered = (await metrics(page)).dock;
       await zoomedViewport(page, 1.25, 344, 60);
       await expect.poll(async () => (await metrics(page)).dock).toEqual(aboveKeyboard);

@@ -70,7 +70,7 @@ test("the workspace switcher and the worktree dialog", async ({ hub, hubContext 
   await openWorkspaceSwitcher(page);
   await walk.collect(page);
   await page.getByRole("button", { name: "New worktree in atlas", exact: true }).click();
-  await page.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+  await page.getByRole("menuitem", { name: "From a new branch", exact: true }).click();
   const dialog = page.getByRole("dialog").filter({ has: page.locator("input") }).last();
   await expect(dialog).toBeVisible();
   await walk.collect(page);
@@ -89,7 +89,7 @@ test("the worktree dialog's fields on a device that rests at scale 0.75", async 
   const walk = new TextControlWalk();
   await openWorkspaceSwitcher(page);
   await page.getByRole("button", { name: "New worktree in atlas", exact: true }).click();
-  await page.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+  await page.getByRole("menuitem", { name: "From a new branch", exact: true }).click();
   await expect(page.getByRole("dialog").filter({ has: page.locator("input") }).last()).toBeVisible();
   await walk.collect(page);
   expect(walk.names()).toEqual(expect.arrayContaining(["input[name=branch]", "input[data-branch-search]"]));

@@ -62,11 +62,14 @@ function rangeAt(top: number, height = 20): Range {
   return { getBoundingClientRect: () => rect(top, height) } as unknown as Range;
 }
 
+let paddingBottom = 0;
+
 const originalGetComputedStyle = (globalThis as Record<string, unknown>).getComputedStyle;
 
 beforeAll(() => {
   (globalThis as Record<string, unknown>).getComputedStyle = () => ({
     scrollPaddingTop: `${PADDING_TOP}px`,
+    scrollPaddingBottom: `${paddingBottom}px`,
   });
 });
 
@@ -95,10 +98,10 @@ describe("revealRange", () => {
   });
 
   test("honours the sticky-header reservation", () => {
-    // usable = 800 - 144; target = 1200 - 144 - (656 - 20) * 0.4
+    // usable = 800 - 144; target = 1200 - 144 - (656 - 20) / 3
     const container = viewportContainer();
     revealRange(rangeAt(1200), container);
-    expect(container.scrollTop).toBeCloseTo(1200 - PADDING_TOP - (VIEWPORT_HEIGHT - PADDING_TOP - 20) * 0.4, 5);
+    expect(container.scrollTop).toBeCloseTo(1200 - PADDING_TOP - (VIEWPORT_HEIGHT - PADDING_TOP - 20) / 3, 5);
   });
 
   test("leaves a match that is already comfortably in view alone", () => {
@@ -115,6 +118,17 @@ describe("revealRange", () => {
     expect(container.scrollTop).toBeLessThan(0);
   });
 
+  test("takes a match under the tab bar for one that is not in view", () => {
+    const container = viewportContainer();
+    paddingBottom = 60;
+    try {
+      revealRange(rangeAt(VIEWPORT_HEIGHT - 40), container);
+    } finally {
+      paddingBottom = 0;
+    }
+    expect(container.scrollTop).toBeCloseTo(VIEWPORT_HEIGHT - 40 - PADDING_TOP - (VIEWPORT_HEIGHT - PADDING_TOP - 60 - 20) / 3, 5);
+  });
+
   test("ignores a collapsed range rather than scrolling somewhere arbitrary", () => {
     const container = viewportContainer();
     const collapsed = { getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0, width: 0 }) } as unknown as Range;
@@ -127,7 +141,7 @@ describe("revealRange", () => {
     const container = viewportContainer();
     expect(revealRangeDelta(rangeAt(300), container)).toBe(0);
     expect(revealRangeDelta(rangeAt(1200), container)).toBeCloseTo(
-      1200 - PADDING_TOP - (VIEWPORT_HEIGHT - PADDING_TOP - 20) * 0.4,
+      1200 - PADDING_TOP - (VIEWPORT_HEIGHT - PADDING_TOP - 20) / 3,
       5,
     );
   });

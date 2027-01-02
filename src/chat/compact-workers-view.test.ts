@@ -429,7 +429,7 @@ test("an agent worker's zero session cost reads as unpriced, distinct from unrep
     new CompactWorkersView(host).paint("parent", compactWorkers(items), new Set(), true);
     const cost = (id: string) => host.querySelector<HTMLElement>(`[data-worker-id="${id}"] .chat-worker-cost`)!;
     const inspect = (id: string) => host.querySelector<HTMLElement>(`[data-worker-id="${id}"] .chat-worker-inspect`)!.getAttribute("aria-label");
-    expect(cost("unreported").textContent).toBe("—");
+    expect(cost("unreported").textContent).toBe("");
     expect(cost("unreported").getAttribute("aria-label")).toBe("Subagent session cost not reported");
     expect(cost("unpriced").textContent).toBe("—");
     expect(cost("unpriced").getAttribute("aria-label")).toBe("No price reported for the subagent session's model");

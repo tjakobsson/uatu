@@ -1,7 +1,10 @@
 import { expect, test } from "./fixtures";
+import { promises as fs } from "node:fs";
 
+import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach } from "./fixtures";
+import { chooseView } from "./view-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -32,7 +35,7 @@ test("compare-target toggle switches the compare lens and persists across reload
   await expect(lastButton).toHaveAttribute("aria-pressed", "false");
 
   const anchor = page.locator("#change-overview .compare-anchor").first();
-  await expect(anchor).toContainText("vs main");
+  await expect(anchor).toHaveText("compared with main");
 
   // Base lens: the committed branch file carries a change annotation.
   await revealTreeRow(page, "feature.md");
@@ -43,7 +46,7 @@ test("compare-target toggle switches the compare lens and persists across reload
   await expect(lastButton).toHaveAttribute("aria-pressed", "true");
   await expect(baseButton).toHaveAttribute("aria-pressed", "false");
   // Anchor follows the resolved ref precisely.
-  await expect(anchor).toContainText("vs HEAD");
+  await expect(anchor).toHaveText("compared with HEAD");
   // Change data recomputes: only the README worktree edit remains vs HEAD, so
   // the committed branch file loses its annotation.
   await expect(treeRow(page, "feature.md")).not.toHaveAttribute("data-item-git-status", "added");
@@ -53,7 +56,7 @@ test("compare-target toggle switches the compare lens and persists across reload
   await expect(
     page.locator('#change-overview button[data-compare-target="last-commit"]'),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#change-overview .compare-anchor").first()).toContainText("vs HEAD");
+  await expect(page.locator("#change-overview .compare-anchor").first()).toHaveText("compared with HEAD");
 });
 
 test("Diff view follows the compare target coherently with the overview", async ({ page, request }) => {
@@ -65,7 +68,7 @@ test("Diff view follows the compare target coherently with the overview", async 
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
 
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   const diffHost = page.locator(".uatu-diff-host");
@@ -85,15 +88,20 @@ test("reloading with last-commit + Diff view persisted shows the last-commit dif
   await request.post("/__e2e/reset", { data: { git: true } });
   await page.goto("/");
 
+  // One committed change against the base and one uncommitted line, so the file
+  // has a diff against either target.
+  await fs.appendFile(workspacePath("feature.md"), "\nUncommitted line.\n", "utf8");
   await revealTreeRow(page, "feature.md");
   await openTreeFile(page, "feature.md");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
-  await page.locator("#view-diff").click();
+  await chooseView(page, "diff");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
 
   // Persist last-commit (and the Diff view) for the reload.
+  const strip = page.locator("#file-facts-strip");
+  await expect(strip).toContainText("vs main");
   await page.locator('#change-overview button[data-compare-target="last-commit"]').click();
-  await expect(page.locator(".uatu-diff-host")).toContainText("No changes against HEAD");
+  await expect(strip).toContainText("vs HEAD");
 
   // Reload: the server session resets to the default `base`, so boot must flip
   // the target back to last-commit BEFORE fetching the persisted Diff view —
@@ -105,5 +113,6 @@ test("reloading with last-commit + Diff view persisted shows the last-commit dif
   ).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#preview-path")).toHaveText("feature.md");
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
-  await expect(page.locator(".uatu-diff-host")).toContainText("No changes against HEAD");
+  await expect(strip).toContainText("vs HEAD");
+  await expect(page.locator(".uatu-diff-host [data-line]").filter({ hasText: "Uncommitted line." })).toBeVisible();
 });

@@ -10,7 +10,7 @@
 // events.ts is driven for real against a linkedom DOM of the shell's
 // index.html, with the page's one live channel replaced by a controllable one.
 
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test, onTestFinished } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import type { LiveChannel, LiveTopicConsumer } from "./live-channel";
@@ -186,6 +186,10 @@ describe("boot state and the first live frame", () => {
     const { appState } = await import("./state");
     const live = controllableChannel();
     installLiveChannelForTests(live.channel);
+    // linkedom dispatches only its own events, and the index announces itself.
+    const event = Object.getOwnPropertyDescriptor(globalThis, "Event")!;
+    Reflect.set(globalThis, "Event", Reflect.get(document.defaultView!, "Event"));
+    onTestFinished(() => Object.defineProperty(globalThis, "Event", event));
 
     // Boot applied state the server produced at 2_000, then subscribed.
     adoptBootSnapshot(state("booted", 2_000));

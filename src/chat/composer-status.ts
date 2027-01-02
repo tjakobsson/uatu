@@ -10,7 +10,7 @@ import { clockTime, localDaysBetween, relativeReset, resetClock, resetMoment, we
 import { isRateLimitStanding, PLAN_WARNING_UTILIZATION, type BackgroundTaskItem, type ScheduledWakeupItem, type ContextReportItem, type ConversationItem, type ConversationStatus, type NoticeItem, type PlanUtilization, type PlanUtilizationWindow, type SessionTotals, type UsageReadFailure } from "./types";
 
 export type ComposerRoutineState = {
-  stateName: "cancelling" | "sending" | "working" | "retrying" | "compacting" | "background" | "scheduled" | "failed" | "ready";
+  stateName: "cancelling" | "sending" | "working" | "retrying" | "compacting" | "background" | "scheduled" | "stopped" | "failed" | "ready";
   label: string;
   // The reason that came with the state (a retry's attempt and HTTP status).
 };
@@ -45,6 +45,7 @@ export function composerRoutineState(input: {
   // Nothing runs, but the session is held for the agent's own future turns
   // (spec: the composer names the state, the pending count, and the next fire).
   if (status === "scheduled" && input.scheduledDeclared) return { stateName: "scheduled", label: scheduledStatusLabel(input.scheduledWakeups ?? [], input.now) };
+  if (status === "interrupted") return { stateName: "stopped", label: statusLabel(status) };
   if (status === "failed") return { stateName: "failed", label: statusLabel(status) };
   if (status === undefined) return { stateName: "ready", label: "Select a conversation" };
   return { stateName: "ready", label: status === "background" || status === "scheduled" ? "Ready" : statusLabel(status) };

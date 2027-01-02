@@ -126,7 +126,7 @@ describe("moves that would break Git worktree links are refused", () => {
     await git(main, ["worktree", "add", "-b", "feature/login", "--", path.join(workspace, "linked")]);
     const verdict = await (await guard())(main);
     expect(verdict.kind).toBe("blocked");
-    if (verdict.kind === "blocked") expect(verdict.reason).toContain("not registered in Uatu");
+    if (verdict.kind === "blocked") expect(verdict.reason).toContain("not registered in UatuCode");
   });
 
   test("a linked checkout itself", async () => {
@@ -149,7 +149,7 @@ describe("moves that would break Git worktree links are refused", () => {
     expect((await (await guard())(path.join(workspace, "trees"))).kind).toBe("blocked");
   });
 
-  test("a worktree Uatu never registered still blocks the move", async () => {
+  test("a worktree UatuCode never registered still blocks the move", async () => {
     // The guard consults Git, never the Hub registry — which is precisely
     // what makes an unregistered linked tree count.
     const { workspace, main } = await repository("unregistered");

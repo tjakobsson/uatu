@@ -23,12 +23,24 @@
 // waiting when the page loaded. A second question within that time of an
 // answer is left to the switcher badge.
 
-import { hubWorkspaceUrl } from "../shared/app-url";
+import { AWAITING_CHAT_SEARCH, hubWorkspaceUrl } from "../shared/app-url";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 
 export type AttentionNotice = { workspaceId: string };
 
 export const QUIET_BEFORE_NOTICE_MS = 1_500;
+
+const ownListeners = new Set<(facts: WorkspaceActivity) => void>();
+
+/**
+ * Tells the page about its own workspace: it raises no notice here, but every
+ * way into Chat says what its conversations are doing, also before Chat has
+ * been opened and reads its own inventory.
+ */
+export function onOwnWorkspaceActivity(listener: (facts: WorkspaceActivity) => void): () => void {
+  ownListeners.add(listener);
+  return () => { ownListeners.delete(listener); };
+}
 
 export class AttentionNotices {
   private readonly known = new Map<string, boolean>();
@@ -47,7 +59,10 @@ export class AttentionNotices {
     const before = this.known.get(workspaceId);
     this.known.set(workspaceId, awaiting);
     if (!awaiting && before !== false) this.quietSince.set(workspaceId, this.now());
-    if (workspaceId === this.currentId) return;
+    if (workspaceId === this.currentId) {
+      for (const listener of ownListeners) listener(facts);
+      return;
+    }
     if (!awaiting) {
       this.remove(workspaceId);
       return;
@@ -84,7 +99,7 @@ export class AttentionNotices {
 
 /** Where a notice's Open goes: the workspace's session page, told to select whichever conversation waits there. */
 export function attentionNoticeHref(workspaceId: string): string {
-  return `${hubWorkspaceUrl(workspaceId)}?awaiting=1`;
+  return `${hubWorkspaceUrl(workspaceId)}${AWAITING_CHAT_SEARCH}`;
 }
 
 /**

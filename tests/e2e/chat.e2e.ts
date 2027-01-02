@@ -24,18 +24,21 @@ async function control(request: APIRequestContext, body: Record<string, unknown>
 test.describe("desktop OpenCode chat", () => {
   test.beforeEach(async ({ page, request }) => bootChat(page, request));
 
-  test("keeps workspace identity above full-width conversation controls", async ({ page }) => {
+  test("keeps workspace identity above a full-width conversation title", async ({ page }) => {
     const rows = await page.locator(".chat-header").evaluate(header => {
+      const css = getComputedStyle(header), own = header.getBoundingClientRect();
+      const left = own.left + parseFloat(css.paddingLeft), right = own.right - parseFloat(css.paddingRight);
       const identity = header.querySelector(".chat-identity")!.getBoundingClientRect();
-      const controls = header.querySelector(".chat-conversation-controls")!.getBoundingClientRect();
-      const childrenContained = [...header.querySelector(".chat-conversation-controls")!.children].filter(child => getComputedStyle(child).display !== "none").every(child => {
-        const bounds = child.getBoundingClientRect();
-        return bounds.left >= controls.left - 1 && bounds.right <= controls.right + 1;
-      });
-      return { identityTop: identity.top, identityBottom: identity.bottom, controlsTop: controls.top, identityWidth: identity.width, controlsWidth: controls.width, childrenContained };
+      const title = header.querySelector(".chat-conversation-picker")!.getBoundingClientRect();
+      const boxes = [...header.querySelectorAll(".chat-identity, .chat-conversation-controls > *")].map(child => child.getBoundingClientRect()).filter(box => box.width > 0);
+      return {
+        identityBottom: identity.bottom, titleTop: title.top, titleWidth: title.width, contentWidth: right - left,
+        // The buttons' own padding may reach past the content edge, never past the header.
+        childrenContained: boxes.every(box => box.left >= own.left && box.right <= own.right + 0.5),
+      };
     });
-    expect(rows.controlsTop).toBeGreaterThanOrEqual(rows.identityBottom);
-    expect(Math.abs(rows.identityWidth - rows.controlsWidth)).toBeLessThan(2);
+    expect(rows.titleTop).toBeGreaterThanOrEqual(rows.identityBottom);
+    expect(Math.abs(rows.titleWidth - rows.contentWidth)).toBeLessThan(2);
     expect(rows.childrenContained).toBe(true);
   });
 
@@ -85,7 +88,7 @@ test.describe("desktop OpenCode chat", () => {
     await expect(configurationTrigger).toContainText("GPT-5");
 
     await page.locator("#chat-stop").click();
-    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Cancelled");
+    await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Stopped");
     await expect(page.locator("#chat-items")).toContainText("Initial prompt");
 
     await page.reload();
@@ -104,7 +107,7 @@ test.describe("desktop OpenCode chat", () => {
     await page.getByRole("button", { name: "New conversation" }).click();
     await openChatConfiguration(page);
     const modeSelect = page.locator("#chat-configuration-mode");
-    await expect(modeSelect.locator("option")).toHaveText(["Let Fixture Agent choose", "Build", "Plan"]);
+    await expect(modeSelect.locator("option")).toHaveText(["Agent decides", "Build", "Plan"]);
     await expect(modeSelect).toHaveValue("");
     await page.locator("#chat-configuration-done").click();
 
@@ -146,7 +149,7 @@ test.describe("desktop OpenCode chat", () => {
     // explicitly reveals its high/xhigh variants; GPT-5 advertises none.
     await chooseChatModel(page, "Claude Sonnet");
     await expect(variantSelect).toBeVisible();
-    await expect(variantSelect.locator("option")).toHaveText(["Let Fixture Agent choose reasoning", "High", "Extra high"]);
+    await expect(variantSelect.locator("option")).toHaveText(["Agent decides", "High", "Extra high"]);
     await page.locator(".chat-configuration-model", { hasText: "GPT-5" }).click();
     await expect(variantSelect).toBeHidden();
     await page.locator(".chat-configuration-model", { hasText: "Claude Sonnet" }).click();
@@ -485,39 +488,28 @@ test.describe("desktop OpenCode chat", () => {
     await expect.poll(pinnedLabels).toEqual(["Yesterday"]);
     await expect(separators.first()).toHaveAttribute("data-superseded", "");
 
-    // Only the label covers the transcript: beside it, the text scrolled under
-    // the pinned row is what a tap or a selection reaches.
+    // The pinned row is an opaque strip: text scrolled beneath it is neither
+    // cut through by the label nor left half readable beside it.
     // Scrolled and measured in one task, and retried, so a settling scroll
     // cannot move the reply between the two.
-    const beside = () => separators.nth(1).evaluate(separator => {
+    const strip = () => separators.nth(1).evaluate(separator => {
       const timeline = separator.closest<HTMLElement>("#chat-timeline")!;
       const replyNode = document.querySelector<HTMLElement>('[data-chat-item-id="message:yesterday-15"]')!;
       timeline.scrollTop += replyNode.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 4;
-      const label = separator.querySelector("time")!.getBoundingClientRect();
       const row = separator.getBoundingClientRect();
       const reply = replyNode.getBoundingClientRect();
+      const label = separator.querySelector("time")!.getBoundingClientRect();
       const y = label.top + label.height / 2;
-      const hit = (x: number) => {
-        const element = document.elementFromPoint(x, y);
-        return { separator: !!element?.closest(".chat-day-separator"), item: element?.closest<HTMLElement>("[data-chat-item-id]")?.dataset.chatItemId ?? null };
-      };
+      const covered = (x: number) => !!document.elementFromPoint(x, y)?.closest(".chat-day-separator");
       return {
-        background: getComputedStyle(separator).backgroundColor,
-        pointerEvents: getComputedStyle(separator).pointerEvents,
+        opaque: getComputedStyle(separator).backgroundColor === getComputedStyle(document.querySelector("#chat-surface")!).backgroundColor,
         underRow: reply.top < y && reply.bottom > y && row.top <= y && row.bottom >= y,
-        left: hit(Math.max(row.left, reply.left) + 12),
-        right: hit(Math.min(row.right, reply.right) - 12),
-        label: hit(label.left + label.width / 2).separator,
+        spans: row.left <= reply.left + 0.5 && row.right >= reply.right - 0.5,
+        left: covered(Math.max(row.left, reply.left) + 12),
+        right: covered(Math.min(row.right, reply.right) - 12),
       };
     });
-    await expect.poll(beside).toEqual({
-      background: "rgba(0, 0, 0, 0)",
-      pointerEvents: "none",
-      underRow: true,
-      left: { separator: false, item: "message:yesterday-15" },
-      right: { separator: false, item: "message:yesterday-15" },
-      label: true,
-    });
+    await expect.poll(strip).toEqual({ opaque: true, underRow: true, spans: true, left: true, right: true });
     await captureScreenshot(page, testInfo, "chat-day-separator-sticky");
 
     // Two days' separators near the top at once: yesterday's arriving under the
@@ -574,7 +566,7 @@ test.describe("desktop OpenCode chat", () => {
       timeline.scrollTop += element.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 4;
     });
     expect(await clearOfBand("message:yesterday-20")).toBeLessThan(0);
-    await timeline.click({ position: { x: 5, y: 200 } });
+    await timeline.click({ position: { x: 14, y: 200 } });
     await page.keyboard.press("ControlOrMeta+f");
     await page.locator("#find-query").fill("yesterday message 20 ");
     await expect(page.locator("#find-status")).toHaveText("1 of 1");
@@ -997,17 +989,17 @@ test.describe("timeline reading position", () => {
     await expect(page.locator("#chat-latest")).toBeVisible();
   });
 
-  test("sending a message preserves a paused reading position", async ({ page, request }) => {
+  test("sending a message ends a paused reading position and shows the message", async ({ page, request }) => {
     await seedLong(page, request);
     const timeline = page.locator("#chat-timeline");
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 150; el.dispatchEvent(new Event("scroll")); });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const readingTop = await timeline.evaluate(el => el.scrollTop);
     await page.locator("#chat-input").fill("hello there");
     await page.locator("#chat-input").press("Enter");
     await expect(page.locator("#chat-items")).toContainText("hello there");
-    await expect(page.locator("#chat-latest")).toBeVisible();
-    await expect.poll(() => timeline.evaluate((el, top) => Math.abs(el.scrollTop - top), readingTop)).toBeLessThan(2);
+    await expect(page.locator("#chat-items").getByText("hello there")).toBeInViewport();
+    await expect.poll(() => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+    await expect(page.locator("#chat-latest")).toBeHidden();
   });
 
   test("a reading position saved just above the end survives a reload and the next update", async ({ page, request }) => {

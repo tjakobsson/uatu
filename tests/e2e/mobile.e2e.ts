@@ -23,6 +23,7 @@ import {
   readStageTransform,
   transformsClose,
 } from "./transform-helpers";
+import { chooseLayout, chooseView } from "./view-helpers";
 
 // iPhone 13 Pro portrait. hasTouch + isMobile make Chromium report a coarse
 // pointer, which is what defaults the UI mode to touch.
@@ -66,7 +67,7 @@ async function touchBeforeEach(
   // sidebar surface); see standardBeforeEach for why this is conditional.
   await page.locator("#touch-tab-files").click();
   await expect(treeRow(page, "README.md")).toBeVisible();
-  // The chip is in the sidebar menu in touch mode (clickFollowChip opens it).
+
   await normalizeFollowOff(page);
   await page.locator("#touch-tab-preview").click();
   await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
@@ -166,7 +167,7 @@ test.describe("touch tab navigation", () => {
     }
     // The sidebar's wordmark shows the name but is not a heading.
     await page.locator("#touch-tab-files").click();
-    await expect(page.locator(".brand-wordmark")).toBeVisible();
+    await expect(page.locator(".brand-logo")).toBeVisible();
     await expect(page.getByRole("heading", { name: "UatuCode", exact: true })).toHaveCount(1);
   });
 
@@ -370,79 +371,97 @@ test.describe("touch tab navigation", () => {
     expect(fits).toBe(true);
   });
 
-  test("Follow lives in the sidebar menu, with a dot while it is on", async ({ page }) => {
+  test("the Files tab keeps its height for the files: one slim row above the panes, and one search entry", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
-    const menu = page.locator("#sidebar-menu-toggle");
-    const chip = page.locator("#follow-toggle");
-    await expect(menu).toBeVisible();
-    await expect(chip).toBeHidden();
-    await expect(page.locator(".sidebar-mode-row")).toBeHidden();
-    await expect(menu).toHaveAttribute("aria-label", "Sidebar menu, Follow off");
-    await expect(menu.locator(".sidebar-menu-indicator")).toBeHidden();
-
-    await menu.tap();
-    await expect(menu).toHaveAttribute("aria-expanded", "true");
-    await expect(chip).toBeVisible();
-    await chip.tap();
-    await expect(chip).toHaveAttribute("aria-pressed", "true");
-    // The menu stays open so the switch is seen; the button carries the state.
-    await expect(menu).toHaveAttribute("aria-expanded", "true");
-    await expect(menu).toHaveAttribute("aria-label", "Sidebar menu, Follow on");
-    await expect(menu.locator(".sidebar-menu-indicator")).toBeVisible();
-
-    // A tap elsewhere closes it; Escape closes it and returns focus.
-    await page.touchscreen.tap(200, 700);
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
-    await expect(chip).toBeHidden();
-    await menu.focus();
-    await page.keyboard.press("Enter");
-    await expect(chip).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
-    await expect(menu).toBeFocused();
-
-    // Tab leaves the open menu without closing it; Escape still closes it
-    // and returns focus to its button.
-    await page.keyboard.press("Enter");
-    await expect(chip).toBeFocused();
-    const focusOutsideMenu = () => page.evaluate(() => {
-      const active = document.activeElement;
-      return active !== null && active !== document.body
-        && !active.closest(".sidebar-mode-row") && active.id !== "sidebar-menu-toggle";
-    });
-    for (let presses = 0; presses < 8 && !(await focusOutsideMenu()); presses += 1) await page.keyboard.press("Tab");
-    expect(await focusOutsideMenu()).toBe(true);
-    await expect(menu).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
-    await expect(menu).toBeFocused();
+    const row = (await page.locator(".sidebar-top").boundingBox())!;
+    expect(row.height).toBeLessThanOrEqual(48);
+    for (const control of ["#panels-toggle", "#ui-mode-toggle", "#follow-toggle", "#sidebar-search"]) {
+      const box = (await page.locator(control).boundingBox())!;
+      expect(box.width, control).toBeGreaterThanOrEqual(44);
+      expect(box.height, control).toBeGreaterThanOrEqual(44);
+      expect(box.x + box.width, control).toBeLessThanOrEqual(390);
+    }
+    expect(await page.locator(".connection-label").evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    // From the tree's first row to the tab bar: most of the screen.
+    const tree = (await page.locator("#tree").boundingBox())!;
+    expect(tree.y).toBeLessThanOrEqual(200);
+    const search = page.locator("#sidebar-search");
+    await search.tap();
+    await expect(page.locator("#search-query")).toBeFocused();
+    await expect(search).toBeHidden();
+    await page.locator('[data-pane-hide="search"]').tap();
+    await expect(search).toBeVisible();
   });
 
-  // The menu is placed from its button's measured bottom edge, so a notched
-  // phone's top safe-area inset, which pushes the button down, never leaves
-  // the menu over the button.
-  test("the sidebar menu opens below its button under a top safe-area inset", async ({ page }) => {
-    await page.route("**/*", async route => {
-      if (!["stylesheet", "script", "document"].includes(route.request().resourceType())) return route.fallback();
-      const response = await route.fetch();
-      if (!/css|javascript|html/.test(response.headers()["content-type"] ?? "")) return route.fulfill({ response });
-      const body = (await response.text()).replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\s*(,[^()]*(\([^()]*\))?[^()]*)?\)/g, (_match, edge: string) => edge === "top" ? "47px" : edge === "bottom" ? "34px" : "0px");
-      await route.fulfill({ response, body });
-    });
-    await page.reload();
-    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+  test("hiding Search opens Files again, and Undo covers no folded pane", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
-    const menu = page.locator("#sidebar-menu-toggle");
-    await expect(menu).toBeVisible();
-    const button = (await menu.boundingBox())!;
-    // The inset reached the page: the header sits below it.
-    expect(button.y).toBeGreaterThanOrEqual(47);
+    for (const pane of ["Git Log", "Usage"]) {
+      await page.locator("#panels-toggle").tap();
+      await page.locator("#panels-menu").getByRole("checkbox", { name: pane }).check();
+      await page.keyboard.press("Escape");
+    }
+    const toggle = (id: string) => page.locator(`[data-pane-toggle="${id}"]`);
+    await toggle("files").tap();
+    await page.locator("#sidebar-search").tap();
+    await expect(toggle("search")).toHaveAttribute("aria-expanded", "true");
+    await page.locator('[data-pane-hide="search"]').tap();
+    await expect(toggle("files")).toHaveAttribute("aria-expanded", "true");
+    expect(await readStoredValue(page, "uatu:touch-expanded-pane")).toBe("files");
+    await expect(page.locator("#pane-undo")).toContainText("Search is hidden.");
+    // A real tap: it fails where the notice takes it.
+    await toggle("git-log").tap();
+    await expect(toggle("git-log")).toHaveAttribute("aria-expanded", "true");
+    await page.locator("#pane-undo").getByRole("button", { name: "Undo" }).tap();
+    await expect(toggle("search")).toHaveAttribute("aria-expanded", "true");
+    await page.locator('[data-pane-hide="search"]').tap();
+    await expect(toggle("git-log")).toHaveAttribute("aria-expanded", "true");
+  });
 
-    await menu.tap();
-    const row = page.locator("#sidebar-mode-row");
-    await expect(row).toBeVisible();
-    const open = (await row.boundingBox())!;
-    expect(open.y).toBeGreaterThanOrEqual(button.y + button.height);
+  test("the tabs are one Tab stop and name the surfaces they show; the live dot has room to pulse", async ({ page }) => {
+    const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+    await tab("Files").tap();
+    await expect(page.getByRole("tabpanel", { name: "Files" })).toBeVisible();
+    await expect(page.getByRole("tabpanel")).toHaveCount(1);
+    await tab("Files").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(tab("Preview")).toBeFocused();
+    await expect(page.getByRole("tabpanel", { name: "Preview" })).toBeVisible();
+    await expect(page.locator('#touch-tab-bar [role="tab"][tabindex="0"]')).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("role"))).not.toBe("tab");
+
+    await tab("Files").tap();
+    expect(await page.locator("#connection-state").evaluate(element => getComputedStyle(element).overflowX)).toBe("visible");
+    await page.locator("#ui-mode-toggle").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(page.locator('[role="tabpanel"]')).toHaveCount(0);
+  });
+
+  test("Follow is one tap away beside Search in files", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    const chip = page.locator("#follow-toggle");
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveAccessibleName("Follow latest change");
+    await expect(chip).toHaveAttribute("aria-pressed", "false");
+    const [follow, search] = await Promise.all([chip.boundingBox(), page.locator("#sidebar-search").boundingBox()]);
+    expect(follow!.height).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(follow!.y + follow!.height / 2 - search!.y - search!.height / 2)).toBeLessThanOrEqual(2);
+    await chip.tap();
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a long file name gives way to its age on a 320px phone, and the connection status is whole", async ({ page, request }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await request.post("/__e2e/reset", { data: { extras: { "a-very-long-name-for-an-asciidoc-cheatsheet.adoc": "= Long\n" } } });
+    await page.goto("/");
+    await page.locator("#touch-tab-files").click();
+    const row = treeRow(page, "a-very-long-name-for-an-asciidoc-cheatsheet.adoc");
+    const age = row.locator('[title*="ritten"]').first();
+    await expect(age).toBeVisible();
+    expect(await age.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    const [ageBox, rowBox] = await Promise.all([age.boundingBox(), row.boundingBox()]);
+    expect(ageBox!.x + ageBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width);
+    expect(await page.locator(".connection-label").evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   });
 
   // A coarse-pointer device in desktop mode (an iPad) keeps the header
@@ -459,20 +478,21 @@ test.describe("touch tab navigation", () => {
     const overviewPane = page.locator('[data-pane-id="change-overview"]');
     const filesHeader = page.locator('[data-pane-id="files"] .pane-header');
     const startOverview = (await overviewPane.boundingBox())?.height ?? 0;
-    expect(startOverview).toBeGreaterThan(100);
+    expect(startOverview).toBeGreaterThan(60);
 
-    // Drag the Files header upward: Change Overview shrinks, Files grows.
+    // Drag the Files header downward: Change Overview grows, Files shrinks.
+    // (It starts at its content's height, here the pane minimum.)
     const headerBox = await filesHeader.boundingBox();
     const startX = (headerBox?.x ?? 0) + 60;
     const startY = (headerBox?.y ?? 0) + (headerBox?.height ?? 0) / 2;
     await page.mouse.move(startX, startY);
     await page.mouse.down();
-    await page.mouse.move(startX, startY - 100, { steps: 8 });
+    await page.mouse.move(startX, startY + 100, { steps: 8 });
     await page.mouse.up();
     const endOverview = (await overviewPane.boundingBox())?.height ?? 0;
-    expect(endOverview).toBeLessThan(startOverview - 40);
+    expect(endOverview).toBeGreaterThan(startOverview + 40);
     const stored = JSON.parse((await readStoredValue(page, "uatu:sidebar-panes")) ?? "{}");
-    expect(stored["change-overview"]?.height).toBeLessThan(startOverview - 40);
+    expect(stored["change-overview"]?.height).toBeGreaterThan(startOverview + 40);
 
     // Double-tap collapses, persisted like the − button; again expands.
     const header = overviewPane.locator(".pane-header");
@@ -498,7 +518,7 @@ test.describe("touch tab navigation", () => {
     // Files' header is the boundary under Change Overview: drag it down for
     // a taller Change Overview than the short window can give it.
     const filesHeader = page.locator('[data-pane-id="files"] .pane-header');
-    await (await startDrag(page, filesHeader, 80)).release();
+    await (await startDrag(page, filesHeader, 200)).release();
     await page.setViewportSize({ width: 1194, height: 800 });
     await expect.poll(async () => (await measurePanes(page))["change-overview"]!.height).toBeLessThan(250);
     const fitted = await measurePanes(page);
@@ -519,8 +539,11 @@ test.describe("touch tab navigation", () => {
     await drag.release();
     expectOthersUnchanged(pressed, await measurePanes(page), []);
 
-    await page.setViewportSize({ width: 1194, height: 640 });
-    await expect.poll(async () => (await measurePanes(page)).files!.height).toBeLessThan(pressed.files!.height - 20);
+    // Too short for every minimum: each pane keeps its own and the stack scrolls.
+    await page.setViewportSize({ width: 1194, height: 450 });
+    await expect.poll(() => page.locator(".sidebar-body").evaluate(body => body.scrollHeight - body.clientHeight)).toBeGreaterThan(20);
+    expectMinimums(await measurePanes(page));
+    await filesHeader.scrollIntoViewIfNeeded();
     const squeezed = await measurePanes(page);
     const storedBefore = await storedPaneHeights(page);
     drag = await startDrag(page, filesHeader, -40);
@@ -607,11 +630,12 @@ test.describe("touch terminal tab", () => {
     }, { timeout: 5000 }).toBe(true);
   });
 
-  test("leaving fullscreen routes to the Preview tab, never a minimized strip", async ({ page }) => {
+  test("leaving the terminal with Escape routes to the Preview tab, never a minimized strip", async ({ page }) => {
     await page.locator("#touch-tab-terminal").click();
     await expect(page.locator(".terminal-pane-host .xterm").first()).toBeVisible({ timeout: 5000 });
 
-    await page.locator("#terminal-fullscreen").click();
+    // The tab bar is the way out; a hardware keyboard has Escape too.
+    await page.keyboard.press("Escape");
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
     // No strip: the panel is simply not rendered on the Preview tab.
     await expect(page.locator("#terminal-panel")).not.toBeVisible();
@@ -643,10 +667,15 @@ test.describe("touch terminal tab", () => {
 
     await gate.open();
     await expect(page.locator("#touch-tab-terminal")).toHaveAttribute("data-badge", "");
+    // Said in the name, in the colour the desktop sidebar gives a terminal running out of view.
+    await expect(page.getByRole("tab", { name: "Terminal, new output", exact: true })).toBeVisible();
+    const success = await page.evaluate(() => { const probe = document.createElement("i"); probe.style.color = "var(--success)"; document.body.append(probe); const colour = getComputedStyle(probe).color; probe.remove(); return colour; });
+    await expect(page.locator("#touch-tab-terminal .touch-tab-badge")).toHaveCSS("background-color", success);
 
     // Activating the tab clears the dot.
     await page.locator("#touch-tab-terminal").click();
     await expect(page.locator("#touch-tab-terminal")).not.toHaveAttribute("data-badge", "");
+    await expect(page.getByRole("tab", { name: "Terminal", exact: true })).toBeVisible();
     await expect.poll(() => host.locator(".xterm").textContent()).toContain("badge-ping");
   });
 
@@ -803,15 +832,10 @@ test.describe("touch preview chrome", () => {
     await touchBeforeEach(page, request);
   });
 
-  test("the header stacks: toolbar below the heading, no horizontal overflow", async ({ page }) => {
-    const direction = await page
-      .locator(".preview-header")
-      .evaluate(el => getComputedStyle(el).flexDirection);
-    expect(direction).toBe("column");
-
-    const heading = await page.locator(".preview-heading").boundingBox();
-    const toolbar = await page.locator(".preview-toolbar").boundingBox();
-    expect((toolbar?.y ?? 0)).toBeGreaterThan((heading?.y ?? 0) + (heading?.height ?? 0) - 1);
+  test("the header stacks: the views' menu beside the title, the actions below the details, no horizontal overflow", async ({ page }) => {
+    const [title, details, button, actions] = await Promise.all(["#preview-title", ".preview-details", "#view-menu-button", "#preview-action-bar"].map(async selector => (await page.locator(selector).boundingBox())!));
+    expect(button!.y + button!.height / 2).toBeCloseTo(title!.y + title!.height / 2, 0);
+    expect(actions!.y).toBeGreaterThan(details!.y + details!.height - 1);
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -844,9 +868,28 @@ test.describe("touch preview chrome", () => {
     await expect.poll(async () => (await card(preview)).border).toBe("1px");
   });
 
+  test("text-size steps reach a diff", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, dirty: { "links-demo.md": "# Changed\n\nText.\n" } } });
+    await page.goto("/links-demo.md");
+    await chooseView(page, "diff");
+    const line = page.locator("[data-line]").first();
+    const size = () => line.evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize));
+    await expect(line).toBeVisible();
+    const initial = await size();
+    const rowHeight = (await line.boundingBox())!.height;
+    await page.locator("#preview-text-size").tap();
+    await page.locator("#preview-text-decrease").tap();
+    await expect.poll(size).toBeLessThan(initial);
+    expect((await line.boundingBox())!.height).toBeLessThan(rowHeight);
+  });
+
   test("text-size steps reflow the document, persist, and stop at the bounds", async ({ page }) => {
     const increase = page.locator("#preview-text-increase");
     const decrease = page.locator("#preview-text-decrease");
+    const open = page.locator("#preview-text-size");
+    await expect(increase).toBeHidden();
+    await open.click();
+    await expect(open).toHaveAttribute("aria-expanded", "true");
     await expect(increase).toBeVisible();
 
     const sizeOf = () =>
@@ -864,20 +907,47 @@ test.describe("touch preview chrome", () => {
 
     // Split layouts nest their own .markdown-body panes that re-pin 16px —
     // the scale must reach them too.
-    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await chooseLayout(page, "split-v");
     const paneSize = await page
       .locator(".preview-pane-rendered")
       .evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize));
     expect(paneSize).toBeGreaterThan(initial + 2);
-    await page.locator(".uatu-layout-toolbar [data-layout-value='single']").click();
+    await chooseLayout(page, "single");
 
     // Ride to the ceiling: the control disables at the bound.
+    await expect(increase).toBeHidden();
+    await open.click();
     for (let i = 0; i < 6; i += 1) {
       if (await increase.isDisabled()) break;
       await increase.click();
     }
     await expect(increase).toBeDisabled();
     await expect(decrease).toBeEnabled();
+  });
+
+  test("every preview control takes a tap 21px above and below its centre, in two rows", async ({ page }) => {
+    const missed = () => page.evaluate(() => {
+      const controls = document.querySelectorAll<HTMLElement>(".view-menu-slot button, .preview-toolbar button, .view-options button");
+      const shown = [...controls].filter(control => control.getClientRects().length > 0);
+      const misses: string[] = [];
+      for (const control of shown) {
+        const box = control.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        for (const [dx, dy] of [[0, 0], [0, -21], [0, 21], [-21, 0], [21, 0]] as const) {
+          const hit = document.elementFromPoint(x + dx, y + dy);
+          if (!hit || !control.contains(hit)) misses.push(`${control.id || control.dataset.layoutValue} at ${dx},${dy}`);
+        }
+      }
+      return { shown: shown.length, misses };
+    });
+    const result = await missed();
+    expect(result.shown).toBeGreaterThan(4);
+    expect(result.misses).toEqual([]);
+    // The views' button is on the title's line, and the document's actions share the next.
+    const middle = async (selector: string) => { const box = (await page.locator(selector).boundingBox())!; return box.y + box.height / 2; };
+    expect(await middle("#view-menu-button")).toBeCloseTo(await middle("#preview-title"), 0);
+    expect(await middle("#copy-source-action")).toBeCloseTo(await middle("#preview-text-size"), 0);
   });
 
   test("a reload whose retries all fail keeps the document and offers a 44px Retry", async ({ page }) => {
@@ -933,16 +1003,25 @@ test.describe("touch phone in landscape", () => {
     await touchBeforeEach(page, request);
   });
 
-  test("the tab bar is a 40px row of icons whose tabs reach 4px above it", async ({ page }) => {
+  test("the tab bar is a 40px row, its labels beside the icons, whose tabs reach 4px above it", async ({ page }) => {
     const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
     expect(bar.height).toBeCloseTo(40, 0);
     expect(bar.y + bar.height).toBeCloseTo(390, 0);
-    // Icons only; each label stays the tab's accessible name.
-    for (const name of ["Files", "Preview", "Chat", "Terminal"]) {
-      const tab = page.getByRole("tab", { name, exact: true });
-      await expect(tab).toBeVisible();
-      expect((await tab.locator(".touch-tab-label").boundingBox())!.width).toBeLessThanOrEqual(1);
+    // The label is beside its icon and inside its tab where the bar is wide
+    // enough, and otherwise the tab's name alone.
+    for (const width of [844, 600, 568]) {
+      await page.setViewportSize({ width, height: 390 });
+      for (const name of ["Files", "Preview", "Chat", "Terminal"]) {
+        const tab = page.getByRole("tab", { name, exact: true });
+        await expect(tab).toBeVisible();
+        const [cell, icon, label] = [(await tab.boundingBox())!, (await tab.locator("svg").boundingBox())!, (await tab.locator(".touch-tab-label").boundingBox())!];
+        expect(cell.height).toBeLessThanOrEqual(40);
+        if (width < 600) { expect(label.width).toBeLessThanOrEqual(1); continue; }
+        expect(label.x).toBeGreaterThanOrEqual(icon.x + icon.width);
+        expect(label.x + label.width).toBeLessThanOrEqual(cell.x + cell.width);
+      }
     }
+    await page.setViewportSize({ width: 844, height: 390 });
     // Each tab's tap box grows up over the bar's 1px hairline and 4px past
     // it (a ::before): a hit 4px above the bar is the tab, one pixel higher is
     // not, and the box is 44px tall.
@@ -962,11 +1041,35 @@ test.describe("touch phone in landscape", () => {
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
   });
 
+  test("the panes' headers share one row, the open pane's too, above its content", async ({ page }) => {
+    await page.locator("#touch-tab-files").tap();
+    await page.getByRole("button", { name: "Search in files", exact: true }).tap();
+    await page.locator('[data-pane-toggle="files"]').tap();
+    const header = async (id: string) => (await page.locator(`[data-pane-id="${id}"] > .pane-header`).boundingBox())!;
+    const body = async (id: string) => (await page.locator(`[data-pane-id="${id}"] > .pane-body`).boundingBox())!;
+    const [overview, search, files, stack] = [await header("change-overview"), await header("search"), await header("files"), (await page.locator(".pane-stack").boundingBox())!];
+    expect(search.y).toBeCloseTo(overview.y, 0);
+    expect(files.y).toBeCloseTo(overview.y, 0);
+    expect(search.x).toBeGreaterThanOrEqual(overview.x + overview.width - 1);
+    const content = await body("files");
+    expect(content.y).toBeCloseTo(overview.y + overview.height, 0);
+    expect(content.width).toBeCloseTo(stack.width, 0);
+    // Each header is still a finger tall, whole, and opens its pane.
+    for (const id of ["change-overview", "search", "files"]) {
+      expect((await header(id)).height).toBeGreaterThanOrEqual(43);
+      expect(await page.locator(`[data-pane-toggle="${id}"]`).evaluate(title => title.scrollWidth <= title.clientWidth)).toBe(true);
+    }
+    await page.locator('[data-pane-toggle="change-overview"]').tap();
+    await expect(page.locator('[data-pane-toggle="change-overview"]')).toHaveAttribute("aria-expanded", "true");
+    expect((await header("change-overview")).y).toBeCloseTo((await header("search")).y, 0);
+    expect((await body("change-overview")).y).toBeCloseTo(content.y, 0);
+  });
+
   test("the Files tab's brand is one slim row without the build badge", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     await expect(treeRow(page, "README.md")).toBeVisible();
     // One row at most 48px: a 28px logo, the name and the status side by side.
-    const header = (await page.locator(".sidebar-header").boundingBox())!;
+    const header = (await page.locator(".sidebar-top").boundingBox())!;
     expect(header.height).toBeLessThanOrEqual(48);
     const logo = (await page.locator(".brand-logo").boundingBox())!;
     expect(logo.width).toBeCloseTo(28, 0);
@@ -978,10 +1081,10 @@ test.describe("touch phone in landscape", () => {
     // The build identifier is there, but not shown on a short screen.
     await expect(page.locator("#build-badge")).not.toBeEmpty();
     await expect(page.locator("#build-badge")).toBeHidden();
-    // The expanded Files pane keeps the rest of the tab: it starts under the
-    // brand and Change Overview's folded header, and reaches the tab bar.
+    // Files' content keeps the rest of the tab: it starts under the
+    // brand and the one row of pane headers, and reaches the tab bar.
     const overview = (await page.locator('[data-pane-id="change-overview"]').boundingBox())!;
-    const files = (await page.locator('[data-pane-id="files"]').boundingBox())!;
+    const files = (await page.locator('[data-pane-id="files"] > .pane-body').boundingBox())!;
     const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
     expect(overview.height).toBeLessThanOrEqual(48);
     expect(files.y).toBeLessThanOrEqual(header.y + header.height + overview.height + 8);

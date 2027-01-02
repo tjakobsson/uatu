@@ -109,7 +109,26 @@ for (const engine of ["chromium", "webkit"] as const) {
       await control(request, { action: "item", conversationId: a, item: {
         ...items[0], markdown: items[0]!.markdown + "\n\nAdditional context above the retained reading row.".repeat(20),
       } });
+      // Answer A's snapshot from memory, once, so that it installs before the
+      // frame that delivers scroll events. The running turn's composer row
+      // then goes and comes back within that frame: the timeline is clamped
+      // short of B's end, and the event reports an unchanged extent. Over the
+      // network this is a race a loaded machine loses only now and then.
+      await page.evaluate(async id => {
+        const native = window.fetch;
+        const path = `/conversations/${encodeURIComponent(id)}`;
+        const wanted = (input: RequestInfo | URL, init?: RequestInit) => (init?.method ?? "GET") === "GET"
+          && new URL(input instanceof Request ? input.url : input, location.href).pathname.endsWith(path);
+        window.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (!wanted(input, init)) return native(input, init);
+          window.fetch = native;
+          document.documentElement.dataset.testSnapshotServed = "";
+          return { ok: true, status: 200, headers: new Headers(), json: async () => snapshot } as Response;
+        }, native);
+        const snapshot = await native(new URL(`api/chat${path}`, document.baseURI)).then(response => response.json());
+      }, a);
       await picker.selectOption(a);
+      await expect(page.locator("html")).toHaveAttribute("data-test-snapshot-served", "");
       await expect(timeline.locator(`[data-chat-item-id="${items[0]!.id}"]`)).toContainText("Additional context above the retained reading row.");
       await expect.poll(drift).toBeLessThanOrEqual(2);
       await settleScroll(timeline);

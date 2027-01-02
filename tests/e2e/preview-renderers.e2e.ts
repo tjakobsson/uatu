@@ -341,3 +341,32 @@ test("preview header stays visible while scrolling and the sidebar scroll is ind
 
   expect(headerBefore?.y ?? 0).toBeCloseTo(headerAfter?.y ?? 0, 0);
 });
+
+test("alerts, task lists and callouts render as such, and a focused link shows its ring", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { extras: {
+    "alerts.md": "# Alerts\n\n> [!WARNING]\n> Mind the [gap](README.md).\n\n- [x] Done\n- [ ] Open\n",
+    "callouts.adoc": "= Callouts\n\n[source,ruby]\n----\nputs 1 # <1>\n----\n<1> Prints.\n",
+  } } });
+  await page.goto("/alerts.md");
+  const alert = page.locator("#preview .markdown-alert-warning");
+  await expect(alert.locator(".markdown-alert-title")).toHaveText("Warning");
+  await expect(alert).not.toContainText("[!WARNING]");
+  const items = page.locator("#preview .task-list-item");
+  await expect(items).toHaveCount(2);
+  for (const item of await items.all()) expect(await item.evaluate(element => getComputedStyle(element).listStyleType)).toBe("none");
+
+  const link = alert.locator("a");
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.locator("#outline-toggle").focus();
+    for (let presses = 0; presses < 12 && !(await link.evaluate(element => element === document.activeElement)); presses += 1) await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    const ring = await link.evaluate(element => { const style = getComputedStyle(element); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });
+    expect(ring.style, colorScheme).toBe("solid");
+    expect(ring.width).toBeGreaterThanOrEqual(2);
+  }
+
+  await page.goto("/callouts.adoc");
+  await expect(page.locator("#preview pre b.conum")).toHaveText("(1)");
+  await expect(page.locator("#preview pre")).not.toContainText("<b");
+});

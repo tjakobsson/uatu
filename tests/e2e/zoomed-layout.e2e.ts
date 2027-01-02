@@ -315,11 +315,14 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`a page that
     expect(rest.composer.bottom).toBeLessThanOrEqual(rest.bar.top);
     await captureScreenshot(page, testInfo, `zoom-duo-at-rest-${engine}`);
 
-    // The same screen resting at 1 gives Chat and the bar the same boxes.
-    // (The composer differs by design: its text is larger where the page
-    // rests lower, see text-control-zoom.e2e.ts.)
+    // The same screen resting at 1 gives Chat and the bar the same screen.
+    // (The bar and the composer are larger by design where the page rests
+    // lower: they keep their size in points. See text-control-zoom.e2e.ts.)
     await report(page, {}, { ...DUO, rest: 1 });
-    expect({ surface: await box(surface), bar: await box(bar) }).toEqual({ surface: rest.surface, bar: rest.bar });
+    const whole = { surface: await box(surface), bar: await box(bar) };
+    expect(whole.bar.bottom).toBe(rest.bar.bottom);
+    expect(whole.bar.height).toBeLessThan(rest.bar.height);
+    expect(whole.surface).toEqual({ ...rest.surface, bottom: whole.bar.top, height: whole.bar.top });
     await report(page, {}, DUO);
 
     // The terminal ends at the bar too.

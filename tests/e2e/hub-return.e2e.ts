@@ -13,7 +13,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 const execFileAsync = promisify(execFile);
 
 import { captureScreenshot } from "./evidence";
-import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, signIn, test, type HubE2EInfo } from "./hub-fixtures";
+import { chooseMore, expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, signIn, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
@@ -69,7 +69,7 @@ async function expectPinnedInView(page: Page): Promise<void> {
 async function expectSettingsAtTop(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/settings$/);
   expect(await page.evaluate(() => window.scrollY), "Settings opens at its top").toBe(0);
-  await expect(page.locator(".hub-nav").getByRole("button", { name: "Notifications", exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Manage notifications", exact: true })).toBeInViewport();
 }
 
 // A link to one of Settings' panes scrolls the page; the pane starts below
@@ -139,6 +139,27 @@ test.describe("desktop", () => {
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await expectPinnedInView(page);
+    // Its band covers the page to both edges, and widens nothing.
+    const band = await controls(page).evaluate(slot => {
+      const box = slot.getBoundingClientRect();
+      const style = getComputedStyle(slot);
+      // The filled border image extends beyond the centred column. Its
+      // computed outset uses CSS's one-to-four-value shorthand.
+      const [top, right = top, , left = right] = style.borderImageOutset.split(" ").map(parseFloat);
+      return {
+        left: box.left - left!,
+        right: box.right + right!,
+        width: document.documentElement.clientWidth,
+        fill: style.borderImageSlice,
+        image: style.borderImageSource,
+        background: getComputedStyle(document.documentElement).backgroundColor,
+      };
+    });
+    expect(band.left).toBeLessThanOrEqual(0);
+    expect(band.right).toBeGreaterThanOrEqual(band.width);
+    expect(band.fill).toContain("fill");
+    expect(band.image).toContain(band.background);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await back(page).click();
@@ -320,8 +341,8 @@ test.describe("desktop", () => {
     await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
     const sameDocument = await markDocument(page);
 
-    page.once("dialog", dialog => void dialog.accept());
-    await page.locator('.row[data-workspace="atlas"]').getByRole("button", { name: "Stop", exact: true }).click();
+    await page.locator('.row[data-workspace="atlas"]').getByRole("button", { name: "Stop atlas", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Stop workspace", exact: true }).click();
     await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md (stopped)");
     await expect(back(page).locator("[data-hub-return-stopped]")).toBeVisible();
     await expect(back(page)).toHaveAttribute("href", location);
@@ -382,15 +403,12 @@ test.describe("desktop", () => {
       const sameDocument = await markDocument(page);
 
       // Stopped first, as the dashboard only removes a stopped workspace.
-      page.once("dialog", dialog => void dialog.accept());
-      await page.locator(`.row[data-workspace="${id}"]`).getByRole("button", { name: "Stop", exact: true }).click();
+      await page.locator(`.row[data-workspace="${id}"]`).getByRole("button", { name: `Stop ${name}`, exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Stop workspace", exact: true }).click();
       await expect(back(page)).toHaveAccessibleName(`Back to ${name} (stopped)`);
-      // A stopped repository's group is folded; its removal is confirmed.
-      await page.getByText(`${name} · all stopped`).click();
-      await page.getByRole("button", { name: `Remove ${name} from Uatu`, exact: true }).click();
+      await chooseMore(page.locator(`[data-repository="${id}"]`), "Remove from UatuCode");
       const dialog = page.getByRole("dialog");
-      await dialog.getByRole("checkbox").check();
-      await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+      await dialog.getByRole("button", { name: "Remove from UatuCode", exact: true }).click();
       await expect(back(page)).toHaveCount(0);
       for (const control of await controls(page).all()) await expect(control).toBeHidden();
       expect(await sameDocument()).toBe(true);
@@ -433,7 +451,7 @@ test.describe("desktop", () => {
     await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md (stopped)");
     await expect(back(page).locator("[data-hub-return-stopped]")).toHaveText("Stopped");
     await back(page).click();
-    await expect(page.getByRole("heading", { name: "Session unavailable" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Workspace not running" })).toBeVisible();
     await page.getByRole("button", { name: "Start" }).click();
     await expectNotesRestored(hub, page, location);
   });
@@ -603,7 +621,7 @@ test.describe("desktop", () => {
       await openSession(hub, staleTab, `/s/${encodeURIComponent(id)}/NOTES.adoc`);
       await expect(staleTab.locator("#preview-path")).toHaveText("NOTES.adoc");
       await held;
-      await expect(staleTab.locator("#hub-control")).toBeHidden();
+      await expect(staleTab.locator("#hub-control .hub-toggle-button")).toBeHidden();
 
       const forgotten = await otherTab.evaluate(async id => {
         const stop = await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
@@ -615,7 +633,7 @@ test.describe("desktop", () => {
       expect(await registerHubFolder(otherTab, second!)).toBe(id);
 
       releaseReads();
-      await expect(staleTab.locator("#hub-control")).toBeVisible();
+      await expect(staleTab.locator("#hub-control .hub-toggle-button")).toBeVisible();
       // An in-app move would remember the location if the page tracked it.
       await staleTab.locator("#preview").getByRole("link", { name: "Jump", exact: true }).click();
       await expect(staleTab).toHaveURL(/NOTES\.adoc#.*_section$/);
@@ -688,9 +706,10 @@ test.describe("desktop", () => {
       await expect(back(page)).toHaveAccessibleName(`Back to ${name}`);
       const sameDocument = await markDocument(page);
 
-      page.on("dialog", dialog => void dialog.accept());
-      await page.getByRole("button", { name: `Remove folder ${name}`, exact: true }).click();
-      await expect(page.getByRole("button", { name: `Remove folder ${name}`, exact: true })).toHaveCount(0);
+      await page.getByRole("button", { name: `More actions for ${name}`, exact: true }).click();
+      await page.getByRole("menuitem", { name: "Remove folder", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Remove folder", exact: true }).click();
+      await expect(page.getByRole("button", { name: `More actions for ${name}`, exact: true })).toHaveCount(0);
       await expect(back(page)).toHaveCount(0);
       for (const control of await controls(page).all()) await expect(control).toBeHidden();
       expect(await sameDocument()).toBe(true);

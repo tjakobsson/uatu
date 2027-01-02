@@ -467,7 +467,7 @@ test.describe("multi-agent chat", () => {
       questions: [{ prompt: "Proceed?", header: "Next", options: [{ label: "Yes", description: "" }], multiple: false, allowFreeForm: false }],
     } });
     await page.locator("[data-question-reject]").click();
-    await expect(page.locator("#chat-items details.chat-request").last()).toContainText("Rejected");
+    await expect(page.locator("#chat-items details.chat-request").last()).toContainText("Declined");
 
     // The subagent opens as a drill-down and returns.
     await page.locator("#chat-compact-workers summary").click();

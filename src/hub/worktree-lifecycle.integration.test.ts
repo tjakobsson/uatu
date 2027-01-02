@@ -535,7 +535,7 @@ test("removal marker is durable before the removing phase can be persisted", asy
   }
 });
 
-type ActionAnswer = { ok: boolean; message: string; completion?: { message: string; id?: string; deleted?: string } };
+type ActionAnswer = { ok: boolean; message: string; completion?: { id?: string; deleted?: string } };
 
 // The dialog's own vocabulary over the published JSON family: the switcher
 // used to submit these fields as a form to `/worktrees/<action>`, and now
@@ -572,18 +572,15 @@ async function act(action: string, fields: Record<string, string>): Promise<Acti
   expect(response.status).toBe(200);
   const result = parseWorktreeOperationResult(await response.json());
   if (!result.ok) return { ok: false, message: result.error.message };
-  // The confirmation the dialog shows for this outcome, assembled exactly as
-  // src/shell/worktree-dialog.ts assembles it from the same answer.
-  if (action === "delete") return { ok: true, message: "", completion: { message: "Worktree deleted. Branch kept.", deleted: reference } };
-  if (action === "forget") return { ok: true, message: "", completion: { message: "Removed from Uatu. Checkout, branch and files were kept.", deleted: reference } };
+  // What the dialog goes on from; its words are the browser tests' to check.
+  if (action === "delete" || action === "forget") return { ok: true, message: "", completion: { deleted: reference } };
   const checkout = result.checkout;
-  const verb = action === "register" && checkout?.ownership !== "uatu" ? "Registered" : "Created";
   return {
     ok: true,
     message: "",
     ...(checkout?.workspaceId === undefined
       ? {}
-      : { completion: { message: `${verb} ${checkout.branch}`, id: checkout.workspaceId } }),
+      : { completion: { id: checkout.workspaceId } }),
   };
 }
 
@@ -760,7 +757,6 @@ describe("reconciliation (5.1)", () => {
     const external = path.join(root, "agent-trees", "discovered");
     const found = (await inventory()).checkouts.find(checkout => checkout.path === external)!;
     const answer = await act("register", { source: atlasId, id: found.checkoutId });
-    expect(answer.completion?.message).toBe("Registered agent/discovered");
     const entry = registry.byId(answer.completion!.id!)!;
     expect(entry.path).toBe(external);
     expect(entry.displayName).toBe("agent/discovered");
@@ -770,7 +766,7 @@ describe("reconciliation (5.1)", () => {
     // External ownership is never deletable.
     const refused = await act("delete", { source: atlasId, id: entry.id, confirm: "1" });
     expect(failed(refused)).toBe(true);
-    expect(messageOf(refused)).toContain("Only a worktree Uatu created can be deleted");
+    expect(messageOf(refused)).toContain("Only a worktree UatuCode created can be deleted");
     expect(existsSync(external)).toBe(true);
   });
 
@@ -909,7 +905,7 @@ describe("guarded removal (5.4) and branch preservation (5.5)", () => {
     const page = await openLive(atlasId);
     await page.waitFor(() => page.worktrees().length === 1, "subscription");
     const answer = await act("delete", { source: atlasId, id: child, confirm: "1" });
-    expect(answer.completion).toEqual({ message: "Worktree deleted. Branch kept.", deleted: child });
+    expect(answer.completion).toEqual({ deleted: child });
     await page.waitFor(() => page.worktrees().length >= 2, "invalidation after deletion");
     page.close();
     expect(existsSync(folder)).toBe(false);
@@ -1017,7 +1013,7 @@ describe("guarded removal (5.4) and branch preservation (5.5)", () => {
     expect(await branchExists(atlas, "feature/cleanup")).toBe(true);
   });
 
-  test("a tree added at a removed worktree's path is a new, external occupant that Uatu will not delete", async () => {
+  test("a tree added at a removed worktree's path is a new, external occupant that UatuCode will not delete", async () => {
     const child = await create("feature/reused");
     const folder = registry.byId(child)!.path;
     await act("delete", { source: atlasId, id: child, confirm: "1" });
@@ -1283,7 +1279,7 @@ describe("acknowledged local data (deletion with local data)", () => {
   });
 });
 
-describe("Remove from Uatu (5.5)", () => {
+describe("Remove from UatuCode (5.5)", () => {
   test("forgetting keeps files, branch and provenance; re-registering the same tree recovers ownership", async () => {
     const child = await create("feature/forget", atlasId, "release");
     const folder = registry.byId(child)!.path;
@@ -1300,7 +1296,6 @@ describe("Remove from Uatu (5.5)", () => {
     const row = (await inventory()).checkouts.find(checkout => checkout.path === folder)!;
     expect(row).toMatchObject({ ownership: "uatu", registered: false, sourceRef: "release" });
     const again = await act("register", { source: atlasId, id: row.checkoutId });
-    expect(again.completion?.message).toBe("Created feature/forget");
     expect(registry.byId(again.completion!.id!)!.worktree!.checkoutId).toBe(checkoutId);
   });
 
@@ -1327,9 +1322,9 @@ describe("Remove from Uatu (5.5)", () => {
     expect(existsSync(external)).toBe(true);
   });
 
-  test("a main workspace with registered worktrees is not removed from Uatu; no branch-deletion operation exists", async () => {
+  test("a main workspace with registered worktrees is not removed from UatuCode; no branch-deletion operation exists", async () => {
     const answer = await act("forget", { source: atlasId, id: atlasId, confirm: "on" });
-    expect(messageOf(answer)).toContain("worktrees from Uatu first");
+    expect(messageOf(answer)).toContain("worktrees from UatuCode first");
     expect(registry.byId(atlasId)).toBeDefined();
     // There is no branch-deletion operation anywhere in the family.
     for (const action of ["delete-branch", "branch", "rename"]) {

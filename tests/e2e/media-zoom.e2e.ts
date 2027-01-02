@@ -47,6 +47,7 @@ import {
   touchDrag,
   viewerDialog,
 } from "./media-viewer-helpers";
+import { chooseView } from "./view-helpers";
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -267,7 +268,9 @@ async function revealDiagram(page: Page): Promise<void> {
 
 async function hoverToolbarButton(frame: Locator, name: string): Promise<Locator> {
   await frame.hover();
-  const button = frame.locator(".media-zoom-toolbar").getByRole("button", { name, exact: true });
+  // A diagram's expand is hidden from the accessibility tree at fit, where the
+  // diagram itself is the button that opens the viewer.
+  const button = frame.locator(".media-zoom-toolbar").getByRole("button", { name, exact: true, includeHidden: true });
   await expect(button).toBeVisible();
   return button;
 }
@@ -341,7 +344,7 @@ async function expectControlsBeside(frame: Locator, names: string[]): Promise<vo
   // overflows it.
   const window = await frame.page().evaluate(() => ({ width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight }));
   for (const name of names) {
-    const button = frame.locator(".media-zoom-toolbar").getByRole("button", { name, exact: true });
+    const button = frame.locator(".media-zoom-toolbar").getByRole("button", { name, exact: true, includeHidden: true });
     await expect(button).toBeVisible();
     const b = (await button.boundingBox())!;
     const overlaps = b.x < box.x + box.width - 0.5 && b.x + b.width > box.x + 0.5 && b.y < box.y + box.height - 0.5 && b.y + b.height > box.y + 0.5;
@@ -938,9 +941,7 @@ test.describe("the standalone image preview at fit", () => {
   // A fluid one (an SVG with only a viewBox) capped by the column's width
   // draws its content as wide as without inline zoom. Unframed, such an image
   // has no width of its own and is stretched to the column, its border
-  // inside it: 744px of content in the 746px column at 1280×900, the same as
-  // main (its `.image-preview img` rules are main's, so the image unframed in
-  // place is main's layout).
+  // inside it: 740px of content in the 742px column at 1280×900.
   test("a fluid SVG capped by the column's width draws as wide as it did without inline zoom", async ({ page, request }) => {
     await seed(page, request, MEDIA_PNGS, { "column-wide.svg": viewBoxSvg(1600, 400) });
     await openTreeFile(page, "column-wide.svg");
@@ -961,8 +962,8 @@ test.describe("the standalone image preview at fit", () => {
       };
     });
     const framed = await measure();
-    expect(framed.column).toBeCloseTo(746, 1);
-    expect(framed.width).toBeCloseTo(744, 1);
+    expect(framed.column).toBeCloseTo(742, 1);
+    expect(framed.width).toBeCloseTo(740, 1);
     // The same file without the integration: the image back in its frame's place.
     await page.evaluate(() => {
       const frame = document.querySelector("#preview .image-preview .media-zoom-frame")!;
@@ -1124,11 +1125,14 @@ test.describe("SVG media in the viewer", () => {
     await page.setViewportSize({ width: 600, height: 700 });
     await expect.poll(async () => (await readStageTransform(page))?.scale).toBeCloseTo((600 - 32) / 1000, 3);
 
-    await page.keyboard.press("+");
+    for (let step = 0; step < 3; step++) await page.keyboard.press("+");
     const zoomed = (await readStageTransform(page))!;
     await page.setViewportSize({ width: 900, height: 700 });
     await expect.poll(async () => (await page.locator(".media-viewer-viewport").boundingBox())?.width).toBe(900);
     expect((await readStageTransform(page))!.scale).toBeCloseTo(zoomed.scale, 3);
+    // A scale that a larger window puts below fit would show the image smaller than it opens there.
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await expect.poll(async () => (await readStageTransform(page))?.scale).toBeCloseTo((1600 - 32) / 1000, 3);
   });
 
   test("an SVG at 6× is laid out at base × scale, not scaled by transform", async ({ page }) => {
@@ -1266,10 +1270,17 @@ test.describe("inline zoom on desktop", () => {
       await expect(toolbar).toBeHidden();
       await frame.hover();
       for (const name of ["Zoom out", "Zoom in", "Fit", "Open fullscreen viewer"]) {
-        await expect(toolbar.getByRole("button", { name, exact: true })).toBeVisible();
+        await expect(toolbar.getByRole("button", { name, exact: true, includeHidden: true })).toBeVisible();
       }
       const evidence = surface.name === "a document PNG";
       if (evidence) await captureScreenshot(page, testInfo, "media-zoom-inline-toolbar");
+      if (surface.diagram) {
+        // On the diagram's top edge, clear of every node.
+        const controls = (await toolbar.boundingBox())!;
+        const tops = await frame.locator("g.node").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+        expect(tops.length).toBeGreaterThan(0);
+        expect(controls.y + controls.height).toBeLessThanOrEqual(Math.min(...tops));
+      }
       await page.mouse.move(1, 1);
       await expect(toolbar).toBeHidden();
       await page.locator(surface.activator).focus();
@@ -1497,6 +1508,7 @@ test.describe("inline zoom on desktop", () => {
 
   test("a Mermaid syntax error is drawn within the preview's width, with no zoom or viewer control", async ({ page }) => {
     await page.setViewportSize({ width: 520, height: 800 });
+    await page.locator("#sidebar-expand").click();
     await openTreeFile(page, "broken-diagram.md");
     await revealDiagram(page);
     // Mermaid leaves its error drawing in a wrapper of its own.
@@ -1859,13 +1871,19 @@ test.describe("inline zoom on touch", () => {
   });
 
   for (const surface of TOUCH_SURFACES) {
-    test(`${surface.name}: a pinch zooms the media and not the page; fit and expand show only when zoomed`, async ({ page }) => {
+    test(`${surface.name}: a pinch zooms the media and not the page; fit shows only when zoomed, expand also on a diagram at fit`, async ({ page }) => {
       await openTouchFile(page, surface.file);
       if (surface.diagram) await revealDiagram(page);
       const frame = page.locator(surface.frame);
       await expectLaidOut(frame);
       const toolbar = frame.locator(".media-zoom-toolbar");
-      await expect(toolbar).toBeHidden();
+      const expand = toolbar.getByRole("button", { name: "Open fullscreen viewer", exact: true, includeHidden: true });
+      const fit = toolbar.getByRole("button", { name: "Fit", exact: true });
+      const atFit = async () => {
+        await expect(fit).toBeHidden();
+        await expect(expand).toBeVisible({ visible: Boolean(surface.diagram) });
+      };
+      await atFit();
 
       const cdp = await page.context().newCDPSession(page);
       await pinch(cdp, await centreOf(frame), 40, 120);
@@ -1874,8 +1892,8 @@ test.describe("inline zoom on touch", () => {
       await afterAnimationFrames(page);
       expect(await pageScale(page)).toBe(1);
 
-      await expect(toolbar.getByRole("button", { name: "Fit", exact: true })).toBeVisible();
-      await expect(toolbar.getByRole("button", { name: "Open fullscreen viewer", exact: true })).toBeVisible();
+      await expect(fit).toBeVisible();
+      await expect(expand).toBeVisible();
       await expect(toolbar.getByRole("button", { name: "Zoom in", exact: true })).toBeHidden();
       await expect(toolbar.getByRole("button", { name: "Zoom out", exact: true })).toBeHidden();
 
@@ -1884,9 +1902,9 @@ test.describe("inline zoom on touch", () => {
       await afterAnimationFrames(page);
       await expectViewerClosed(page);
 
-      await toolbar.getByRole("button", { name: "Fit", exact: true }).tap();
+      await fit.tap();
       expectClose(await readInlineTransform(frame), FIT);
-      await expect(toolbar).toBeHidden();
+      await atFit();
 
       // At fit, a tap opens the viewer.
       await frame.tap();
@@ -2438,7 +2456,7 @@ test.describe("zoom across edits and navigation", () => {
     await expectLaidOut(page.locator(MEDIA_FRAMES.diagram));
     expect(await detached()).toBe(0);
     // Diff replaces the body with no zoomable media of its own.
-    await page.locator("#view-diff").click();
+    await chooseView(page, "diff");
     await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("#preview .media-zoom-frame")).toHaveCount(0);
     expect(await detached()).toBe(0);
@@ -2887,5 +2905,67 @@ test.describe("zoom across edits and navigation", () => {
     await expectLaidOut(frame);
     expectClose(await readInlineTransform(frame), FIT);
     expect(await stored()).not.toMatch(/zoom/i);
+  });
+});
+
+test.describe("a Preview that is covered", () => {
+  const WIDE = `# Wide\n\n\`\`\`mermaid\nflowchart LR\n${Array.from({ length: 14 }, (_, n) => `  n${n}[Service number ${n}] --> n${n + 1}[Service number ${n + 1}]`).join("\n")}\n\`\`\`\n\n${"Text.\n\n".repeat(30)}`;
+
+  // Everything of the Preview a pointer reaches, on a grid finer than its smallest button.
+  const reached = (page: Page) => page.evaluate(() => {
+    const preview = document.querySelector("#preview-surface")!;
+    const hits = new Set<string>();
+    for (let x = 4; x < innerWidth; x += 8) for (let y = 4; y < innerHeight; y += 8) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && preview.contains(hit)) hits.add(`${hit.tagName}.${hit.getAttribute("class")}`);
+    }
+    return [...hits];
+  });
+
+  for (const [width, height] of [[720, 450], [720, 700], [640, 800]] as const) {
+    test(`Chat over the Preview at ${width}x${height} leaves none of the diagram's controls`, async ({ page, request }) => {
+      await request.post("/__e2e/reset", { data: { extras: { "wide.md": WIDE } } });
+      await page.setViewportSize({ width, height });
+      await page.goto("/wide.md");
+      const expand = page.locator('#preview .media-zoom-button[data-zoom-action="expand"]');
+      await expect(expand).toBeVisible();
+      await page.locator("#chat-expand").click();
+      await expect(page.locator("html")).toHaveAttribute("data-chat-overlay", "");
+      await expect(expand).toBeHidden();
+      expect(await reached(page)).toEqual([]);
+      await page.locator("#chat-collapse").click();
+      await expect(expand).toBeVisible();
+    });
+  }
+
+  test.describe("on touch", () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+    test("the other tabs leave none either", async ({ page, request }) => {
+      await request.post("/__e2e/reset", { data: { extras: { "wide.md": WIDE } } });
+      await page.goto("/wide.md");
+      await expect(page.locator('#preview .media-zoom-button[data-zoom-action="expand"]')).toBeVisible();
+      for (const tab of ["files", "chat", "terminal"]) {
+        await page.locator(`#touch-tab-${tab}`).tap();
+        await expect(page.locator("html")).toHaveAttribute("data-active-tab", tab);
+        expect(await reached(page), tab).toEqual([]);
+      }
+    });
+  });
+
+  test("a new size tells the level it leaves the open viewer at", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { extras: { "wide.md": WIDE } } });
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.goto("/wide.md");
+    await page.locator("#preview .media-zoom-activator").focus();
+    await page.keyboard.press("Enter");
+    const status = page.locator(".media-viewer-status");
+    const level = page.locator(".media-viewer-zoom-level");
+    await expect(level).toHaveText("100%");
+    await page.keyboard.press("+");
+    await expect(status).toHaveText("Zoom 125%");
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(level).not.toHaveText("125%");
+    await expect(status).toHaveText(`Zoom ${await level.textContent()}`);
   });
 });

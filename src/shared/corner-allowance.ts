@@ -30,15 +30,18 @@ export type CornerInput = {
  * A top corner is bare when the top inset is under the allowance and the side
  * inset at that corner is under 16. The rule applies only to an installed app
  * (a browser tab's top edge is under the browser's toolbar), on a device that
- * reports an inset somewhere (a desktop window reports none and is square),
- * on a display at least 600 points on its short side (an iPhone Duo's cover
- * display has its bare corner on the hinge side, which is square).
+ * reports an inset somewhere (a desktop window reports none and is square). A
+ * display under 600 points on its short side gets it in landscape only. That
+ * is an iPhone Duo's cover: held upright its bare corner is on the hinge side,
+ * which is nearly square, and turned one of the two ways it is a 59 point one.
+ * No API says which way, so both get the allowance, 22 points for that corner.
  */
 export function cornerTopAllowance(input: CornerInput): number {
-  const allowance = 18;
   if (!input.installed) return 0;
   if (Math.max(input.top, input.right, input.bottom, input.left) < 1) return 0;
-  if (Math.min(input.width, input.height) < 600) return 0;
+  const cover = Math.min(input.width, input.height) < 600;
+  if (cover && input.width <= input.height) return 0;
+  const allowance = cover ? 22 : 18;
   const bare = input.top < allowance && (input.left < 16 || input.right < 16);
   return bare ? allowance : 0;
 }

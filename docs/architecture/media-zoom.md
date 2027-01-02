@@ -20,7 +20,11 @@ the media, where focus returns, and for chat a `blob:`/same-origin source
 guard and a caption (the attachment's name). Focus returns from the viewer to
 the opener, or for framed media to its activator and on to expand when expand
 opened it (`viewerFocusReturn`, `inline.ts`), since a hidden toolbar control
-cannot take focus first. The adapters are `src/preview/media-zoom.ts` (document images, the
+cannot take focus first. The open viewer lays its media out again whenever its
+viewport changes size (a fold, a rotation, a window resize): media at fit goes
+to the new fit, zoomed media keeps its scale and its centre, unless it was at
+or above the old fit and would now be smaller than the new one: then it fits.
+The adapters are `src/preview/media-zoom.ts` (document images, the
 image file preview, Mermaid as it renders), `src/chat/visual-ui.ts` (inline
 zoom on assistant visuals) and `src/chat/media-viewer.ts` (chat's way into the
 viewer).
@@ -297,7 +301,7 @@ level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
 never covers it; zoomed media keeps its scale then and shows its level
-against the new fit (`fitChanged`). A press on the caption's text is a target of its own in
+against the new fit (`chromeChanged`). A press on the caption's text is a target of its own in
 the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
 tap, so it never fits. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it and from pairing with the next one
@@ -320,8 +324,8 @@ where the browser names nothing new and nothing loads within 500 ms, the
 image it shows is taken as the pick if the current selection may pick it,
 `PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
 (`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
-with its change event: another touch tab, the terminal fullscreen or the
-notification chat on desktop, another modal open (a modal `<dialog>` or a
+with its change event: another touch tab, the terminal fullscreen or
+Chat over Preview on desktop, another modal open (a modal `<dialog>` or a
 rendered `aria-modal` element such as the terminal's confirmation), the Preview inert,
 the page hidden; an open modal removed from the page uncovers it, which is
 announced too); at most one such open waits, and it acts
@@ -366,7 +370,7 @@ compact toolbar again for them. In the viewer every command that sets the
 transform from outside a gesture owns ending the active gesture, first
 thing, before any early return for media with no size: `fitToViewport`,
 `zoomByStep`, `showActualPixels`, `swapContent`, a key pan and a viewport
-change (`fitChanged`); `apply` itself ends none. The inline controller ends
+change (`viewportChanged`); `apply` itself ends none. The inline controller ends
 it in `fit` (the preview's discard), `restore` and its own "now" `apply`.
 Content opened, closed or cleared ends it through `endGesture`, so no
 caller can leave a gesture measuring from a stale baseline. The caption shows the name the surface gives,

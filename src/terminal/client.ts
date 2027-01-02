@@ -310,13 +310,20 @@ export type MountTerminalOptions = {
   // sticky-Ctrl composition hook. MUST be an identity function when its
   // latch is unarmed; it sits on the path every keystroke travels.
   transformInput?: (data: string) => string;
-  // Fires on every PTY output frame written into xterm. The controller uses
-  // it to badge the Terminal tab when output arrives while another touch
-  // tab is active. Keep it cheap — it sits on the output hot path.
+  // Fires on every frame of new PTY output written into xterm: not on the
+  // history an attach replays, nor on the redraw a shell answers a changed grid
+  // with. The controller uses it to badge the Terminal tab when output arrives
+  // while another touch tab is active. Keep it cheap — it sits on the output
+  // hot path.
   onOutput?: () => void;
   // Test seam: the clock the recovery budget runs on.
   clock?: RecoveryClock;
 };
+
+// How long after an attach or a resize output is taken for the redraw a shell
+// answers it with (its prompt again, a full-screen program's screen). Input
+// ends it: what the terminal prints after that is an answer to the user.
+const REDRAW_MS = 1000;
 
 export function pasteTerminalInput(
   term: Pick<Terminal, "paste"> | null,
@@ -420,14 +427,20 @@ export async function readTerminalInventory(token: string | null, signal: AbortS
 // takeover — cannot change what the pane shows, remove it, or attach it to
 // a PTY it no longer means to hold.
 /**
+ * While the split's divider is dragged (shell/split.ts) the terminal keeps its
+ * grid too: a fit in each frame rewraps the whole scrollback and tells the
+ * PTY. The `resize` at the drag's end fits it once.
+ *
  * In a stacked split, Preview takes the visible area while its find field is
  * typed in, and the surface under it is hidden with next to no height
  * (shell/split.ts stamps it). A terminal hidden that way keeps its grid: a
  * fit there would tell the PTY it is a few rows tall, and a full-screen
  * program would redraw for that. The pane's own size change refits it on return.
  */
-function heldUnderPreview(): boolean {
-  return typeof document !== "undefined" && document.documentElement?.getAttribute?.("data-split-primary") === "hidden";
+function gridHeld(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement?.getAttribute?.("data-split-primary") === "hidden"
+    || document.body?.classList?.contains("is-resizing-split") === true;
 }
 
 export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanelHandle {
@@ -471,6 +484,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   let needsReset = false;
   // Per attempt: the attach-ready frame goes out once per socket.
   let attemptReadySent = false;
+  // Until then, output counts as the shell's answer to an attach or a resize.
+  let redrawUntil = 0;
   // Tears down the alternate-screen touch-scroll listeners with the mount.
   let touchScrollAbort: AbortController | null = null;
   let selectionSheet: HTMLElement | null = null;
@@ -622,6 +637,12 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     return true;
   }
 
+  function sendResize(live: WebSocket): void {
+    if (!term) return;
+    redrawUntil = clock.now() + REDRAW_MS;
+    live.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+  }
+
   // The attach-ready frame: sent once per attempt, as soon as the socket is
   // open and the pane has a grid to name. Sending it is the moment the child
   // is asked for the PTY, which is when the attempt's readiness clock starts
@@ -667,7 +688,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
         // `syncPtySize`), which compares against the grid we attached at.
       } else {
         if (attemptReadySent && (term.cols !== lastCols || term.rows !== lastRows)) {
-          liveSocket()?.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+          const live = liveSocket();
+          if (live) sendResize(live);
         }
         lastCols = term.cols;
         lastRows = term.rows;
@@ -789,6 +811,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       if (!live) return;
       const output = applyTerminalInputTransform(data, options.transformInput, semanticPasteActive);
       live.send(encoder.encode(output));
+      redrawUntil = 0;
     });
 
     touchScrollAbort?.abort();
@@ -954,7 +977,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     // observer alone would leave the PTY rendering for the old dimensions.
     syncPtySize = () => {
       if (!term || !fit || !openDone) return;
-      if (heldUnderPreview()) return;
+      if (gridHeld()) return;
       try {
         fit.fit();
       } catch {
@@ -969,7 +992,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       if (!live) return;
       lastCols = term.cols;
       lastRows = term.rows;
-      live.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      sendResize(live);
     };
 
     // xterm initialization is driven by ResizeObserver rather than rAF
@@ -1123,7 +1146,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
           return;
         }
         const bytes = new Uint8Array(event.data as ArrayBuffer);
-        options.onOutput?.();
+        if (protocolReady && clock.now() >= redrawUntil) options.onOutput?.();
         if (!protocolReady) {
           // The first binary frame is the reconstruction: the child accepted
           // this socket as the PTY's holder. That receipt ends the readiness
@@ -1140,6 +1163,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
             if (!isCurrent()) return;
             protocolReady = true;
             termWritten = true;
+            redrawUntil = clock.now() + REDRAW_MS;
             // xterm may have opened between a pre-layout attach-ready and
             // this reconstruction; its measured grid is published now.
             syncPtySize?.();
@@ -1532,7 +1556,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
   }
 
   function fitNow(): void {
-    if (!fit || heldUnderPreview()) return;
+    if (!fit || gridHeld()) return;
     try {
       fit.fit();
     } catch {
@@ -1611,6 +1635,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     },
     sendInput(data: string) {
       liveSocket()?.send(new TextEncoder().encode(data));
+      redrawUntil = 0;
     },
     paste(text: string) {
       pasteTerminalInput(

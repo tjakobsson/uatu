@@ -5,7 +5,7 @@ import path from "node:path";
 import { ConversationReplay } from "../../src/chat/replay";
 import { NotificationFeed } from "../../src/chat/notification-feed";
 import { deriveConversationTitle } from "../../src/chat/adapter";
-import { QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteeringUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter/errors";
+import { QueuedMessageEditEndedError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteeringUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter/errors";
 import { createAttachmentStore } from "../../src/chat/attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "../../src/chat/inventory-broadcaster";
 import { AgentLoginRequiredError, ReversibleHistoryTargetError } from "../../src/chat/provider";
@@ -27,6 +27,8 @@ import type {
   MessageAttachment,
   MessageDelivery,
   QueueChangeKind,
+  QueueEdit,
+  QueueEditResult,
   ModelSelection,
   PermissionOutcome,
   QueuedMessage,
@@ -559,6 +561,33 @@ export class FakeE2EChatService implements WorkspaceChatService {
     return result;
   }
 
+  // One entry's edit, held in place as the adapter's Dock holds it.
+  async editQueued(id: string, messageId: string, requestId: string, edit: QueueEdit): Promise<QueueEditResult> {
+    const key = `edit:${id}:${requestId}`;
+    const existing = this.receipts.get(key) as QueueEditResult | undefined;
+    if (existing) return existing;
+    this.require(id);
+    const held = this.queues.get(id)?.find(entry => entry.id === messageId);
+    if (!held) throw new QueuedMessageNotHeldError();
+    let result: QueueEditResult = { messageId };
+    if (edit.action === "begin") {
+      held.editId = `edit-${this.nextId++}`;
+      result = { messageId, editId: held.editId, text: held.text, ...(held.attachments ? { attachments: held.attachments } : {}), ...(held.configuration.model ? { model: held.configuration.model } : {}) };
+    } else {
+      if (held.editId !== edit.editId) throw new QueuedMessageEditEndedError();
+      if (edit.action === "save") {
+        held.text = edit.text;
+        if (edit.attachments) held.attachments = edit.attachments; else delete held.attachments;
+      }
+      delete held.editId;
+    }
+    this.publishQueue(id, { kind: edit.action === "begin" ? "editing" : "edited", messageId });
+    this.receipts.set(key, result);
+    const status = this.conversations.get(id)?.status;
+    if (edit.action !== "begin" && status !== "running" && status !== "sending") this.deliverNext(id);
+    return result;
+  }
+
   private dispatch(id: string, text: string, requestId?: string, attachments?: MessageAttachment[]): string {
     const messageId = `message-${this.nextId++}`;
     const item: ConversationItem = { id: `message:${messageId}`, type: "user_message", createdAt: Date.now(), text, ...(requestId ? { requestId } : {}), ...(attachments?.length ? { attachments } : {}) };
@@ -573,7 +602,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
     if (this.dormant.has(id) || this.revertBoundaries.has(id)) return;
     const queue = this.queues.get(id);
     const held = queue?.[0];
-    if (!queue || !held) return;
+    if (!queue || !held || held.editId) return;
     queue.shift();
     if (queue.length === 0) this.queues.delete(id);
     this.publishConfiguration(id, structuredClone(held.configuration));
@@ -1066,8 +1095,10 @@ export class FakeE2EChatService implements WorkspaceChatService {
       this.notificationFeed.publish({ type: "notification", notification: {
         id, conversationId, sourceId: item.id, kind: item.type === "question" ? "question-pending" : "permission-pending", createdAt: Date.now(),
       } });
+      this.inventory.invalidate();
     } else if (item.status !== "pending" && pending) {
       this.notificationFeed.publish({ type: "resolved", id, conversationId });
+      this.inventory.invalidate();
     }
   }
 

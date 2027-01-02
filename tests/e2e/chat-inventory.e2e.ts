@@ -166,7 +166,7 @@ async function bootRememberedStartup(previousPage: Page, request: APIRequestCont
     ? route.fulfill({ json: { conversations: inventory } }) : route.continue());
   await page.goto(`/?t=${encodeURIComponent(credential)}`);
   await activate(page);
-  await expect(page.locator("#chat-state")).toContainText("No conversations yet");
+  await expect(page.locator("#chat-start")).toContainText("No conversations yet");
   await waitForInventoryIdle(request);
   const publish = async (conversations: typeof inventory) => {
     inventory = conversations;
@@ -249,7 +249,7 @@ test.describe("live conversation inventory", () => {
         });
         try {
           const creating = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/chat/conversations");
-          await page.getByRole("button", { name: "New conversation" }).click();
+          await page.locator("#chat-new-conversation").click();
           await creating;
           await publish([]);
           await publish([saved.conversation]);
@@ -270,7 +270,7 @@ test.describe("live conversation inventory", () => {
 
       test("dismissing agent choice preserves remembered restoration", async ({ page: previousPage, request }) => {
         const { page, saved, draft, publish, openingReads, mutations } = await bootRememberedStartup(previousPage, request, mode, 2);
-        await page.getByRole("button", { name: "New conversation" }).click();
+        await page.locator("#chat-start-conversation").click();
         const menu = page.locator("#chat-agent-menu");
         await expect(menu).toBeVisible();
         await expect(menu.locator(".chat-agent-menu__item")).toHaveCount(2);
@@ -341,7 +341,7 @@ test.describe("live conversation inventory", () => {
         if (mode === "touch") await page.locator("#touch-tab-chat").click();
         else await openChatPanel(page);
         await expect.poll(() => emptyReads).toBeGreaterThan(0);
-        await expect(page.locator("#chat-state")).toContainText("No conversations yet");
+        await expect(page.locator("#chat-start")).toContainText("No conversations yet");
         await expect(page.locator("#chat-items")).not.toContainText("Saved history:");
         await waitForInventoryIdle(request);
         if (mode === "touch") await page.locator("#touch-tab-files").click();
@@ -463,7 +463,7 @@ test.describe("live conversation inventory", () => {
       await expectUniqueConversationOptions(second.page);
 
       await page.locator("#chat-collapse").click();
-      await expect(page.locator("#chat-expand")).toHaveAttribute("aria-label", "Open chat panel, 1 new conversation");
+      await expect(page.locator("#chat-expand")).toHaveAttribute("aria-label", "Open chat panel, working, 1 new conversation");
       await openChatPanel(page);
       const inventoryIndicator = page.getByRole("button", { name: "Acknowledge 1 new conversation" });
       await expect(inventoryIndicator).toBeVisible();

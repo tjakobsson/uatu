@@ -7,7 +7,8 @@
 import { appDocumentRelativePath, appUrl } from "../shared/app-url";
 import { findDocumentById, findDocumentByRelativePath, syncStateGeneration } from "./storage";
 import { loadDocument } from "../preview/mount";
-import { renderEmptyPreview } from "../preview/empty";
+import { restoreTabPlace } from "../preview/tab-place";
+import { renderDocumentNotFound, renderEmptyPreview, renderNoDocumentPreview } from "../preview/empty";
 import { renderSidebar } from "../sidebar/shell";
 import { setupTerminalPanel } from "../terminal/panel";
 import { initColorSchemeTracking } from "./theme";
@@ -16,7 +17,7 @@ import { adoptCompareTarget } from "../sidebar/change-overview";
 import { setPaneState } from "../sidebar/panes";
 import { setFollowEnabled, syncFollowToggle } from "./follow";
 import { isPreviewableFile, type StatePayload } from "../shared/types";
-import { applyViewMode } from "../preview/view-mode";
+import { restoreViewChoice } from "../preview/view-mode";
 import { renderBuildBadge } from "./connection";
 import { adoptBootSnapshot, connectEvents } from "./events";
 import { watchPageLifecycle } from "./live";
@@ -73,7 +74,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   }
 
   adoptCompareTarget(personalState.compareTarget ?? "base");
-  if (personalState.previewMode) applyViewMode(personalState.previewMode);
+  if (personalState.previewMode) restoreViewChoice(personalState.previewMode);
   if (payload.compareTarget !== appState.compareTarget || (payload.showIgnored ?? true) !== appState.showIgnored) {
     const contextualResponse = await fetch(applyWatchContext(new URL(appUrl("/api/state"), window.location.href), {
       scope: payload.scope, compareTarget: appState.compareTarget, showIgnored: appState.showIgnored,
@@ -91,6 +92,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   syncFilesPaneFilterControl();
 
   let directLinkMessage: { title: string; body: string } | null = null;
+  let notFoundPath: string | null = null;
   let explicitDocumentPath: string | null = null;
   const initialCommitPreview = commitPreviewParamsFromUrl();
   // A commit surface is not document resumption. Preserve browser-local
@@ -98,12 +100,12 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   if (hasExplicitRoute && !initialCommitPreview) resumeDocumentSelection();
 
   if (initialCommitPreview) {
-    setFollowEnabled(false);
+    setFollowEnabled(false, true);
     setSelectedId(null);
     setPreviewMode({ kind: "commit", ...initialCommitPreview });
   } else if (!hasExplicitRoute && readSelectionCleared()) {
     clearDocumentSelection();
-    setFollowEnabled(false);
+    setFollowEnabled(false, true);
     setPreviewMode({ kind: "empty" });
     recordEmptySelection(true);
   } else if (!hasExplicitRoute) {
@@ -118,11 +120,11 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   } else if (!urlRelativePath) {
     // A fragment-bearing root URL is explicit navigation. Render the session
     // default rather than applying a saved document from another route.
-    setFollowEnabled(false);
+    setFollowEnabled(false, true);
     setSelectedId(payload.defaultDocumentId);
     setPreviewMode({ kind: "document" });
   } else {
-    setFollowEnabled(false);
+    setFollowEnabled(false, true);
     const requestedDoc = findDocumentByRelativePath(urlRelativePath);
     if (requestedDoc && isPreviewableFile(requestedDoc)) {
       // Direct link to a known document, image, or recognized media — force follow off (Rule
@@ -149,18 +151,15 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
       directLinkMessage = {
         title: "Single-file session",
         body: scopedDoc
-          ? `This session is scoped to ${scopedDoc.relativePath}. Restart uatu against the parent directory to view other documents.`
-          : "This session is scoped to a single file. Restart uatu against the parent directory to view other documents.",
+          ? `This session is scoped to ${scopedDoc.relativePath}. Restart UatuCode against the parent directory to view other documents.`
+          : "This session is scoped to a single file. Restart UatuCode against the parent directory to view other documents.",
       };
     } else {
       // Direct link that doesn't resolve to any known doc in the index.
       setSelectedId(null);
       if (!requestedDoc) setPendingDocumentPath(urlRelativePath);
       setPreviewMode({ kind: "empty" });
-      directLinkMessage = {
-        title: "Document not found",
-        body: `Document not found at ${urlRelativePath}.`,
-      };
+      notFoundPath = urlRelativePath;
     }
   }
 
@@ -196,9 +195,12 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   const previewMode = appState.previewMode;
   if (previewMode.kind === "commit") {
     renderCommitPreview(previewMode);
+  } else if (notFoundPath !== null) {
+    renderDocumentNotFound(notFoundPath);
   } else if (directLinkMessage) {
     renderEmptyPreview(directLinkMessage.title, directLinkMessage.body);
   } else if (appState.selectedId) {
+    if (!initialHash) restoreTabPlace(appState.selectedId);
     await loadDocument(appState.selectedId, () => {
       if (initialHash) {
         // The browser hasn't laid out the freshly-rendered preview yet — defer
@@ -209,6 +211,6 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
       }
     });
   } else {
-    renderEmptyPreview("No document selected", "Waiting for viewable files");
+    renderNoDocumentPreview();
   }
 }

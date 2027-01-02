@@ -382,7 +382,7 @@ for (const browserName of ["chromium", "webkit"] as const) for (const mode of ["
     await expect(behind).toHaveAttribute("data-paused", "");
     await expect(behind.locator(".chat-queued-paused")).toHaveText("Paused");
     await expect(behind.locator(".chat-queued-tag")).toHaveText("Blocked by unconfirmed admission");
-    await expect(behind).not.toContainText("Sends after your next message");
+    await expect(behind).not.toContainText(/your next message|when you send a message/i);
     await expect(page.locator("#chat-stop")).toBeEnabled();
     const before = await f.state();
     const snapshot = await f.snapshot();

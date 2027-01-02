@@ -166,6 +166,12 @@ describe("clampTerminalHeight", () => {
     // For a 100px viewport, 70% would be 70 — but the floor wins.
     expect(clampTerminalHeight(50, 100)).toBe(TERMINAL_HEIGHT_MIN);
   });
+
+  it("stops at the room the surfaces above leave, and at the floor below that", () => {
+    expect(clampTerminalHeight(600, viewport, 420)).toBe(420);
+    expect(clampTerminalHeight(300, viewport, 420)).toBe(300);
+    expect(clampTerminalHeight(300, viewport, 40)).toBe(TERMINAL_HEIGHT_MIN);
+  });
 });
 
 describe("clampTerminalWidth", () => {
@@ -303,6 +309,13 @@ describe("own pane records (sessionStorage)", () => {
     expect(readOwnPaneRecords(storage)).toEqual({ panes: [paneA] });
   });
 
+  it("keeps which terminal was selected, while it names one of the panes", () => {
+    writeOwnPaneRecords(storage, { panes: [paneA, paneB], activeSessionId: paneA.sessionId });
+    expect(readOwnPaneRecords(storage)).toEqual({ panes: [paneA, paneB], activeSessionId: paneA.sessionId });
+    writeOwnPaneRecords(storage, { panes: [paneB], activeSessionId: paneA.sessionId });
+    expect(readOwnPaneRecords(storage)).toEqual({ panes: [paneB] });
+  });
+
   it("an empty pane list clears the store and reads as absent", () => {
     writeOwnPaneRecords(storage, { panes: [paneA] });
     writeOwnPaneRecords(storage, { panes: [] });
@@ -361,6 +374,13 @@ describe("resolveEffectiveDisplayMode", () => {
     expect(resolveEffectiveDisplayMode("normal", false)).toBe("normal");
     expect(resolveEffectiveDisplayMode("minimized", false)).toBe("minimized");
     expect(resolveEffectiveDisplayMode("fullscreen", false)).toBe("fullscreen");
+  });
+
+  it("shows either the terminal or the work where the normal size does not fit", () => {
+    expect(resolveEffectiveDisplayMode("normal", false, "terminal")).toBe("fullscreen");
+    expect(resolveEffectiveDisplayMode("normal", false, "work")).toBe("minimized");
+    expect(resolveEffectiveDisplayMode("fullscreen", false, "work")).toBe("fullscreen");
+    expect(resolveEffectiveDisplayMode("minimized", false, "terminal")).toBe("minimized");
   });
 });
 
@@ -518,6 +538,12 @@ describe("terminal font-size override", () => {
   it("resolves the override over the built-in default", () => {
     expect(resolveTerminalFontSize(16)).toBe(16);
     expect(resolveTerminalFontSize(null)).toBe(13);
+  });
+
+  it("makes the default at least 12 points where the page rests below scale 1, and keeps a chosen size", () => {
+    expect(resolveTerminalFontSize(null, 1)).toBe(13);
+    expect(resolveTerminalFontSize(null, 0.75)).toBe(16);
+    expect(resolveTerminalFontSize(11, 0.75)).toBe(11);
   });
 
   it("swallows storage failures", () => {

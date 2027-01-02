@@ -1,4 +1,5 @@
 import { setChatInert } from "./inert";
+import { isLiveConversationStatus, type ConversationSummary } from "./types";
 import { setChatTabLabelPart } from "./tab-label";
 
 const deletedConversationInert = {};
@@ -45,10 +46,68 @@ function markRenameUnavailable(button: HTMLButtonElement | null, unavailable: bo
   button.removeAttribute(PREVIOUS_DISABLED_ATTRIBUTE);
 }
 
-export function renderConversationInventoryAwareness(root: Document, count: number): void {
+/** What the chooser says about a conversation the reader is not looking at. It follows the title, so typing a title's first letters still finds it. */
+export function conversationMark(conversation: ConversationSummary, awaiting: boolean): string {
+  if (awaiting) return " · Needs your answer";
+  return conversationRuns(conversation) ? " · Working" : "";
+}
+
+/** Whether an agent works in it, its background tasks included. */
+export function conversationRuns(conversation: Pick<ConversationSummary, "status">): boolean {
+  return isLiveConversationStatus(conversation.status) || conversation.status === "background";
+}
+
+const MARKED_TITLE_LENGTH = 60;
+
+/** A marked conversation's title, shortened so the mark after it stays in view. */
+export function markedTitle(title: string, mark: string): string {
+  const characters = Array.from(title);
+  const short = mark && characters.length > MARKED_TITLE_LENGTH
+    ? `${characters.slice(0, MARKED_TITLE_LENGTH - 1).join("").trimEnd()}…` : title;
+  return `${short}${mark}`;
+}
+
+/**
+ * The conversation Chat opens instead of the remembered one: the most recent
+ * that waits on the user, unless the remembered one waits too. Only for a
+ * fresh opening; once Chat is open nothing moves the reader.
+ */
+export function waitingConversationToOpen(conversations: readonly ConversationSummary[], awaiting: ReadonlySet<string>, remembered: string | null): string | null {
+  const waiting = conversations.filter(conversation => awaiting.has(conversation.id));
+  return waiting.some(conversation => conversation.id === remembered) ? null : waiting[0]?.id ?? null;
+}
+
+/** The header's way to a conversation that waits while another one is shown. */
+export function renderWaitingElsewhere(root: Document, waiting: readonly ConversationSummary[]): void {
+  const button = root.querySelector<HTMLButtonElement>("#chat-conversation-waiting");
+  if (!button) return;
+  button.hidden = waiting.length === 0;
+  const count = String(waiting.length);
+  const number = button.querySelector<HTMLElement>(".chat-conversation-waiting-number");
+  if (number && number.textContent !== count) number.textContent = count;
+  if (waiting.length === 0) { delete button.dataset.conversation; return; }
+  button.dataset.conversation = waiting[0]!.id;
+  const label = waiting.length === 1
+    ? `${waiting[0]!.title} needs your answer. Open it`
+    : `${waiting.length} conversations need your answer. Open ${waiting[0]!.title}`;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+/** What a closed Chat reports about its replies: one runs, or one ended unseen. */
+export type ChatReplyState = "working" | "finished" | null;
+
+const REPLY_WORDS = { working: "Working", finished: "New reply" } as const;
+
+/** `awaiting` is how many conversations here wait on the user, or only that some do while the list still loads.
+ *  A waiting one is all the ways into Chat then say about replies. */
+export function renderConversationInventoryAwareness(root: Document, count: number, awaiting: number | boolean = false, reply: ChatReplyState = null): void {
+  const waiting = Boolean(awaiting);
   const unseenCount = normalizedCount(count);
   const hasUnseen = unseenCount > 0;
   const countLabel = hasUnseen ? conversationCountLabel(unseenCount) : "";
+  const replyWords = waiting || !reply ? "" : REPLY_WORDS[reply];
+  const attention = [waiting ? "a conversation needs your answer" : replyWords.toLowerCase(), countLabel].filter(Boolean).join(", ");
   const visibleCount = root.querySelector<HTMLButtonElement>("#chat-conversation-unseen-count");
   const visibleNumber = visibleCount?.querySelector<HTMLElement>(".chat-conversation-unseen-number");
   const touchTab = root.querySelector<HTMLElement>("#touch-tab-chat");
@@ -66,12 +125,32 @@ export function renderConversationInventoryAwareness(root: Document, count: numb
       visibleCount.removeAttribute("title");
     }
   }
-  touchTab?.toggleAttribute("data-chat-inventory-attention", hasUnseen);
-  if (touchTab) setChatTabLabelPart(touchTab, "inventory", hasUnseen ? countLabel : null);
-  expandStrip?.toggleAttribute("data-chat-inventory-attention", hasUnseen);
-  const expandLabel = hasUnseen ? `Open chat panel, ${countLabel}` : "Open chat panel";
+  const toggles = Array.from(root.querySelectorAll<HTMLElement>(".chat-panel-toggle"));
+  // One mark per control, for what matters most: its shape says which.
+  const mark = waiting ? "waiting" : reply ?? (hasUnseen ? "finished" : null);
+  for (const entry of [touchTab, expandStrip, ...toggles]) {
+    if (mark) entry?.setAttribute("data-chat-mark", mark);
+    else entry?.removeAttribute("data-chat-mark");
+  }
+  if (touchTab) setChatTabLabelPart(touchTab, "inventory", attention || null);
+  const expandLabel = attention ? `Open chat panel, ${attention}` : "Open chat panel";
   expandStrip?.setAttribute("aria-label", expandLabel);
   expandStrip?.setAttribute("title", expandLabel);
+  for (const toggle of toggles) toggle.setAttribute("aria-label", attention ? `Chat, ${attention}` : "Chat");
+  syncChatEntryNames(root);
+  const stripState = expandStrip?.querySelector<HTMLElement>(".chat-expand-state");
+  if (stripState) {
+    stripState.textContent = !waiting ? replyWords : typeof awaiting === "number" && awaiting > 1 ? `${awaiting} waiting` : "Needs your answer";
+    stripState.hidden = !stripState.textContent;
+  }
+}
+
+/** The sidebar's and rail's Chat toggles: the tooltip says what a press does, and what waits. */
+export function syncChatEntryNames(root: Document): void {
+  for (const toggle of Array.from(root.querySelectorAll<HTMLElement>(".chat-panel-toggle"))) {
+    const attention = (toggle.getAttribute("aria-label") ?? "").replace(/^Chat(, )?/, "");
+    toggle.title = [toggle.getAttribute("aria-pressed") === "true" ? "Collapse chat panel" : "Open chat panel", attention].filter(Boolean).join(", ");
+  }
 }
 
 export function announceConversationInventory(root: Document, count: number): void {

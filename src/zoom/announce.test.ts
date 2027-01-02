@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { announceLevelChange, createZoomStatus } from "./announce";
+import { announceLevelChange, announceSettledLevel, createZoomStatus } from "./announce";
 
 describe("announcing the level a control or a key sets", () => {
   function status() {
@@ -20,6 +20,22 @@ describe("announcing the level a control or a key sets", () => {
     const region = status();
     let level = 1;
     announceLevelChange(region, () => level, () => { level = 1 + 1e-9; });
+    expect(region.textContent).toBe("");
+  });
+
+  test("a size change says the level it left once it has settled, and nothing where the level stayed", async () => {
+    const region = status();
+    let shown = "125%";
+    const resized = announceSettledLevel(region, () => shown, 1);
+    resized(() => { shown = "150%"; });
+    resized(() => { shown = "183%"; });
+    expect(region.textContent).toBe("");
+    await Bun.sleep(20);
+    expect(region.textContent).toBe("Zoom 183%");
+
+    region.textContent = "";
+    resized(() => {});
+    await Bun.sleep(20);
     expect(region.textContent).toBe("");
   });
 });

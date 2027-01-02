@@ -20,8 +20,11 @@ test("metadata card surfaces YAML frontmatter above the body", async ({ page }) 
   await expect(card).toBeVisible();
   // The card is a collapsed disclosure by default. Open it to inspect rows.
   await expect(card).not.toHaveAttribute("open", "");
+  const arrow = () => card.locator(".metadata-card-summary").evaluate(element => getComputedStyle(element, "::before").content);
+  expect(await arrow()).toContain("▸");
   await card.locator(".metadata-card-summary").click();
   await expect(card).toHaveAttribute("open", "");
+  expect(await arrow()).toContain("▾");
   // Curated rows render in a stable order, then extras follow.
   const labels = card.locator(".metadata-card-row .metadata-card-label");
   await expect(labels).toHaveText([

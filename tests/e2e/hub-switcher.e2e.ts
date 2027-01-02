@@ -2,7 +2,7 @@
 // hub-brokered-live-stream, extended by task 6.1 of
 // fix-workspace-activity-states): the collapsed chip badges when another
 // workspace awaits the user, the open menu names each workspace's state
-// (working / awaiting you / finished / stopped), answering the question
+// (working / needing your answer / finished / stopped), answering the question
 // clears the awaiting badge, work ending elsewhere leaves a finished badge
 // until the user opens that workspace's chat, and a workspace holding only
 // a backgrounded task still reads working — all from the brokered stream's
@@ -97,6 +97,8 @@ async function face(page: Page) {
     toggle: page.locator(touch ? "#switcher-button" : "#hub-toggle"),
     badge: page.locator(touch ? "#switcher-button .hub-activity-badge" : "#hub-activity-badge"),
     words: touch ? "aria-label" : "title",
+    // The tab bar has room for the number alone.
+    says: (text: string) => touch ? text.split(" ")[0]! : text,
   };
 }
 
@@ -105,8 +107,8 @@ async function expectStaged(page: Page): Promise<void> {
   await expect(chip.control).toBeVisible();
   await expect(chip.badge).toBeVisible();
   await expect(chip.badge).toHaveClass(/is-awaiting/);
-  await expect(chip.badge).toHaveText("1");
-  await expect(chip.toggle).toHaveAttribute(chip.words, /1 workspace awaiting your reply/);
+  await expect(chip.badge).toHaveText(chip.says("1 other waiting"));
+  await expect(chip.toggle).toHaveAttribute(chip.words, /1 other workspace needs your answer/);
 }
 
 // The badge must not resize the chip: a pill taller than the label's line
@@ -125,7 +127,7 @@ async function closeMenu(page: Page): Promise<void> {
 // A menu row's state word and its tone class — the two are asserted
 // together so a state can never be named in one and coloured as another.
 function menuState(page: Page, id: string) {
-  return page.locator(`#hub-menu .hub-menu-item[href="/s/${id}/"] .hub-menu-state`);
+  return page.locator(`#hub-menu .hub-menu-item[href^="/s/${id}/"] .hub-menu-state`);
 }
 
 async function expectMenuState(page: Page, id: string, text: string, tone: string): Promise<void> {
@@ -147,11 +149,11 @@ async function openSwitcherAndExpectStates(page: Page): Promise<void> {
   await expect(menu.locator("#switcher-status")).toContainText("alpha");
   // The current workspace is the status card, not a row; the rest are
   // ordered by who needs you: awaiting, working, then stopped.
-  const item = (id: string) => menu.locator(`.hub-menu-item[href="/s/${id}/"]`);
+  const item = (id: string) => menu.locator(`.hub-menu-item[href^="/s/${id}/"]`);
   await expect(item("alpha")).toHaveCount(0);
   await expect(menu.locator(".hub-menu-item[data-workspace-id]")).toHaveCount(3);
   expect(await menu.locator(".hub-menu-item[data-workspace-id]").evaluateAll(rows => rows.map(row => row.getAttribute("data-workspace-id")))).toEqual(["beta", "gamma", "delta"]);
-  await expect(item("beta").locator(".hub-menu-state")).toHaveText("Awaiting you");
+  await expect(item("beta").locator(".hub-menu-state")).toHaveText("Needs your answer");
   await expect(item("beta").locator(".hub-menu-state")).toHaveClass(/is-awaiting/);
   await expect(item("gamma").locator(".hub-menu-state")).toHaveText("Working");
   await expect(item("gamma").locator(".switcher-spinner")).toHaveCount(1);
@@ -165,10 +167,10 @@ async function openSwitcherAndExpectStates(page: Page): Promise<void> {
 async function expectAnswered(page: Page, staged: Staged): Promise<void> {
   await answerQuestion(staged);
   const chip = await face(page);
-  // Awaiting cleared; gamma still works, so the badge is the working dot.
+  // Awaiting cleared; gamma still works, so the badge says so.
   await expect(chip.badge).toHaveClass(/is-working/);
-  await expect(chip.badge).toHaveText("");
-  await expect(chip.toggle).toHaveAttribute(chip.words, /Agents working in 1 workspace/);
+  await expect(chip.badge).toHaveText(chip.says("1 other working"));
+  await expect(chip.toggle).toHaveAttribute(chip.words, /Agents working in 1 other workspace/);
 }
 
 // gamma's turn ends while the user is looking at alpha. The work is done
@@ -185,10 +187,10 @@ async function expectFinishedBadge(page: Page): Promise<void> {
   const chip = await face(page);
   await expect(chip.badge).toBeVisible();
   await expect(chip.badge).toHaveClass(/is-finished/);
-  await expect(chip.badge).toHaveText("1");
+  await expect(chip.badge).toHaveText(chip.says("1 other done"));
   // Never colour alone: the face's own name (and the chip's tooltip) say it too.
-  await expect(chip.toggle).toHaveAttribute(chip.words, /Work finished in 1 workspace/);
-  await expect(chip.toggle).toHaveAttribute("aria-label", /Work finished in 1 workspace/);
+  await expect(chip.toggle).toHaveAttribute(chip.words, /Work finished in 1 other workspace/);
+  await expect(chip.toggle).toHaveAttribute("aria-label", /Work finished in 1 other workspace/);
 }
 
 test.describe("desktop", () => {
@@ -224,6 +226,20 @@ test.describe("desktop", () => {
     expect(Math.abs((await chipHeight(page)) - badgedHeight)).toBeLessThan(0.5);
   });
 
+  test("the badge says what another workspace needs, and a row that awaits you opens its waiting chat", async ({ hub, hubContext }) => {
+    await stageActivity(hub, hubContext);
+    const page = await openSessionTab(hubContext, hub.workspaces[0]!);
+    await expectStaged(page);
+    await expect(page.locator("#hub-activity-badge")).toHaveText("1 other waiting");
+    await page.locator("#hub-toggle").click();
+    const menu = page.locator("#hub-menu");
+    await expect(menu.getByRole("heading", { name: "Other workspaces" })).toBeVisible();
+    await menu.locator('.hub-menu-item[data-workspace-id="beta"]').click();
+    await expect(page).toHaveURL(/\/s\/beta\//);
+    await expect(page.locator("#chat-surface").getByRole("button", { name: "Allow once" })).toBeVisible();
+    await expect(page).not.toHaveURL(/awaiting=1/);
+  });
+
   test("with the sidebar collapsed, the rail's glyph carries the same badge and says it in words", async ({ hub, hubContext }) => {
     const staged = await stageActivity(hub, hubContext);
     const page = await openSessionTab(hubContext, hub.workspaces[0]!);
@@ -235,17 +251,46 @@ test.describe("desktop", () => {
     await expect(badge).toBeVisible();
     await expect(badge).toHaveClass(/is-awaiting/);
     await expect(badge).toHaveText("1");
-    await expect(rail).toHaveAccessibleName(/1 workspace awaiting your reply/);
-    // On the glyph's corner, inside the rail button.
+    await expect(rail).toHaveAccessibleName(/1 other workspace needs your answer: beta/);
+    // A number at the glyph's shoulder, inside the rail button.
     const railBox = (await rail.boundingBox())!;
     const badgeBox = (await badge.boundingBox())!;
-    expect(badgeBox.x + badgeBox.width / 2).toBeGreaterThan(railBox.x);
-    expect(badgeBox.x + badgeBox.width / 2).toBeLessThan(railBox.x + railBox.width);
-    // It follows the facts: answered, the count gives way to the working dot.
+    const glyphBox = (await rail.locator(".switcher-glyph").boundingBox())!;
+    expect(badgeBox.x).toBeGreaterThanOrEqual(railBox.x);
+    expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(railBox.x + railBox.width);
+    expect(badgeBox.x + badgeBox.width / 2).toBeGreaterThan(glyphBox.x + glyphBox.width / 2);
+    expect(badgeBox.y + badgeBox.height).toBeLessThanOrEqual(railBox.y + railBox.height);
+    await expect(rail).toHaveAttribute("title", /1 other workspace needs your answer: beta/);
+    // Waiting and working differ in shape, not in colour alone: a filled disc,
+    // and a small spinner beside a bare number.
+    const look = () => badge.evaluate(node => ({ filled: getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)", spinner: getComputedStyle(node, "::before").content !== "none" }));
+    expect(await look()).toEqual({ filled: true, spinner: false });
+    // It follows the facts: answered, it says what is left.
     await answerQuestion(staged);
     await expect(badge).toHaveClass(/is-working/);
-    await expect(badge).toHaveText("");
-    await expect(rail).toHaveAccessibleName(/Agents working in 1 workspace/);
+    await expect(badge).toHaveText("1");
+    expect(await look()).toEqual({ filled: false, spinner: true });
+    const working = (await badge.boundingBox())!;
+    expect(working.x + working.width).toBeLessThanOrEqual(railBox.x + railBox.width);
+    await expect(rail).toHaveAccessibleName(/Agents working in 1 other workspace/);
+  });
+
+  test("the chip's dot does not claim a running session while the page is disconnected", async ({ hub, hubContext }) => {
+    const page = await openSessionTab(hubContext, hub.workspaces[0]!);
+    const colour = () => page.locator("#hub-toggle .indicator-dot").evaluate(dot => getComputedStyle(dot).backgroundColor);
+    const connected = page.locator("#connection-state .connection-label");
+    await expect(connected).toHaveText("Connected");
+    await expect(page.locator("#hub-toggle .indicator-dot")).toHaveClass(/is-live/);
+    const running = await colour();
+    // A bfcache-style freeze ends the stream without reaching the Hub.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await hubContext.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect(connected).toHaveText("Reconnecting", { timeout: 15_000 });
+    expect(await colour()).not.toBe(running);
+    await hubContext.setOffline(false);
+    await expect(connected).toHaveText("Connected", { timeout: 30_000 });
+    expect(await colour()).toBe(running);
   });
 
   test("a workspace holding only a backgrounded task still reads working, and reads finished once it is gone", async ({ hub, hubContext }, testInfo) => {
@@ -260,8 +305,8 @@ test.describe("desktop", () => {
     await backgroundWork(staged);
     const badge = page.locator("#hub-activity-badge");
     await expect(badge).toHaveClass(/is-working/);
-    await expect(badge).toHaveText("");
-    await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /Agents working in 1 workspace/);
+    await expect(badge).toHaveText("1 other working");
+    await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /Agents working in 1 other workspace/);
     await openWorkspaceSwitcher(page);
     await expectMenuState(page, "gamma", "Working", "working");
     await shot(page, testInfo, "after-switcher-desktop-menu-background-closeup", await switcherClip(page));
@@ -284,10 +329,10 @@ test.describe("desktop", () => {
     await finishWork(staged);
     const badge = page.locator("#hub-activity-badge");
     await expect(badge).toHaveClass(/is-awaiting/);
-    await expect(badge).toHaveText("1");
-    await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /1 workspace awaiting your reply/);
+    await expect(badge).toHaveText("1 other waiting");
+    await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /1 other workspace needs your answer/);
     await openWorkspaceSwitcher(page);
-    await expectMenuState(page, "beta", "Awaiting you", "awaiting");
+    await expectMenuState(page, "beta", "Needs your answer", "awaiting");
     await expectMenuState(page, "gamma", "Finished", "finished");
     await shot(page, testInfo, "after-switcher-desktop-menu-awaiting-over-finished-closeup", await switcherClip(page));
     await closeMenu(page);
@@ -334,7 +379,7 @@ test.describe("desktop", () => {
     // cleared fact to it.
     const badge = page.locator("#hub-activity-badge");
     await expect(badge).toBeHidden();
-    await expect(page.locator("#hub-toggle")).not.toHaveAttribute("title", /awaiting|working|finished/);
+    await expect(page.locator("#hub-toggle")).not.toHaveAttribute("title", /your answer|working|finished/);
     await openWorkspaceSwitcher(page);
     // Running and idle needs no word: the row's state column is gone.
     await expect(menuState(page, "gamma")).toHaveCount(0);
@@ -383,7 +428,7 @@ test.describe("phone", () => {
 test.describe("phone in landscape", () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
 
-  test("the slim bar's button keeps the glyph, the checkout's name and the attention count on one line", async ({ hub, hubContext }) => {
+  test("the slim bar's button keeps the glyph, the attention count and the checkout's name on one line", async ({ hub, hubContext }) => {
     const staged = await stageActivity(hub, hubContext);
     const page = await openSessionTab(hubContext, hub.workspaces[0]!);
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
@@ -399,9 +444,9 @@ test.describe("phone in landscape", () => {
     expect(centres.badge.visible).toBe(true);
     expect(Math.abs(centres.badge.y - centres.name.y)).toBeLessThanOrEqual(4);
     expect(Math.abs(centres.glyph.y - centres.name.y)).toBeLessThanOrEqual(4);
-    // In reading order: glyph, name, count.
-    expect(centres.glyph.right).toBeLessThanOrEqual(centres.name.left + 1);
-    expect(centres.name.right).toBeLessThanOrEqual(centres.badge.left + 1);
+    // The count belongs to the glyph, clear of this workspace's own name.
+    expect(centres.glyph.right).toBeLessThanOrEqual(centres.badge.left + 1);
+    expect(centres.badge.right).toBeLessThanOrEqual(centres.name.left + 1);
     await answerQuestion(staged);
   });
 });
@@ -439,7 +484,7 @@ test.describe("in-app notice for questions elsewhere", () => {
   async function settled(page: Page): Promise<void> {
     const chip = await face(page);
     await expect(chip.control).toBeVisible();
-    await expect(chip.toggle).not.toHaveAttribute(chip.words, /awaiting/);
+    await expect(chip.toggle).not.toHaveAttribute(chip.words, /your answer/);
     await page.waitForTimeout(QUIET_BEFORE_NOTICE_MS + 100);
   }
 
@@ -590,4 +635,59 @@ test.describe("in-app notice for questions elsewhere", () => {
       await shot(page, testInfo, "after-notice-phone-already-answered");
     });
   });
+});
+
+// The dashboard says the same: the state the activity topic carries reaches
+// its rows through the Hub state, and stopping says what will be ended.
+test("a dashboard row says its agent works or awaits an answer, Stop names it, and each state leads to its conversation", async ({ hub, hubContext }) => {
+  const staged = await stageActivity(hub, hubContext);
+  const page = await hubContext.newPage();
+  await page.goto(`${hub.origin}/s/alpha/`);
+  await expectStaged(page);
+
+  await page.goto(`${hub.origin}/`);
+  const row = (id: string) => page.locator("#sessions .row", { has: page.getByRole("link", { name: id, exact: true }) });
+  await expect(row("beta").getByText("Needs your answer", { exact: true })).toBeVisible();
+  await expect(row("alpha").getByText("Needs your answer")).toHaveCount(0);
+  await expect(row("gamma").getByText("Working", { exact: true })).toBeVisible();
+  await expect(row("alpha").getByText("Working")).toHaveCount(0);
+  // Both at once: the one that needs you is shown.
+  const busy = (await childChatControl(staged.beta, { action: "seed", title: "Also busy", items: [] })) as { conversation: { id: string } };
+  await childChatControl(staged.beta, { action: "status", conversationId: busy.conversation.id, status: "running" });
+  await page.reload();
+  await expect(row("beta").getByText("Needs your answer", { exact: true })).toBeVisible();
+  await expect(row("beta").getByText("Working")).toHaveCount(0);
+  await childChatControl(staged.beta, { action: "status", conversationId: busy.conversation.id, status: "completed" });
+
+  await row("beta").getByRole("button", { name: "Stop beta", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: 'Stop workspace "beta"?' });
+  await expect(dialog).toContainText("Its agents and terminals will stop, including the agent waiting for your answer. Your files stay as they are.");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const waiting = row("beta").getByRole("link", { name: "Needs your answer: open the waiting conversation in beta", exact: true });
+  await waiting.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/s/beta/.*conversation=${encodeURIComponent(staged.betaConversation)}`));
+  await expect(page.locator("#chat-conversation-select")).toHaveValue(staged.betaConversation);
+  await expect(page.locator("#chat-items")).toContainText("rm -rf build");
+
+  // Working leads to the conversation that runs, not to the newest one.
+  const gamma = hub.workspaces.find(entry => entry.id === "gamma")!;
+  const running = (await childChatControl(gamma, { action: "seed", title: "Long run", items: [] })) as { conversation: { id: string } };
+  await finishWork(staged);
+  await childChatControl(gamma, { action: "status", conversationId: running.conversation.id, status: "running" });
+  await childChatControl(gamma, { action: "seed", title: "Newest, idle", items: [] });
+  await page.goto(`${hub.origin}/`);
+  await row("gamma").getByRole("link", { name: "Working: open the running conversation in gamma", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/s/gamma/.*conversation=${encodeURIComponent(running.conversation.id)}`));
+  await expect(page).not.toHaveURL(/working=1/);
+  await expect(page.locator("#chat-conversation-select")).toHaveValue(running.conversation.id);
+  await expect(page.locator("#chat-surface")).toBeVisible();
+  await childChatControl(gamma, { action: "status", conversationId: running.conversation.id, status: "completed" });
+
+  await page.goto(`${hub.origin}/`);
+  await expect(waiting).toBeVisible();
+  await answerQuestion(staged);
+  await expect(row("beta").getByText("Needs your answer")).toHaveCount(0, { timeout: 12_000 });
+  await expect(row("gamma").getByText("Working")).toHaveCount(0);
 });

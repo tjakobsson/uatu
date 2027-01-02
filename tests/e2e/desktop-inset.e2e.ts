@@ -198,3 +198,44 @@ test("a live inset change (native tab bar) re-lays-out without reload", async ({
   expect(after.sidebarHeader - before.sidebarHeader).toBeCloseTo(24, 0);
   expect(after.previewHeader - before.previewHeader).toBeCloseTo(24, 0);
 });
+
+test("the drawer of a narrow window lies over the lifted headers and a fullscreen terminal", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await applyInsetMarker(page, INSET);
+  const covers = () => page.evaluate(() => {
+    // What lies behind is inert, and a hit test would pass through it.
+    for (const element of document.querySelectorAll<HTMLElement>("[inert]")) element.inert = false;
+    const drawer = document.querySelector(".sidebar")!.getBoundingClientRect();
+    const at = (x: number, y: number) => document.elementFromPoint(x, y);
+    const heights = [60, 90, 120, 160, 500];
+    return {
+      drawer: heights.every(y => at(drawer.right - 12, y)?.closest(".sidebar")),
+      // The scrim is part of the shell itself.
+      scrim: heights.every(y => at(drawer.right + 40, y)?.matches(".app-shell")),
+    };
+  });
+  await page.locator("#sidebar-expand").click();
+  await expect(page.locator(".app-shell.is-sidebar-drawer-open")).toHaveCount(1);
+  expect(await covers()).toEqual({ drawer: true, scrim: true });
+  await page.keyboard.press("Escape");
+
+  await page.locator("#rail-terminal-toggle").click();
+  await expect(page.locator("#terminal-panel")).toBeVisible();
+  await page.locator("#terminal-fullscreen").click();
+  await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
+  await page.locator("#sidebar-expand").click();
+  await expect(page.locator(".app-shell.is-sidebar-drawer-open")).toHaveCount(1);
+  expect(await covers()).toEqual({ drawer: true, scrim: true });
+});
+
+test("the rail says why a start was refused below the covered strip, over its frost", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await applyInsetMarker(page, INSET);
+  const line = await page.locator("#rail-connection-error").evaluate((element: HTMLElement) => {
+    element.textContent = "The folder is gone.";
+    element.hidden = false;
+    return { top: element.getBoundingClientRect().top, layer: Number(getComputedStyle(element).zIndex), frost: Number(getComputedStyle(document.body, "::before").zIndex) };
+  });
+  expect(line.top).toBeGreaterThanOrEqual(INSET);
+  expect(line.layer).toBeGreaterThan(line.frost);
+});

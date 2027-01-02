@@ -448,6 +448,35 @@ Body.
   });
 });
 
+describe("callouts", () => {
+  test("a marker in a highlighted listing is an element, at its place in the source", async () => {
+    const { html } = await renderAsciidocToHtml("[source,js]\n----\nconst a = '<b> 😀'; // <1>\n/* two <2>\nlines */ b(); <3> <4>\n----\n<1> One\n");
+    expect(html).not.toContain("&lt;b class");
+    const text = html.replace(/<b class="conum">\((\d)\)<\/b>/g, "[$1]").split(/<[^>]+>/).join("");
+    expect(text).toContain("const a = &#x27;&lt;b&gt; 😀&#x27;; // [1]\n/* two [2]\nlines */ b(); [3] [4]");
+    expect(html).toContain('<span class="hljs-keyword">const</span>');
+  });
+
+  test("a marker in a plain listing keeps its class, and no other class passes on <b>", async () => {
+    const { html } = await renderAsciidocToHtml('----\nplain <1>\n----\n<1> One\n\n++++\n<b class="evil">x</b>\n++++\n');
+    expect(html).toContain('plain <b class="conum">(1)</b>');
+    expect(html).not.toContain("evil");
+  });
+});
+
+test("a checklist has Markdown's checkboxes and no bullets, with either kind of icon", async () => {
+  for (const icons of ["", ":icons: font\n\n"]) {
+    const { html } = await renderAsciidocToHtml(`${icons}* [x] done\n* [ ] pending *bold*\n** [*] nested\n* plain\n`);
+    expect(html).not.toMatch(/[\u2713\u274F]|<i\b/);
+    expect(html.match(/<li class="task-list-item">/g)).toHaveLength(3);
+    expect(html.match(/<input[^>]*type="checkbox"[^>]*>/g)).toHaveLength(3);
+    expect(html.match(/<input[^>]*checked[^>]*>/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="pending bold"');
+  }
+  const { html } = await renderAsciidocToHtml("* \u2713 a tick the author wrote\n");
+  expect(html).not.toContain("<input");
+});
+
 describe("source line tracing", () => {
   const traced = async (source: string): Promise<string[]> => {
     const { html } = await renderAsciidocToHtml(source);

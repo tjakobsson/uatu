@@ -13,7 +13,21 @@ describe("readPaneState defaults", () => {
     expect(state.files.visible).toBe(true);
     expect(state["git-log"].visible).toBe(false);
     expect(state.search.visible).toBe(false);
-    expect(state.usage).toEqual({ visible: false, collapsed: false, height: 200 });
+    expect(state.usage).toEqual({ visible: false, collapsed: false, height: null });
+  });
+
+  test("a height an earlier version stored as its default is not the user's choice", () => {
+    const stored = JSON.stringify({
+      "change-overview": { visible: true, collapsed: true, height: 210 },
+      search: { visible: true, collapsed: false, height: 260 },
+      "git-log": { visible: true, collapsed: false, height: 180 },
+      usage: { visible: true, collapsed: false, height: 200 },
+    });
+    const state = readPaneState({ getItem: () => stored });
+    expect(state["change-overview"]).toEqual({ visible: true, collapsed: true, height: null });
+    expect(state.search.height).toBeNull();
+    expect(state.usage.height).toBeNull();
+    expect(state["git-log"].height).toBe(180);
   });
 
   test("the Usage pane is in the catalog after Git Log", () => {

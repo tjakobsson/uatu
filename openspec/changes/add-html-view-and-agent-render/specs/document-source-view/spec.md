@@ -69,7 +69,7 @@ The preview header SHALL expose a per-document segmented radio chooser using the
 
 ### Requirement: Narrow preview headers replace the segmented view control with a View menu
 
-At viewport widths of 640px and narrower (a width rule, independent of touch or desktop mode), the preview header SHALL replace the segmented view control and the Wrap button with one icon button in its top-right corner that opens a View menu of the same views and the Wrap preference.
+At viewport widths of 640px and narrower (a width rule, independent of touch or desktop mode), and in a touch split's Preview pane of that width, the preview header SHALL replace the segmented view control and the Wrap button with one icon button in its top-right corner that opens a View menu of the same views and the Wrap preference.
 
 #### Scenario: A narrow header shows one corner button instead of the segmented control
 - **WHEN** the viewport is 640px wide or narrower and the active preview offers a view chooser
@@ -79,12 +79,12 @@ At viewport widths of 640px and narrower (a width rule, independent of touch or 
 
 #### Scenario: Choosing a view from the menu
 - **WHEN** the user opens the View menu on a Markdown document
-- **THEN** it lists Rendered, Source and Diff as radio items with the current view checked
+- **THEN** it lists Rendered, Both, Source and Diff as radio items with the current view checked
 - **AND** choosing Source applies it, closes the menu and returns focus to the button
-- **AND** a text or source file's menu lists only Source and Diff
+- **AND** an HTML file's menu lists no Both, and a text or source file's only Source and Diff
 
 #### Scenario: Wrap lives in the menu for views that wrap
-- **WHEN** the current view is Source or Diff
+- **WHEN** the current view is Both, Source or Diff
 - **THEN** the menu ends with a "Wrap long lines" checkbox item reflecting the wrap preference, and choosing it toggles wrapping and closes the menu
 - **AND** in Rendered the item is absent
 

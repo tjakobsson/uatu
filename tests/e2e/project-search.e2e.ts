@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
+import { chooseView } from "./view-helpers";
 
 // ⇧⌘F: content search across the watched roots. The matching and summary
 // wording are unit-tested in `src/server/search.test.ts` and
@@ -22,6 +23,7 @@ const FIXTURES = {
     "See [the docs](https://example.com/hidden-token) for more.",
   ].join("\n"),
   "beta.md": ["# Beta", "", "compare-target again, twice: compare-target."].join("\n"),
+  "race.md": ["# Race", "", "RaceProbe in prose.", "", "```mermaid", "graph TD", "RaceProbe --> End", "```"].join("\n"),
 };
 
 async function openSearch(page: import("@playwright/test").Page) {
@@ -144,6 +146,72 @@ test("activating a prose match opens the document and highlights it", async ({ p
     )
     .toBe(1);
 });
+
+test("the match stays marked from view to view and through a reload of the file, until the search is cleared", async ({ page }) => {
+  const marked = () => page.evaluate(() => {
+    const range = [...(CSS as unknown as { highlights: Map<string, Iterable<Range>> }).highlights.get("uatu-find-current") ?? []][0];
+    return range?.startContainer.isConnected ? `${range} ${range.startContainer.parentElement!.closest(".uatu-cl") ? "source" : "rendered"}` : null;
+  });
+  await openSearch(page);
+  await page.locator("#search-query").fill("compare-target");
+  await page.locator(".search-hit").first().click();
+  await expect.poll(marked).toBe("compare-target rendered");
+  for (const [view, shown] of [["source", "source"], ["both", "source"], ["rendered", "rendered"], ["source", "source"]]) {
+    await page.locator(`#view-${view}`).click();
+    await expect.poll(marked, { message: view }).toBe(`compare-target ${shown}`);
+  }
+  await fs.appendFile(workspacePath("alpha.md"), "\nOne more line.\n");
+  await expect(page.locator("#preview")).toContainText("One more line.");
+  await expect.poll(marked).toBe("compare-target source");
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect.poll(marked).toBeNull();
+  await chooseView(page, "rendered");
+  await expect(page.locator("#preview h1")).toBeVisible();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect(await marked()).toBeNull();
+});
+
+for (const action of ["another hit", "clear", "hide"] as const) {
+  test(`a late diagram source lookup cannot reveal the old prose hit after ${action}`, async ({ page }) => {
+    await openSearch(page);
+    await page.locator("#search-query").fill("RaceProbe");
+    const hits = page.locator(".search-hit");
+    await expect(hits).toHaveCount(2);
+    // Hold only the first Source response, so a second hit can finish first.
+    const gate = await page.evaluateHandle(() => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let started!: () => void;
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const body = await json.call(this);
+        if (this.url.includes("/api/document?") && this.url.includes("view=source")) {
+          Response.prototype.json = json;
+          started();
+          await held;
+        }
+        return body;
+      };
+      return { ready, release };
+    });
+    await hits.first().click();
+    await gate.evaluate(g => g.ready);
+    const diagram = page.locator("#preview .mermaid.is-search-match");
+    if (action === "another hit") {
+      await hits.last().click();
+      await expect(diagram).toHaveCount(1);
+    } else {
+      await page.locator(action === "clear" ? "#search-clear" : '[data-pane-hide="search"]').click();
+    }
+    await gate.evaluate(g => {
+      g.release();
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    expect(await page.evaluate(() => CSS.highlights.get("uatu-find-current")?.size ?? 0)).toBe(0);
+    expect(await diagram.count()).toBe(action === "another hit" ? 1 : 0);
+  });
+}
 
 test("a search hit whose document cannot be reloaded is not revealed in the kept render", async ({ page }) => {
   // beta.md changed on disk and its reload is failing, so the preview keeps

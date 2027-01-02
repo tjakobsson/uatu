@@ -45,20 +45,23 @@ export function resolveWorkspaceFileReference(raw: string, roots: RootGroup[]): 
 }
 
 export async function navigateWorkspaceFileReference(reference: WorkspaceFileReference): Promise<void> {
-  const [{ applyUserRowClick }, { revealPreviewSurface }, { applyViewMode }] = await Promise.all([
+  const [{ applyUserRowClick }, { revealPreviewSurface }, { applyViewMode }, { openFromChat }] = await Promise.all([
     import("../shell/follow"),
     import("../shell/tab-bar"),
     import("../preview/view-mode"),
+    import("../shell/chat-return"),
   ]);
-  // Desktop needs no surface change — Preview is co-visible beside the chat
-  // panel, so navigation happens in place while the conversation stays put.
-  // Touch presents one surface at a time, so there the Preview tab comes
-  // forward (revealPreviewSurface is a desktop no-op).
-  revealPreviewSurface();
-  if (reference.line) applyViewMode("source");
+  // Beside the chat panel, navigation happens in place while the conversation
+  // stays put. Where one surface shows at a time (touch, or a desktop window
+  // in which Chat covers Preview), Preview comes forward and Back returns to
+  // the conversation.
   // A load that did not land may leave an older render on screen, whose line
   // numbers may no longer match the reference. Mark nothing then.
-  const presented = await applyUserRowClick(reference.document.id);
+  const presented = await openFromChat(() => {
+    revealPreviewSurface();
+    if (reference.line) applyViewMode("source");
+    return applyUserRowClick(reference.document.id);
+  });
   if (reference.line && presented) {
     requestAnimationFrame(() => {
       const line = document.querySelector<HTMLElement>(`#preview .uatu-cl[data-ln="${reference.line}"]`);

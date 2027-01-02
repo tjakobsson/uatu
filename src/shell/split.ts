@@ -4,7 +4,6 @@
 //
 //   data-split="off" | "side" | "stacked"   what shows now
 //   data-split-roomy="side" | "stacked"     the viewport has room (absent otherwise)
-//   data-split-preview="narrow"             Preview's pane is phone-width (absent otherwise)
 //   --split-divider                         the line between the panes, px
 //   --split-primary-right                   side: from the divider to the right edge
 //   --split-primary-top                     stacked: where the lower pane starts, past a fold's hinge
@@ -14,14 +13,19 @@
 //   --split-visual-top                      how far the keyboard has moved the visible area down the page (absent at rest)
 //   data-split-primary="hidden"             stacked, typing in Preview with no room for two panes: Preview has the visible area
 //
-// It also owns the split control in the tab bar, the divider between the
-// panes, and carrying Preview's reading position when Preview moves between
-// scrolling the page (alone) and scrolling inside its pane (in a split).
+// The properties do not inherit (styles.css registers them): they are written to
+// <html> and to the boxes they place, so moving the divider restyles those and
+// not every element of a long document or diff.
+//
+// It also owns the split control in the tab bar and the divider between the
+// panes. Preview scrolls the page when it is alone and its own pane in a split:
+// shell/reading-anchor.ts keeps the reader's place from the one to the other.
 
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
+import { chatUsefulHeight, rootFontSize } from "../chat/surface";
 import { screenViewport, takesText } from "../shared/visual-viewport";
-import { previewScrollRoot, scrollportRect } from "./preview-scroll-root";
-import { getSelectionGeneration } from "./selection";
+import { syncPreviewHeaderWidth } from "./preview-header-width";
+import { settleReading } from "./reading-anchor";
 import {
   ratioForDivider,
   segmentsFromVisibleTop,
@@ -34,7 +38,7 @@ import {
 } from "./split-layout";
 import { currentScreenEdges, syncScreenEdges } from "./screen-edges-stamp";
 import { TOUCH_SPLIT_CHOICE_KEY, TOUCH_SPLIT_RATIOS_KEY, appState, safeLocalStorage } from "./state";
-import { activeTab, onActiveTabChange, setPreviewBesideCheck, tabBarBottomInset } from "./tab-bar";
+import { activeTab, onActiveTabChange, setActiveTab, setPreviewBesideCheck, tabBarBottomInset } from "./tab-bar";
 import { onUiModeChange, uiMode } from "./ui-mode";
 
 type SplitListener = (layout: SplitLayout) => void;
@@ -48,6 +52,12 @@ let divider: HTMLElement | null = null;
 /** A divider position being dragged: it wins over the stored ratio until released. */
 let dragPosition: number | null = null;
 let announcing = false;
+/** Set while a drag holds back what every frame of it would tell the page. */
+let announceOwed = false;
+/** On <body> while the divider is dragged: the terminal keeps its grid (terminal/client.ts). */
+const RESIZING_CLASS = "is-resizing-split";
+/** The boxes the stylesheet places by the `--split-*` properties. */
+const PLACED_BOXES = ".sidebar, .chat-surface, .chat-drilldown, .terminal-panel, .preview-shell, .split-divider";
 
 /** The layout as last written. Null before `initSplit`. */
 export function currentSplitLayout(): SplitLayout | null {
@@ -120,6 +130,27 @@ function store(key: string, value: unknown): void {
   } catch {
     // Ignore storage failures (private mode, quota, etc.).
   }
+}
+
+const TAB_NAMES = { files: "Files", chat: "Chat", terminal: "Terminal" } as const;
+type CompanionTab = keyof typeof TAB_NAMES;
+let lastCompanion: CompanionTab = "chat";
+
+/** The tab Preview stands beside: the active one, or on the Preview tab the one shown last. */
+function splitCompanion(): CompanionTab {
+  const tab = activeTab();
+  if (tab !== "preview") return tab;
+  const offered = document.querySelector<HTMLButtonElement>(`#touch-tab-${lastCompanion}`);
+  return offered && !offered.hidden && !offered.disabled ? lastCompanion : "chat";
+}
+
+function toggleSplit(): void {
+  if (activeTab() !== "preview") {
+    setSplitOn(!current?.on);
+    return;
+  }
+  setSplitOn(true);
+  setActiveTab(splitCompanion());
 }
 
 /** Turn the split on or off for the arrangement this viewport takes. */
@@ -197,6 +228,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   const ratios = dragPosition === null || !current?.roomy
     ? appState.touchSplitRatios
     : { ...appState.touchSplitRatios, [current.roomy]: dragPosition / (current.roomy === "side" ? screen.layoutWidth : screen.restLayoutHeight) };
+  const restScale = Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1;
   return {
     mode: uiMode(),
     activeTab: activeTab(),
@@ -209,7 +241,9 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     windowHeight: keyboard ? screen.height + screen.occludedBottom : screen.layoutHeight,
     visualTop,
     insets: readInsets(),
-    restScale: Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1,
+    restScale,
+    // Chat's rows are sized in points, so on a page resting below scale 1 they take more pixels.
+    primaryMinHeight: activeTab() === "chat" ? chatUsefulHeight(rootFontSize() / restScale) : undefined,
     tabBar: { placement: edges.tabBar, size: bar, restSize: restingBarSize(screen.restLayoutHeight) },
     choice: appState.touchSplitChoice,
     ratios,
@@ -222,145 +256,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   };
 }
 
-// --- Preview's reading position ---------------------------------------------
-//
-// Preview scrolls the page when it is alone and its own pane in a split, and
-// a hidden pane forgets its scroll position. So the block the reader is on is
-// noted whenever Preview comes to rest, and put back under the header after
-// any change of scroller. It cannot be read at the moment of the change: a
-// fold has already resized the window by then, and the pane's old box no
-// longer holds the document.
-
-type ReadingPosition = { block: Element; offset: number };
-let reading: ReadingPosition | null = null;
-// A taller Preview can clamp scrollTop before the keyboard closes. Keep
-// the original offset only while the reader stays at that clamped end.
-let clippedReading: { root: HTMLElement; top: number; generation: number } | null = null;
-let readingTimer: ReturnType<typeof setTimeout> | null = null;
-/** When the position was last noted during a scroll that has not come to rest. */
-let readingNotedAt = 0;
-/** A scroll that goes on is noted this often, so a fold in the middle of one finds a position this fresh. */
-const READING_NOTE_INTERVAL_MS = 100;
-/** Preview has come to rest when nothing has moved it for this long. */
-const READING_REST_MS = 120;
-/** The scroller changed while Preview was hidden: the position is put back when Preview next shows. */
-let readingOwed = false;
-
-const READING_BLOCKS = "h1, h2, h3, h4, h5, h6, p, li, pre, tr, blockquote, figure, img, svg, hr, [data-line], .diff-line";
-
-function previewElement(): HTMLElement | null {
-  const preview = document.getElementById("preview");
-  return preview && preview.getClientRects().length > 0 ? preview : null;
-}
-
-/** The line the reader reads from: under the sticky header, or the top of the scrollport. */
-function readingLine(root: HTMLElement): number {
-  const header = document.querySelector<HTMLElement>(".preview-header");
-  return Math.max(scrollportRect(root).top, header?.getBoundingClientRect().bottom ?? 0);
-}
-
-/**
- * What of `within` is at a point, under anything that floats over it there: the
- * find bar and the outline's sheet lie over the document and are not part of
- * it. Through shadow roots, since a rendered diff keeps its lines in one.
- */
-function elementUnder(within: Element, x: number, y: number): Element | null {
-  let hit = document.elementsFromPoint(x, y).find(candidate => within.contains(candidate)) ?? null;
-  for (let depth = 0; hit?.shadowRoot && depth < 8; depth += 1) {
-    const root = hit.shadowRoot;
-    const inner = root.elementsFromPoint(x, y).find(candidate => candidate.getRootNode() === root);
-    if (!inner) break;
-    hit = inner;
-  }
-  return hit;
-}
-
-/** Whether `node` is in `ancestor`'s tree or in a shadow tree rendered under it. */
-function holds(ancestor: Element, node: Node): boolean {
-  for (let current: Node | null = node; current !== null;) {
-    if (ancestor.contains(current)) return true;
-    const root = current.getRootNode();
-    current = typeof ShadowRoot === "function" && root instanceof ShadowRoot ? root.host : null;
-  }
-  return false;
-}
-
-/** Note the first block of the document below the reading line, and how far below. */
-function captureReading(): void {
-  if (uiMode() !== "touch") return;
-  const preview = previewElement();
-  if (!preview) return;
-  const root = previewScrollRoot();
-  if (root.scrollTop <= 0) {
-    reading = null;
-    return;
-  }
-  const line = readingLine(root);
-  // With Source and Rendered side by side the Rendered pane is what scrolls,
-  // and the place is taken from it: a line of Source beside it moves by its
-  // own pane's scroll, which is not the reader's place in the document.
-  const within = root !== preview && preview.contains(root) ? root : preview;
-  const bounds = within.getBoundingClientRect();
-  const x = bounds.left + Math.min(bounds.width / 2, 120);
-  // A few probes down from the line find the block there without walking the document.
-  let inside: Element | null = null;
-  for (const below of [6, 28, 60, 120, 240]) {
-    const hit = elementUnder(within, x, line + below);
-    const block = hit?.closest(READING_BLOCKS);
-    if (!block || !holds(within, block)) {
-      // Not one of the blocks: the box of a diagram drawn in its middle, say.
-      if (inside === null && hit && hit !== within && holds(within, hit)) inside = hit;
-      continue;
-    }
-    reading = { block, offset: block.getBoundingClientRect().top - line };
-    return;
-  }
-  // No block at any probe, as inside a tall diagram narrower than its box:
-  // what the first probe was in is the place, and the last one noted is not.
-  if (inside !== null) reading = { block: inside, offset: inside.getBoundingClientRect().top - line };
-}
-
-/** Put the noted block back where it was, in whichever element scrolls Preview now. */
-function restoreReading(): void {
-  // Hidden, as after the split is turned off beside another tab: nothing can
-  // be scrolled now, so it waits for Preview's tab.
-  readingOwed = !previewElement();
-  if (readingOwed) return;
-  const root = previewScrollRoot();
-  if (!reading) {
-    root.scrollTop = 0;
-    return;
-  }
-  // A re-render replaced the document and nothing has noted the new one yet,
-  // as while Preview is hidden: leave it where it is.
-  if (!reading.block.isConnected) return;
-  root.scrollTop += reading.block.getBoundingClientRect().top - readingLine(root) - reading.offset;
-}
-
-function onPreviewScroll(event: Event): void {
-  const root = previewScrollRoot();
-  const target = event.target;
-  if (target !== root && !(target === document && root === (document.scrollingElement ?? document.documentElement))) return;
-  // A scroll with momentum reports for a second or more and never rests in
-  // that time. Noted only at rest, a fold in the middle of one put the
-  // reader back where the scroll began. Not while the window has a size the
-  // layout has not been written for: the pane's box is not the document's then.
-  const now = performance.now();
-  if (now - readingNotedAt >= READING_NOTE_INTERVAL_MS && viewportAsWritten()) {
-    readingNotedAt = now;
-    captureReading();
-  }
-  if (readingTimer !== null) clearTimeout(readingTimer);
-  readingTimer = setTimeout(() => {
-    readingTimer = null;
-    captureReading();
-  }, READING_REST_MS);
-}
-
 // --- Writing the layout ------------------------------------------------------
-
-/** Under this width Preview lays out as it does on a phone: styles.css has the same number as a media query. */
-const NARROW_PREVIEW = 640;
 
 function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number, visualTop: number, typing: boolean): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
   const px = (value: number) => `${Math.round(value * 100) / 100}px`;
@@ -373,8 +269,6 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
     attributes: {
       "data-split": layout.arrangement,
       "data-split-roomy": layout.roomy,
-      // Preview's header and card follow the pane's width, not the window's.
-      "data-split-preview": split && layout.preview!.width <= NARROW_PREVIEW ? "narrow" : null,
       "data-split-primary": split && layout.primaryHidden ? "hidden" : null,
     },
     properties: {
@@ -394,11 +288,22 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
 function syncControls(layout: SplitLayout, viewport: { width: number; height: number }): void {
   if (toggle) {
     toggle.hidden = layout.roomy === null;
-    toggle.setAttribute("aria-pressed", String(layout.on));
-    const label = layout.on ? "Hide Preview beside this tab" : "Show Preview beside this tab";
+    // Pressed says what is on screen: the Preview tab shows Preview alone,
+    // and a press there brings back the tab it would stand beside.
+    toggle.setAttribute("aria-pressed", String(layout.on && activeTab() !== "preview"));
+    const companion = TAB_NAMES[splitCompanion()];
+    const label = layout.roomy === "stacked" ? `Split: Preview above ${companion}` : `Split: ${companion} left, Preview right`;
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
   }
+  // Two surfaces show, so two tabs are marked: the active one is selected, and
+  // Preview's says it stands beside it.
+  const previewTab = document.querySelector<HTMLElement>("#touch-tab-preview");
+  const tab = activeTab();
+  const beside = layout.arrangement !== "off" && layout.preview !== null && tab !== "preview";
+  previewTab?.toggleAttribute("data-shown", beside);
+  if (beside) previewTab?.setAttribute("aria-description", `Shown with ${TAB_NAMES[tab]}`);
+  else previewTab?.removeAttribute("aria-description");
   if (divider) {
     const shown = layout.arrangement !== "off" && layout.divider !== null && !layout.primaryHidden;
     divider.hidden = !shown;
@@ -419,13 +324,6 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
 
 /** How far down the page the visible area starts in the layout as last measured: 0 with no keyboard. */
 let writtenVisualTop = 0;
-let lastViewport: { width: number; height: number } | null = null;
-const sameViewport = (viewport: { width: number; height: number }) => lastViewport !== null && lastViewport.width === viewport.width && lastViewport.height === viewport.height;
-/** Whether the window still has the size the layout was last written for. */
-function viewportAsWritten(): boolean {
-  const screen = screenViewport();
-  return sameViewport({ width: screen.layoutWidth, height: screen.restLayoutHeight });
-}
 
 /** Measure, lay out and write. Cheap when nothing changed: one string compare. */
 export function updateSplit(): void {
@@ -442,59 +340,47 @@ export function updateSplit(): void {
   const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop, input.keyboardTop !== undefined);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
-  const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);
+  const key = JSON.stringify([attributes, properties, layout.on, activeTab(), layout.divider, currentScreenEdges()]);
   current = layout;
-  if (key === written) {
-    // Nothing to write, but the window may have a new size all the same: a
-    // stack made wider keeps every value. What is written is for this size.
-    lastViewport = input.viewport;
-    // And a tab change may have just shown Preview.
-    if (readingOwed) restoreReading();
+  if (key === written && !announceOwed) {
+    // Nothing to write, but a tab change may have just shown Preview.
+    settleReading();
     return;
   }
+  // A scroll the reader has only just made may not be noted yet.
+  if (dragArrangement === null) settleReading();
   const root = document.documentElement;
-  // Preview scrolls the page alone and its own pane in a split: when the
-  // arrangement changes, the reader stays on the same block.
+  // The header's height follows its width, which a move between the page and a pane may change.
   const moves = root.getAttribute("data-split") !== layout.arrangement;
-  if (layout.primaryHidden && !root.hasAttribute("data-split-primary")) {
-    const pane = previewScrollRoot();
-    clippedReading = { root: pane, top: pane.scrollTop, generation: getSelectionGeneration() };
-  } else if (!layout.primaryHidden && clippedReading) {
-    // Follow can replace the document without replacing the scroll pane.
-    // Find or the reader may also have scrolled elsewhere while typing.
-    const { root: pane, generation } = clippedReading;
-    if (moves || generation !== getSelectionGeneration() || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) clippedReading = null;
-  }
-  // A scroll the reader has only just made may not be noted yet. It can
-  // still be read unless the window itself changed size under the pane, and
-  // then the note made during the scroll stands.
-  // A change that leaves the arrangement alone leaves the pending note alone.
-  if (moves && readingTimer !== null) {
-    clearTimeout(readingTimer);
-    readingTimer = null;
-    if (sameViewport(input.viewport)) captureReading();
-  }
-  lastViewport = input.viewport;
   written = key;
   for (const [name, value] of Object.entries(attributes)) {
     if (value === null) root.removeAttribute(name);
     else root.setAttribute(name, value);
   }
-  for (const [name, value] of Object.entries(properties)) {
-    if (value === null) root.style.removeProperty(name);
-    else root.style.setProperty(name, value);
+  // A write to <html> restyles the whole page: a drag leaves it to its end.
+  const boxes = [...document.querySelectorAll<HTMLElement>(PLACED_BOXES), ...dragArrangement === null ? [root] : []];
+  for (const box of boxes) {
+    for (const [name, value] of Object.entries(properties)) {
+      if (value === null) box.style.removeProperty(name);
+      else box.style.setProperty(name, value);
+    }
   }
   syncControls(layout, input.viewport);
-  if (moves || readingOwed) restoreReading();
-  if (!layout.primaryHidden && clippedReading) {
-    const { root: pane, top } = clippedReading;
-    clippedReading = null;
-    if (pane === previewScrollRoot() && pane.scrollTop < top) pane.scrollTop = top;
-  }
+  if (moves) syncPreviewHeaderWidth();
+  // A drag leaves it to its next frame, laid out once.
+  if (dragArrangement === null) settleReading();
   for (const listener of listeners) listener(layout);
-  // Every surface's box may have changed with no change to the window. The
-  // terminal's fit, the outline's scroll spy and the chat geometry already
-  // follow `resize`, so they hear one. Our own listener is held off meanwhile.
+  announceResize();
+}
+
+/** Every surface's box may have changed with no change to the window. The
+ *  terminal's fit, the outline's scroll spy and the chat geometry already
+ *  follow `resize`, so they hear one. Our own listener is held off meanwhile.
+ *  Each of them lays the page out again, so a drag, whose panes the
+ *  stylesheet sizes by itself, says it once at its end. */
+function announceResize(): void {
+  announceOwed = dragArrangement !== null;
+  if (announceOwed) return;
   announcing = true;
   try {
     window.dispatchEvent(new Event("resize"));
@@ -532,13 +418,21 @@ let dragArrangement: SplitArrangement | null = null;
 
 function wireDivider(element: HTMLElement): () => void {
   let pointer: number | null = null;
+  // One layout per frame, however many moves the pointer reports in it.
+  let frame: number | null = null;
+  const setDragging = (arrangement: SplitArrangement | null) => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    dragArrangement = arrangement;
+    element.toggleAttribute("data-dragging", arrangement !== null);
+    document.body.classList.toggle(RESIZING_CLASS, arrangement !== null);
+  };
   cancelDividerDrag = () => {
     if (pointer === null) return;
     if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer);
     pointer = null;
     dragPosition = null;
-    dragArrangement = null;
-    element.toggleAttribute("data-dragging", false);
+    setDragging(null);
   };
   const onDown = (event: PointerEvent) => {
     const layout = current;
@@ -547,22 +441,23 @@ function wireDivider(element: HTMLElement): () => void {
     // it would take the drag, and its release would be stored as the ratio.
     if (pointer !== null) return;
     pointer = event.pointerId;
-    dragArrangement = layout.arrangement;
     element.setPointerCapture(event.pointerId);
-    element.toggleAttribute("data-dragging", true);
+    setDragging(layout.arrangement);
     event.preventDefault();
   };
   const onMove = (event: PointerEvent) => {
     const layout = current;
     if (pointer !== event.pointerId || !layout || layout.arrangement === "off") return;
     dragPosition = axisPosition(event, layout.arrangement);
-    updateSplit();
+    frame ??= requestAnimationFrame(() => {
+      frame = null;
+      updateSplit();
+    });
   };
   const onUp = (event: PointerEvent) => {
     if (pointer !== event.pointerId) return;
     pointer = null;
-    dragArrangement = null;
-    element.toggleAttribute("data-dragging", false);
+    setDragging(null);
     const layout = current;
     if (dragPosition !== null && layout && layout.arrangement !== "off") commitDivider(axisPosition(event, layout.arrangement));
     dragPosition = null;
@@ -610,7 +505,7 @@ function wireDivider(element: HTMLElement): () => void {
   element.addEventListener("dblclick", onDoubleClick);
   return () => {
     cancelDividerDrag = null;
-    dragArrangement = null;
+    setDragging(null);
     element.removeEventListener("pointerdown", onDown);
     element.removeEventListener("pointermove", onMove);
     element.removeEventListener("pointerup", onUp);
@@ -650,34 +545,10 @@ export function initSplit(): () => void {
   listen(document, "focusin", update);
   listen(document, "focusout", update);
   listen((navigator as Navigator & { devicePosture?: EventTarget }).devicePosture, "change", update);
-  // A tab change is about to restyle the surfaces: a scroll not yet noted is
-  // read now, while Preview still has its old scroller.
-  listen(document, "uatu:before-surface-change", () => {
-    if (readingTimer === null) return;
-    clearTimeout(readingTimer);
-    readingTimer = null;
-    captureReading();
-  });
-  // A live reload of the shown document replaces its blocks and leaves the
-  // scroll offset alone. The noted block is no longer in the document, so the
-  // position is noted again from the new one, once the reload has settled.
-  const shown = document.getElementById("preview");
-  if (shown && typeof MutationObserver === "function") {
-    const observer = new MutationObserver(() => {
-      if (reading === null || reading.block.isConnected || readingTimer !== null) return;
-      readingTimer = setTimeout(() => {
-        readingTimer = null;
-        captureReading();
-      }, READING_REST_MS);
-    });
-    observer.observe(shown, { childList: true, subtree: true });
-    cleanups.push(() => observer.disconnect());
-  }
-  // Scroll events do not bubble, but a capturing listener on the document
-  // hears the pane's as well as the page's.
-  document.addEventListener("scroll", onPreviewScroll, { capture: true, passive: true });
-  cleanups.push(() => document.removeEventListener("scroll", onPreviewScroll, { capture: true }));
+  const boot = activeTab();
+  if (boot !== "preview") lastCompanion = boot;
   cleanups.push(onActiveTabChange(tab => {
+    if (tab !== "preview") lastCompanion = tab;
     updateSplit();
     // A surface asked for is asked for on screen. Under Preview while its
     // find field has the keyboard, the new tab is as hidden as the old one.
@@ -686,7 +557,7 @@ export function initSplit(): () => void {
   cleanups.push(onUiModeChange(update));
   if (toggle) {
     const control = toggle;
-    listen(control, "click", () => setSplitOn(control.getAttribute("aria-pressed") !== "true"));
+    listen(control, "click", toggleSplit);
   }
   if (divider) cleanups.push(wireDivider(divider));
   // The tab bar's own height changes with the insets and the short-screen bar.

@@ -73,9 +73,9 @@ describe("a rounded corner with no inset", () => {
     expect(screenEdges(phoneLandscape).cornerTop).toBe(0);
   });
 
-  test("the cover display is left alone", () => {
+  test("the cover display's bare corner is the hinge's, nearly square, upright and may be a round one in landscape", () => {
     expect(screenEdges(duoFolded).cornerTop).toBe(0);
-    expect(screenEdges(duoFoldedLandscape).cornerTop).toBe(0);
+    expect(screenEdges(duoFoldedLandscape).cornerTop).toBe(29.33);
   });
 
   test("a browser tab's top edge is not the screen's", () => {

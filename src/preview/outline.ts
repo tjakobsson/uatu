@@ -1,9 +1,9 @@
 // Document outline overlay — a non-modal panel that lists the rendered
 // document's headings as a nested, clickable jump-list, highlights the heading
 // currently scrolled into view, supports filtering, and can be resized (and
-// remembers that size). It can float over the content or dock beside it (a
-// reserved gutter reflows the document so the panel never covers text); the
-// dock/float choice persists. Built by enumerating the rendered DOM, so it
+// remembers that size). It docks beside the content (a reserved gutter reflows
+// the document so the panel never covers text), or lies on it where there is no
+// room for that. Built by enumerating the rendered DOM, so it
 // works identically for Markdown and AsciiDoc with no renderer-specific logic.
 // The panel is anchored to the top-right of the preview area.
 //
@@ -24,13 +24,20 @@ import {
   previewScrollRoot,
   scrollportRect,
 } from "../shell/preview-scroll-root";
+import { goTo, keepReading } from "../shell/reading-anchor";
 import { coarsePointer, onUiModeChange } from "../shell/ui-mode";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { copySourceButton, outlineToggleButton } from "./header";
+import { showPane } from "./both-panes";
+import { announceCopy } from "./code-block";
+import { continueFrom } from "./pinned-focus";
+import { outlineWouldSqueezeColumns } from "./layout";
+import { showHeadingSource } from "./link-scroll";
 import { setMarkableDocument } from "./marking";
 import { collectHeadings, spyTriggerOffset, type OutlineHeading } from "./outline-headings";
 import {
+  coversMore,
   maxRailWidth,
   pickPresentation,
   type OutlinePresentation,
@@ -64,15 +71,23 @@ function writeWidthPreference(width: number): void {
 
 // Module-level overlay state. The panel is created once (lazily) and reused
 // across documents; the heading list and scroll-spy observer are rebuilt on
-// every refresh. The outline is always docked — it reserves a right-hand gutter
-// so the document reflows beside it (never covering text), like a side panel.
+// every refresh. As a rail the outline is docked: it reserves a right-hand
+// gutter so the document reflows beside it, like a side panel. As a popover it
+// lies on the document, and then it goes, as the sheet does, once an entry is
+// chosen.
 let panel: HTMLElement | null = null;
 let listElement: HTMLElement | null = null;
 let filterInput: HTMLInputElement | null = null;
 let open = false;
+// How the reader last had it on screen, and what it was when a smaller preview
+// or another view closed it into its button: it returns, with its filter, once
+// there is room for that again.
+let shownAs: OutlinePresentation | null = null;
+let yielded: OutlinePresentation | null = null;
 let width = readWidthPreference() ?? DEFAULT_WIDTH;
 let currentHeadings: OutlineHeading[] = [];
 let currentDocId: string | null = null;
+let listedSplit = false;
 // Scroll-spy state: the element that actually scrolls for the current layout,
 // its bound scroll listener, and a rAF handle so we recompute at most once per
 // frame while scrolling.
@@ -103,28 +118,43 @@ function scrollPaddingTopOf(scrollRoot: HTMLElement): number {
   return cachedScrollPaddingTop;
 }
 
-function mainStackElement(): HTMLElement {
-  const el = document.querySelector<HTMLElement>(".main-stack");
+function previewPane(): HTMLElement {
+  const el = previewShellEl();
   if (!el) {
     throw new Error("uatu UI failed to initialize (preview/outline)");
   }
   return el;
 }
 
+const sizes = typeof ResizeObserver === "function"
+  ? new ResizeObserver(() => relayout())
+  : null;
+
+// The Source pane the outline may stand beside: the divider changes its height.
+let observedPane: HTMLElement | null = null;
+
+function observeSourcePane(): void {
+  const pane = document.querySelector<HTMLElement>("#preview > .preview-pane-source");
+  if (pane === observedPane) return;
+  if (observedPane) sizes?.unobserve(observedPane);
+  if (pane) sizes?.observe(pane);
+  observedPane = pane;
+}
+
 function ensurePanel(): HTMLElement {
   if (panel) {
     return panel;
   }
-  const root = mainStackElement();
   const aside = document.createElement("aside");
+  aside.id = "document-outline";
   aside.className = "uatu-outline";
   aside.setAttribute("aria-label", "Document outline");
   aside.hidden = true;
 
   // Width drag handle on the left edge — the panel docks on the right, so its
   // left edge resizes horizontally, mirroring the app's other side panels
-  // (sidebar, right-docked terminal). Height is always full, so there is no
-  // vertical resize, fit, or reset to manage.
+  // (sidebar, right-docked terminal). Height follows the entries, so there is
+  // no vertical resize, fit, or reset to manage.
   const resizer = document.createElement("div");
   resizer.className = "uatu-outline-resizer";
   resizer.setAttribute("role", "separator");
@@ -155,32 +185,33 @@ function ensurePanel(): HTMLElement {
   filter.placeholder = "Filter headings…";
   filter.setAttribute("aria-label", "Filter headings");
   filter.addEventListener("input", () => applyFilter());
+  filter.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    // The first match, as in the other lists. Nothing typed is no choice.
+    if (filter.value.trim()) listElement?.querySelector<HTMLElement>(".uatu-outline-link:not([hidden])")?.click();
+  });
 
   const list = document.createElement("nav");
   list.className = "uatu-outline-list";
   list.setAttribute("aria-label", "Document headings");
 
   aside.append(resizer, head, filter, list);
-  root.appendChild(aside);
+  // Right after the Preview it belongs to, so Tab and a screen reader meet it
+  // there and not behind Chat.
+  previewPane().after(aside);
+  outlineToggleButton.setAttribute("aria-controls", aside.id);
 
   panel = aside;
   listElement = list;
   filterInput = filter;
 
-  // The panel is anchored to .main-stack (a non-scrolling parent, so it stays
-  // pinned as the preview scrolls), but it must align with the *preview-shell*
+  // The panel is fixed, so it stays pinned as the preview scrolls, but it must align with the *preview-shell*
   // sub-region — not the whole main area, which also contains the terminal. When
   // the terminal docks (especially right-dock, where main-stack becomes a row),
   // the preview-shell shrinks/moves; re-lay-out while open.
   const shell = previewShellEl();
-  if (shell) {
-    const observer = new ResizeObserver(() => {
-      if (open) {
-        layoutPanel();
-      }
-    });
-    observer.observe(shell);
-  }
+  if (shell) sizes?.observe(shell);
 
   return aside;
 }
@@ -193,8 +224,8 @@ function previewShellEl(): HTMLElement | null {
 //
 // Width comes from the preview shell — the region the panel docks into, which
 // is what shrinks when the terminal docks right or the sidebar widens. Height
-// must come from the SCROLLPORT instead: in touch mode and the ≤900px stacked
-// layout the shell is `height: auto` with the page scrolling, so its rect
+// must come from the SCROLLPORT instead: in touch mode
+// the shell is `height: auto` with the page scrolling, so its rect
 // height is the length of the whole document rather than the room on screen.
 // Asking the shell for both is exactly the mistake that sized the panel at
 // 57,220px.
@@ -230,7 +261,7 @@ function previewArea(): PreviewArea | null {
   const previewPadLeft = preview ? parseFloat(getComputedStyle(preview).paddingLeft) || 0 : 0;
   return {
     width,
-    height: scrollportRect(previewScrollRoot()).height,
+    height: outlinePort().height,
     documentPadding:
       (parseFloat(shellStyle.paddingLeft) || 0)
       + (parseFloat(shellStyle.paddingRight) || 0)
@@ -238,13 +269,27 @@ function previewArea(): PreviewArea | null {
   };
 }
 
+// The visible box the panel belongs to. In a split that is both panes, not the
+// Rendered one that scrolls: stacked, it has half the height and starts lower.
+function outlinePort(): { top: number; bottom: number; height: number } {
+  return scrollportRect(document.querySelector<HTMLElement>("#preview.is-split") ?? previewScrollRoot());
+}
+
+// Two columns the reader chose although they are narrow have no room to give
+// the rail: it would lie on one of them. Asked of the rail's default footprint,
+// as `pickPresentation` does, so that dragging it never changes the answer.
+//
 // Resolved per call, never cached — the available width changes on rotation, a
 // window drag, a UI-mode switch, and a terminal dock, and the same reasoning
 // `preview-scroll-root` gives applies: the resolution is cheap and caching it
 // would buy nothing while costing correctness.
 function currentPresentation(): OutlinePresentation {
-  const area = previewArea();
-  return area ? pickPresentation(area) : "rail";
+  return presentationIn(previewArea());
+}
+
+function presentationIn(area: PreviewArea | null): OutlinePresentation {
+  const picked = area ? pickPresentation(area) : "rail";
+  return picked === "rail" && outlineWouldSqueezeColumns(DEFAULT_WIDTH + EDGE_MARGIN) ? "popover" : picked;
 }
 
 // Fixed bottom chrome that overlays the scrollport rather than shortening it.
@@ -276,11 +321,19 @@ function findBarBottomInPane(): number {
   return bar && bar.getClientRects().length > 0 ? bar.getBoundingClientRect().bottom + 4 : 0;
 }
 
+// The least height of a pane the rail is kept beside.
+const MIN_BESIDE_PANE = 200;
+
+function stackedSourcePane(): HTMLElement | null {
+  const pane = document.querySelector<HTMLElement>("#preview.is-split:is(.is-split-v, [data-auto-stack]):not([data-one-pane]) > .preview-pane-source");
+  return pane && pane.offsetHeight >= MIN_BESIDE_PANE ? pane : null;
+}
+
 // Position and size the panel against the preview's SCROLLPORT — the box the
 // reader can actually see — in viewport coordinates, for both presentations.
 //
-// Emphatically NOT against the shell's bounding box. In touch mode and the
-// ≤900px stacked layout the shell is `height: auto` with the page scrolling, so
+// Emphatically NOT against the shell's bounding box. In touch mode
+// the shell is `height: auto` with the page scrolling, so
 // its rect describes the entire document: measuring it gave the rail a height
 // of 12,395px on iPad and 57,220px on iPhone, scrolled it out of reach with the
 // page, and let its empty lower reaches cover the very toggle that would close
@@ -289,7 +342,7 @@ function findBarBottomInPane(): number {
 // docks right.
 //
 // Re-runs whenever the shell changes (terminal dock/resize, window resize,
-// rotation, UI-mode switch) while open.
+// rotation, UI-mode switch) while open: see `relayout`.
 function layoutPanel(): void {
   if (!panel) {
     return;
@@ -305,17 +358,34 @@ function layoutPanel(): void {
   // The presentation attribute is what the stylesheet keys on, so it is stamped
   // before either branch runs — including when the panel is closed, so a sheet
   // never paints one frame as a rail on open.
-  const presentation = area ? pickPresentation(area) : "rail";
+  const presentation = presentationIn(area);
   panel.dataset.presentation = presentation;
 
   const shellRect = shell.getBoundingClientRect();
-  const port = scrollportRect(previewScrollRoot());
+  if (shellRect.width > 0) shownAs = presentation;
+  const port = outlinePort();
   // The lowest the panel may reach: the scrollport's own bottom, or the top of
   // the fixed bottom chrome, whichever comes first.
   const usableBottom = Math.min(port.bottom, window.innerHeight - bottomChromeInset());
   // ...expressed as a distance up from the window's bottom edge, which is what
   // a `bottom` offset on a fixed element wants.
   const bottomGap = Math.max(0, window.innerHeight - usableBottom);
+
+  // Clamp the drawn width so the readable measure survives beside it.
+  //
+  // The presentation rule asks about the rail's DEFAULT footprint so dragging
+  // never flips it mid-drag; that leaves a stored width free to violate the
+  // same promise from the other direction — a 500px rail saved on a desktop
+  // reapplied verbatim on an 834px tablet leaves ~270px of prose. Clamping here
+  // closes that without making the presentation depend on stored state.
+  const maxWidth = presentation === "popover" ? DEFAULT_WIDTH : area ? Math.max(MIN_WIDTH, maxRailWidth(area)) : MIN_WIDTH;
+  const clamped = Math.round(Math.min(Math.max(width, MIN_WIDTH), maxWidth));
+  const gutter = clamped + EDGE_MARGIN;
+
+  // Two stacked panes: the rail stands beside the first alone, where that is
+  // tall enough for it, and the second keeps the whole width.
+  const beside = presentation === "rail" ? stackedSourcePane() : null;
+  shell.toggleAttribute("data-outline-beside-source", beside !== null);
 
   const findBottom = findBarBottomInPane();
   laidOutFindBottom = findBottom;
@@ -332,7 +402,7 @@ function layoutPanel(): void {
     // the sheet's stylesheet rules and win.
     panel.style.removeProperty("top");
     panel.style.removeProperty("right");
-    panel.style.removeProperty("height");
+    panel.style.removeProperty("max-height");
     panel.style.removeProperty("width");
     // A sheet covers the preview rather than sitting beside it, so it reserves
     // nothing. This is also what releases the gutter when a rail becomes a
@@ -352,22 +422,50 @@ function layoutPanel(): void {
   const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64, findBottom);
   const top = contentTop + 8;
 
-  panel.style.top = `${Math.round(top)}px`;
+  panel.style.top = `${top}px`;
   panel.style.right = `${Math.round(Math.max(0, window.innerWidth - shellRect.right) + EDGE_MARGIN)}px`;
-  panel.style.height = `${Math.round(Math.max(120, usableBottom - top - EDGE_MARGIN))}px`;
+  // As tall as its entries, up to the room there is.
+  panel.style.maxHeight = `${Math.round(Math.max(120, (beside ? beside.getBoundingClientRect().bottom - 8 : usableBottom - EDGE_MARGIN) - top))}px`;
 
-  // Clamp the drawn width so the readable measure survives beside it.
-  //
-  // The presentation rule asks about the rail's DEFAULT footprint so dragging
-  // never flips it mid-drag; that leaves a stored width free to violate the
-  // same promise from the other direction — a 500px rail saved on a desktop
-  // reapplied verbatim on an 834px tablet leaves ~270px of prose. Clamping here
-  // closes that without making the presentation depend on stored state.
-  const maxWidth = area ? Math.max(MIN_WIDTH, maxRailWidth(area)) : MIN_WIDTH;
-  const clamped = Math.round(Math.min(Math.max(width, MIN_WIDTH), maxWidth));
   panel.style.width = `${clamped}px`;
-  shell.style.setProperty("--outline-gutter", `${clamped + EDGE_MARGIN}px`);
+  if (presentation === "popover") {
+    releaseGutter();
+    return;
+  }
+  shell.style.setProperty("--outline-gutter", `${gutter}px`);
   shell.classList.add("is-outline-docked");
+}
+
+/**
+ * The preview has another size, or its document another view. What made so
+ * little room (a panel, the window, a turn of the device, two columns) must not
+ * put the outline over the text being read: where it would cover more than the
+ * reader opened it to, it closes into its button, and is back once there is
+ * room. Not under a finger typing in its filter, whose keyboard is what made
+ * the preview smaller.
+ */
+function relayout(): void {
+  if (!open && !yielded) return;
+  const measurable = (previewShellEl()?.offsetWidth ?? 0) > 0;
+  if (!open) {
+    if (measurable && yielded && currentHeadings.length > 0 && !coversMore(currentPresentation(), yielded)) setOpen(true, false);
+    return;
+  }
+  if (!measurable || !giveWay()) layoutPanel();
+}
+
+function giveWay(): boolean {
+  const was = shownAs;
+  const typing = coarsePointer() && document.activeElement === filterInput;
+  if (!was || typing || !coversMore(currentPresentation(), was)) return false;
+  setOpen(false);
+  yielded = was;
+  return true;
+}
+
+/** Whether the open outline lies over the document it lists, as a sheet or a popover. */
+function coversDocument(): boolean {
+  return currentPresentation() !== "rail";
 }
 
 // Release the reserved document gutter (panel closing / hidden / no headings),
@@ -379,6 +477,7 @@ function releaseGutter(): void {
   }
   shell.classList.remove("is-outline-docked");
   shell.style.removeProperty("--outline-gutter");
+  shell.removeAttribute("data-outline-beside-source");
 }
 
 function attachResizeHandle(panelEl: HTMLElement, handle: HTMLElement): void {
@@ -414,8 +513,8 @@ function attachResizeHandle(panelEl: HTMLElement, handle: HTMLElement): void {
 // Scroll the outline's OWN list so the active entry is visible.
 //
 // Written against the list's `scrollTop` rather than `scrollIntoView`, which
-// scrolls every scrollable ancestor as well — including the page in touch mode
-// and the stacked layout. That would move the reader away from the position
+// scrolls every scrollable ancestor as well — including the page in touch mode.
+// That would move the reader away from the position
 // they opened the outline to inspect, which is the opposite of the point.
 function revealActiveEntry(): void {
   const list = listElement;
@@ -434,35 +533,65 @@ function revealActiveEntry(): void {
   list.scrollTop += activeRect.top - listRect.top - (list.clientHeight - activeRect.height) / 2;
 }
 
-function setOpen(next: boolean): void {
+function jumpTo(heading: Element): void {
+  showPane("rendered");
+  goTo(heading);
+  showHeadingSource(heading);
+}
+
+function setOpen(next: boolean, byReader = true): void {
+  const changed = next !== open;
   open = next;
-  if (panel) {
-    panel.hidden = !next;
-    if (next) {
-      layoutPanel();
-      // After layout, so the list has its final height to centre within.
-      revealActiveEntry();
-    } else {
-      releaseGutter();
-    }
+  const returning = yielded !== null;
+  if (changed) yielded = null;
+  const shown = panel;
+  const hadFocus = shown?.contains(document.activeElement) ?? false;
+  // Opened anew, it lists every heading; back from having given way, what it listed.
+  if (changed && next && !returning) clearFilter();
+  if (shown) {
+    const arrange = (): void => {
+      shown.hidden = !next;
+      if (next) layoutPanel();
+      else releaseGutter();
+    };
+    // The rail's gutter reflows the document: the reader stays on the block
+    // they were on, and a jump under way ends at its heading. A remount that
+    // keeps the panel as it was moves nothing.
+    if (changed) keepReading(arrange);
+    else arrange();
+    // After layout, so the list has its final height to centre within.
+    if (next) revealActiveEntry();
   }
+  // The toggle sits in the sticky header: a plain focus() would scroll the
+  // document back to where the header starts.
+  if (!next && hadFocus) outlineToggleButton.focus({ preventScroll: true });
   outlineToggleButton.setAttribute("aria-pressed", String(next));
+  // Only for a reader who opens it: a file opened while the outline stays open
+  // leaves the focus in the tree it was opened from.
   // Focusing the filter raises the software keyboard over the very list the
   // panel was opened to read. Gated on the pointer rather than the presentation
   // because this is an input-device question — an iPad in desktop mode still
   // has no cursor — matching how the keybar and size steppers are gated.
-  if (next && filterInput && !coarsePointer()) {
-    filterInput.focus();
+  if (next && changed && byReader && filterInput && !coarsePointer()) {
+    filterInput.focus({ preventScroll: true });
   }
 }
 
+function clearFilter(): void {
+  if (!filterInput?.value) return;
+  filterInput.value = "";
+  applyFilter();
+}
+
 // Hide the overlay and tear down its scroll-spy observer. Used when the active
-// view can no longer host an outline (non-rendered view, no headings).
-function teardownOutline(): void {
+// view can no longer host an outline (non-rendered view, no headings). With
+// `returns`, a docked one is back when the document shows its headings again.
+function teardownOutline(returns = false): void {
   detachScrollSpy();
   currentHeadings = [];
-  outlineToggleButton.hidden = true;
   outlineToggleButton.setAttribute("aria-pressed", "false");
+  if (!returns) yielded = null;
+  else if (open) yielded = shownAs === "rail" ? "rail" : null;
   open = false;
   if (panel) {
     panel.hidden = true;
@@ -496,14 +625,15 @@ function buildList(headings: OutlineHeading[]): void {
     link.href = heading.id ? `#${heading.id}` : "#";
     link.addEventListener("click", event => {
       event.preventDefault();
-      heading.element.scrollIntoView({ behavior: "smooth", block: "start" });
+      jumpTo(heading.element);
       setActiveLink(heading.element);
-      // A sheet covers the document it just navigated, so staying open would
-      // hide the destination. The rail sits beside the document and stays, as
-      // it always has.
-      if (currentPresentation() === "sheet") {
+      // Over the document it just navigated, staying open would hide the
+      // destination. The rail sits beside the document and stays, as it always
+      // has.
+      if (coversDocument()) {
         setOpen(false);
       }
+      if (heading.element instanceof HTMLElement) continueFrom(heading.element);
     });
     list.appendChild(link);
   }
@@ -526,9 +656,11 @@ function setActiveLink(element: Element): void {
   }
   for (const child of Array.from(listElement.children)) {
     child.classList.remove("is-active");
+    child.removeAttribute("aria-current");
   }
   const active = linkForElement(element);
   active?.classList.add("is-active");
+  active?.setAttribute("aria-current", "location");
 }
 
 // Filter visible entries by case-insensitive substring. Filtering only toggles
@@ -703,7 +835,7 @@ function updateActiveHeading(): void {
 // answer both itself, and its scroll half was the only place in the codebase
 // that reasoned about the split layout at all; delegating keeps one rule
 // instead of growing a second.
-function resolveRoots(): { headingsRoot: HTMLElement; scrollRoot: HTMLElement } | null {
+function resolveRoots(): { headingsRoot: HTMLElement; scrollRoot: HTMLElement; split: boolean } | null {
   const previewElement = document.querySelector<HTMLElement>("#preview");
   const previewShell = document.querySelector<HTMLElement>(".preview-shell");
   if (!previewElement || !previewShell) {
@@ -713,6 +845,7 @@ function resolveRoots(): { headingsRoot: HTMLElement; scrollRoot: HTMLElement } 
   return {
     headingsRoot: renderedPane ?? previewElement,
     scrollRoot: previewScrollRoot(),
+    split: renderedPane !== null,
   };
 }
 
@@ -727,44 +860,56 @@ export type OutlineDocument = {
 // previews (commit / empty), which hide the whole bar.
 export function refreshOutline(doc: OutlineDocument | null): void {
   setMarkableDocument(doc);
-  const isDocKind = doc !== null && (doc.kind === "markdown" || doc.kind === "asciidoc");
-  const renderedVisible = doc !== null && doc.view === "rendered";
-
-  // Both copy-source and the outline are Rendered-view affordances for
-  // markdown / asciidoc. Outside that, hide the bar entirely.
-  if (!doc || !isDocKind || !renderedVisible) {
-    copySourceButton.hidden = true;
+  copySourceButton.hidden = doc === null;
+  outlineToggleButton.hidden = doc === null;
+  // In place but unavailable where there is nothing to outline, so the header's
+  // controls stay where they are from one view, and one file, to the next.
+  const setOutlineAvailable = (unavailable: string | null): void => {
+    outlineToggleButton.disabled = unavailable !== null;
+    outlineToggleButton.title = unavailable ?? "Toggle outline";
+  };
+  if (!doc) {
+    currentDocId = null;
     teardownOutline();
     return;
   }
-
   // Captured before the assignment: a live remount of the SAME document (a
   // watched file changed) must not be mistaken for the user opening a different
   // one, or every save would dismiss an open sheet.
   const documentChanged = currentDocId !== doc.id;
+  if (doc.view !== "rendered" || doc.kind === "text") {
+    currentDocId = doc.id;
+    setOutlineAvailable(doc.kind === "text" ? "This file has no outline" : "The outline is shown with Rendered");
+    teardownOutline(!documentChanged);
+    return;
+  }
+
   currentDocId = doc.id;
-  copySourceButton.hidden = false;
 
   const roots = resolveRoots();
   const headings = roots ? collectHeadings(roots.headingsRoot) : [];
 
-  // A document with no headings has nothing to outline — keep copy-source but
-  // hide the outline toggle (and close the panel if it was open).
   if (!roots || headings.length === 0) {
+    setOutlineAvailable("This document has no headings");
     teardownOutline();
     return;
   }
 
   currentHeadings = headings;
-  outlineToggleButton.hidden = false;
+  setOutlineAvailable(null);
   buildList(headings);
   applyFilter();
   attachScrollSpy(roots.scrollRoot, previewScrollEventTarget());
+  observeSourcePane();
   // Preserve the open/closed state across remounts (panel stays open if the
-  // user had it open); default is closed. The sheet is the exception: it covers
-  // the preview, so carrying it across a document change would leave a modal
-  // surface on top of the document the user just chose to open.
-  setOpen(open && !(documentChanged && currentPresentation() === "sheet"));
+  // user had it open); default is closed. One that covers the document is the
+  // exception: carried to another document, or from one view of it to two, it
+  // would lie on what the user just chose to see.
+  const viewChanged = documentChanged || roots.split !== listedSplit;
+  listedSplit = roots.split;
+  if (documentChanged && yielded) clearFilter();
+  if (!open) relayout();
+  else if (!giveWay()) setOpen(!(viewChanged && coversDocument()));
 }
 
 async function handleCopySource(): Promise<void> {
@@ -789,23 +934,21 @@ async function handleCopySource(): Promise<void> {
     scratch.innerHTML = payload.html ?? "";
     const text = scratch.textContent ?? "";
     const copied = await writeClipboardText(text);
-    flashActionIcon(copySourceButton, copied ? "is-copied" : "is-failed");
+    flashCopied(copied);
   } catch {
-    flashActionIcon(copySourceButton, "is-failed");
+    flashCopied(false);
   }
 }
 
-let flashTimeoutId: number | null = null;
+let flashTimeoutId: number | undefined;
 
-function flashActionIcon(button: HTMLButtonElement, modifier: string): void {
-  button.classList.add(modifier);
-  if (flashTimeoutId !== null) {
-    window.clearTimeout(flashTimeoutId);
-  }
-  flashTimeoutId = window.setTimeout(() => {
-    button.classList.remove("is-copied", "is-failed");
-    flashTimeoutId = null;
-  }, 1200);
+/** The button's drawing says for a moment how the copy went, and a status region tells it. */
+function flashCopied(copied: boolean): void {
+  copySourceButton.classList.toggle("is-copied", copied);
+  copySourceButton.classList.toggle("is-failed", !copied);
+  announceCopy(copied);
+  window.clearTimeout(flashTimeoutId);
+  flashTimeoutId = window.setTimeout(() => copySourceButton.classList.remove("is-copied", "is-failed"), 1500);
 }
 
 // Boot-time wiring for the action bar's click handlers and the global Escape
@@ -813,20 +956,17 @@ function flashActionIcon(button: HTMLButtonElement, modifier: string): void {
 export function initOutline(): void {
   // The effective scroll container can change with no document remount and no
   // scroll event on the container we are currently listening to: switching UI
-  // mode swaps it outright, and crossing the ≤900px stacked breakpoint by
-  // resizing or rotating does the same in desktop mode. Left unhandled, the
+  // mode swaps it outright, and a resize
+  // can do the same. Left unhandled, the
   // spy stays bound to an element that will never fire again and the active
   // heading freezes.
   // The same events also change the width the presentation is resolved from —
-  // a rotation, a window drag, or a mode flip can carry the preview across the
-  // rail/sheet threshold with the panel open. Re-laying out is what adopts the
-  // new presentation; the panel deliberately stays open across the swap.
+  // a rotation, a window drag, or a mode flip can carry the preview across a
+  // threshold with the panel open.
   const onViewportChange = (): void => {
     invalidateScrollPaddingTop();
     resyncScrollSpy();
-    if (open) {
-      layoutPanel();
-    }
+    relayout();
   };
   onUiModeChange(onViewportChange);
   window.addEventListener("resize", onViewportChange, { passive: true });
@@ -859,9 +999,11 @@ export function initOutline(): void {
   });
   copySourceButton.addEventListener("click", () => void handleCopySource());
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && open) {
+    if (event.key === "Escape" && !event.defaultPrevented && open) {
+      // Read on from a chosen heading, the focus stays in the document.
+      const reading = document.querySelector("#preview")?.contains(document.activeElement);
       setOpen(false);
-      outlineToggleButton.focus();
+      if (!reading) outlineToggleButton.focus({ preventScroll: true });
     }
   });
 }

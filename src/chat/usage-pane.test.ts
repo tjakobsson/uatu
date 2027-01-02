@@ -15,9 +15,9 @@ function paneBody(): HTMLElement {
 describe("usage pane", () => {
   test("the shipped chrome already carries the empty state; rendering nothing keeps it and offers a read where one can be asked", () => {
     const body = paneBody();
-    expect(body.textContent).toContain("No usage read yet.");
+    expect(body.textContent).toContain("Shows how much of your plan’s limits you have used, once an agent here reports it.");
     renderUsagePaneBody(body, undefined);
-    expect(body.querySelector(".pane-empty")?.textContent).toBe("No usage read yet.");
+    expect(body.querySelector(".pane-empty")?.textContent).toBe("Shows how much of your plan’s limits you have used, once an agent here reports it.");
     expect(body.querySelectorAll(".plan-row")).toHaveLength(0);
     expect(body.querySelector("[data-usage-read]")).toBeNull();
     renderUsagePaneBody(body, undefined, Date.now(), { reading: false }, true);

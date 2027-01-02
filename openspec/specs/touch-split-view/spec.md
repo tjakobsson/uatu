@@ -43,9 +43,9 @@ On a roomy viewport in touch mode with the split on, when Files, Chat, or Termin
 - **WHEN** touch mode runs on a 956 by 440 viewport
 - **THEN** only the active surface is shown
 
-#### Scenario: A tab bar hidden for a focused input
-- **WHEN** touch mode runs on a 950 by 510 viewport with a 56 px tab bar, and Chat hides the bar because its input has focus
-- **THEN** only Chat is shown, as before the focus
+#### Scenario: A tab bar hidden for the keyboard
+- **WHEN** touch mode runs on a 950 by 510 viewport with a 56 px tab bar, and the bar hides because a software keyboard is open for Chat's input
+- **THEN** only Chat is shown, as before the keyboard
 
 #### Scenario: Two Safari windows side by side stay single
 - **WHEN** Safari shows the app in a 385 px wide window on the inner display

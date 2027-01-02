@@ -5,6 +5,8 @@
 // the hub stores no credentials of its own.
 
 import { spawnSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 
 export type GitProbeResult =
   | { kind: "repository"; toplevel: string }
@@ -152,6 +154,18 @@ export function cloneTargetName(url: string): string | null {
     return null;
   }
   return name;
+}
+
+// Whether `git clone` could find anything at `source`. Without a colon it is
+// neither a URL nor an scp-like address, so Git reads it as a path from the
+// folder it clones into, a repository or a bundle, with or without its suffix.
+// Everything with a colon is left for Git to judge.
+export async function cloneSourceCanExist(source: string, cwd: string): Promise<boolean> {
+  if (source.includes(":")) return true;
+  const local = path.resolve(cwd, source);
+  const found = await Promise.all([local, `${local}.git`, `${local}.bundle`].map(candidate =>
+    fs.stat(candidate).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR")));
+  return found.includes(true);
 }
 
 // A checkout folder name must be one visible path segment, held to the same

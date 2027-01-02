@@ -5,11 +5,14 @@ import {
   CHAT_PANEL_KEY,
   CHAT_PANEL_MIN_WIDTH,
   CHAT_PREVIEW_MIN_WIDTH,
-  DESKTOP_STACKED_BREAKPOINT,
-  chatPanelFits,
+  CHAT_ROW_COMFORTABLE_WIDTH,
+  chatMinimumHeight,
+  chatIsTight,
+  chatUsefulHeight,
   chatViewportFits,
   clampChatFraction,
   readChatPanelPreference,
+  resolveChatLayout,
   writeChatPanelPreference,
 } from "./surface";
 
@@ -94,18 +97,34 @@ describe("viewport guard", () => {
     expect(chatViewportFits(threshold)).toBe(true);
     expect(chatViewportFits(threshold - 1)).toBe(false);
   });
+});
 
-  test("the stacked-layout breakpoint collapses the split regardless of row width", () => {
-    // Mirrors styles.css's @media (max-width: 900px): the stacked layout
-    // gives up side-by-side chrome, so the attribute must agree with it.
-    expect(chatPanelFits(2000, DESKTOP_STACKED_BREAKPOINT)).toBe(false);
-    expect(chatPanelFits(2000, DESKTOP_STACKED_BREAKPOINT + 1)).toBe(true);
+describe("resolveChatLayout", () => {
+  const base = { open: true, requested: false, rowWidth: 1000, sidebarRoom: 300, sidebarRequested: false };
+
+  test("a comfortable row shows the split beside the sidebar", () => {
+    expect(resolveChatLayout(base)).toEqual({ chat: "split", sidebarYields: false });
+    expect(resolveChatLayout({ ...base, rowWidth: CHAT_ROW_COMFORTABLE_WIDTH })).toEqual({ chat: "split", sidebarYields: false });
   });
 
-  test("a narrow work row collapses even on a wide window", () => {
-    // A right-docked terminal plus a wide sidebar can starve the row without
-    // the window being narrow — the guard watches the row, not the window.
-    expect(chatPanelFits(600, 1800)).toBe(false);
+  test("a crowded row takes the sidebar's room for the split", () => {
+    expect(resolveChatLayout({ ...base, rowWidth: 658 })).toEqual({ chat: "split", sidebarYields: true });
+  });
+
+  test("a sidebar the user asked for stays, and Chat yields or covers Preview", () => {
+    const asked = { ...base, rowWidth: 658, sidebarRequested: true };
+    expect(resolveChatLayout(asked)).toEqual({ chat: "collapsed", sidebarYields: false });
+    expect(resolveChatLayout({ ...asked, rowWidth: 720 })).toEqual({ chat: "split", sidebarYields: false });
+  });
+
+  test("Chat asked for where nothing makes room for the split covers Preview", () => {
+    const narrow = { ...base, rowWidth: 560, sidebarRoom: 0 };
+    expect(resolveChatLayout(narrow)).toEqual({ chat: "collapsed", sidebarYields: false });
+    expect(resolveChatLayout({ ...narrow, open: false, requested: true })).toEqual({ chat: "overlay", sidebarYields: false });
+  });
+
+  test("a closed Chat takes nothing", () => {
+    expect(resolveChatLayout({ ...base, open: false, rowWidth: 400 })).toEqual({ chat: "collapsed", sidebarYields: false });
   });
 });
 
@@ -126,6 +145,10 @@ describe("panel state transitions", () => {
         setAttribute: (name: string, value: string) => {
           attributes[name] = value;
         },
+        getAttribute: (name: string) => attributes[name] ?? null,
+        hasAttribute: (name: string) => name in attributes,
+        toggleAttribute: (name: string, on: boolean) => { if (on) attributes[name] = ""; else delete attributes[name]; },
+        removeAttribute: (name: string) => void delete attributes[name],
         style: {
           setProperty: (name: string, value: string) => {
             properties[name] = value;
@@ -133,6 +156,7 @@ describe("panel state transitions", () => {
         },
       },
       querySelector: () => null,
+      querySelectorAll: () => [],
     });
     Reflect.set(globalThis, "window", {
       localStorage: {
@@ -168,5 +192,30 @@ describe("panel state transitions", () => {
       Reflect.set(globalThis, "document", savedDocument);
       Reflect.set(globalThis, "window", savedWindow);
     }
+  });
+});
+
+describe("chatMinimumHeight", () => {
+  test("adds a usable transcript that still satisfies the transcript's own minimum share", () => {
+    expect(chatMinimumHeight(120)).toBe(216);
+    const height = chatMinimumHeight(260);
+    expect(height - 260).toBeGreaterThanOrEqual(Math.floor(height * 0.35));
+    // The share is capped at 12rem.
+    expect(chatMinimumHeight(500)).toBe(692);
+  });
+});
+
+describe("chatUsefulHeight", () => {
+  test("holds a 180px transcript beside chrome that grows with the text", () => {
+    expect(chatUsefulHeight()).toBe(420);
+    expect(chatUsefulHeight(32)).toBe(660);
+  });
+});
+
+describe("chatIsTight", () => {
+  test("grows with the text, and a collapsed panel has no height to judge", () => {
+    expect([575, 576].map(height => chatIsTight(height))).toEqual([true, false]);
+    expect(chatIsTight(900, 32)).toBe(true);
+    expect(chatIsTight(0)).toBe(false);
   });
 });

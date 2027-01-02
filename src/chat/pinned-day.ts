@@ -1,9 +1,8 @@
 /**
  * Day separators are sticky siblings in one container, so every day already
- * scrolled past stays pinned at the top with the current one. Only their
- * labels are opaque (the row lets the transcript show through), so a pinned
- * older label would show around a narrower newer one. A label is therefore
- * marked superseded, and hidden by the stylesheet, once the next day's label
+ * scrolled past stays pinned at the top with the current one. Two days
+ * that meet at the top would show their labels at once, one over the other. A
+ * label is therefore marked superseded, and hidden by the stylesheet, once the next day's label
  * reaches it: at most one label is visible at the top at a time, and it is
  * the day being read.
  */

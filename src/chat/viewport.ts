@@ -3,6 +3,7 @@ import { onUiModeChange } from "../shell/ui-mode";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { isPageZoomed, screenViewport } from "../shared/visual-viewport";
 import { EMERGENCY_READING } from "./work-budget";
+import { CHAT_TRANSCRIPT_MIN_HEIGHT, stampChatTight } from "./surface";
 
 /** A restored page reports its final metrics a moment after the transition. */
 const RESYNC_SETTLE_MS = 250;
@@ -60,6 +61,8 @@ export class ChatViewportController {
   /** What hiding the header gave the transcript, while it is hidden. */
   private typingRoomGained = 0;
   private lastInputMax: number | null = null;
+  /** The field's width in a short desktop panel, where the actions stand beside it. */
+  private lastTightWidth: number | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
   private readonly schedule = () => {
@@ -94,6 +97,8 @@ export class ChatViewportController {
     private readonly requestCorrection: () => void,
     /** The input's cap or line floor changed: re-fit a draft sized under the old one. */
     private readonly inputChanged: (change: { widthChanged: boolean }) => void = () => {},
+    /** The software keyboard went away; focus may well have stayed. */
+    private readonly keyboardClosed: () => void = () => {},
   ) {}
 
   start(): void {
@@ -161,7 +166,9 @@ export class ChatViewportController {
     const metrics = chatViewportMetrics(height, top, layoutHeight, tabBarBottomInset(), mediaDockHeight(), screen.keyboard);
     const root = document.documentElement;
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
+    const closed = this.keyboardVisible && !metrics.keyboardVisible;
     this.keyboardVisible = metrics.keyboardVisible;
+    if (closed) this.keyboardClosed();
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
@@ -171,13 +178,14 @@ export class ChatViewportController {
     const wideShort = touch && height <= 390
       && chatContentWidth(chatPaneWidth(root, screen.layoutWidth), typeof getComputedStyle === "function" ? getComputedStyle(this.surface) : null) >= 600;
     root.toggleAttribute("data-chat-wide-short", wideShort);
+    this.syncComposerRow(touch, wideShort, height, screen.layoutWidth);
     // While a request is being answered the keyboard covers the chrome rather
     // than removing it: the surface keeps its LAYOUT height, so the composer
     // and the pinned tracks slide down underneath the keyboard, still there
-    // and back the moment it is dismissed. No tab-bar inset is netted off —
-    // the bar is already hidden while a text control has focus.
+    // and back the moment it is dismissed. The tab bar's inset is netted off
+    // only where no keyboard covers the bar, as with a hardware keyboard.
     const answering = touch && root.hasAttribute("data-chat-answering");
-    const surfaceHeight = answering ? Math.max(0, layoutHeight - mediaDockHeight()) : metrics.height;
+    const surfaceHeight = answering ? Math.max(0, layoutHeight - metrics.tabInset - mediaDockHeight()) : metrics.height;
     // What the keyboard covers, so the transcript can reserve it: the part of
     // the surface that lies below the visible band. Independent of the pan,
     // because the surface's top tracks it.
@@ -187,6 +195,8 @@ export class ChatViewportController {
     const pannedOnly = touch && this.lastTop !== null && this.lastTop !== top
       && this.lastHeight === surfaceHeight && this.lastVisualHeight === height;
     if (touch) {
+      root.removeAttribute("data-chat-tight");
+      this.lastTightWidth = null;
       this.surface.style.removeProperty("--chat-panel-height");
       // Normally only transcript/dock bodies scroll: caret reveal must not pan
       // fixed chrome outside its hard band. The measured physical-minimum
@@ -213,6 +223,7 @@ export class ChatViewportController {
       // Desktop's available band is the panel, not a guessed rem fallback
       // or the window: other shell surfaces can consume part of that height.
       const panelHeight = `${this.surface.clientHeight}px`;
+      if (stampChatTight(this.surface)) this.refitPending = true;
       if (this.surface.style.getPropertyValue("--chat-panel-height") !== panelHeight) this.surface.style.setProperty("--chat-panel-height", panelHeight);
       // As in touch, only the transcript and dock bodies scroll. A pass that
       // runs before the shell adopts a keyboard's viewport measures the old
@@ -233,6 +244,11 @@ export class ChatViewportController {
       // when the input is next rendered.
       if (this.lastInputMax !== null) this.refitPending = true;
       const input = this.composer.querySelector("textarea");
+      // Beside the actions the field is as wide as they leave it: a draft
+      // rewraps with it. The height is autosize's own and never counts.
+      const width = root.hasAttribute("data-chat-tight") && input && typeof input.getBoundingClientRect === "function" ? input.getBoundingClientRect().width : null;
+      if (width !== this.lastTightWidth) this.refitPending = true;
+      this.lastTightWidth = width;
       if (this.refitPending && !(input && typeof input.getClientRects === "function" && input.getClientRects().length === 0)) {
         this.refitPending = false;
         this.inputChanged({ widthChanged: false });
@@ -248,7 +264,7 @@ export class ChatViewportController {
     }
     this.syncTypingRoom();
     const visible = document.visibilityState !== "hidden" && (touch
-      ? root.getAttribute("data-active-tab") === "chat" : root.getAttribute("data-chat-panel") === "open" || root.hasAttribute("data-notification-chat"));
+      ? root.getAttribute("data-active-tab") === "chat" : root.getAttribute("data-chat-panel") === "open");
     if (!visible) {
       // Corrections are idempotent requests, so one replay owes for all of them.
       this.correctionPending = true;
@@ -259,6 +275,26 @@ export class ChatViewportController {
     if (pannedOnly && root.hasAttribute("data-chat-editing") && !this.correctionPending) return;
     this.correctionPending = false;
     this.requestCorrection();
+  }
+
+  /**
+   * A low, wide screen (a folded iPhone Duo or a phone on its side) keeps the
+   * composer to one row until its field has focus (`data-chat-composer-row`),
+   * and the workspace's name in the picker's row (`data-chat-low`). A press on
+   * another control of the composer takes focus too, so it keeps the rows
+   * there are: a button must not move between press and release. A screen that
+   * has just become low, by a fold or a turn, is no press.
+   */
+  private syncComposerRow(touch: boolean, wideShort: boolean, height: number, layoutWidth: number): void {
+    const root = document.documentElement;
+    const low = touch && (this.keyboardVisible ? root.hasAttribute("data-chat-low")
+      : chatIsLow(height, chatContentWidth(chatPaneWidth(root, layoutWidth), typeof getComputedStyle === "function" ? getComputedStyle(this.surface) : null)));
+    const wasLow = root.hasAttribute("data-chat-low");
+    root.toggleAttribute("data-chat-low", low);
+    const active = document.activeElement;
+    const pressed = wasLow && !!active && active.id !== "chat-input" && this.composer.contains(active);
+    const resting = low && !root.hasAttribute("data-chat-input-focused") && (!pressed || root.hasAttribute("data-chat-composer-row"));
+    root.toggleAttribute("data-chat-composer-row", wideShort || resting);
   }
 
   /**
@@ -414,11 +450,13 @@ export class ChatViewportController {
     const composerCss = getComputedStyle(this.composer);
     // The composer without its input row; the room is what the band leaves that row.
     const rest = this.composer.getBoundingClientRect().height - Math.max(inputBox.height, beside) + px(composerCss.marginTop) + px(composerCss.marginBottom);
+    // With no keyboard up a draft stops growing while the transcript still reads.
+    const reading = this.keyboardVisible ? 0 : CHAT_TRANSCRIPT_MIN_HEIGHT - EMERGENCY_READING;
     // The fallback is decided with the short states' block padding in place
     // (touch CSS drops it under the fallback), so dropping it cannot undo it.
     const padBlock = typeof composerCss.getPropertyValue === "function" ? composerCss.getPropertyValue("--chat-composer-pad-block") : "";
     const decided = padBlock ? rest - px(composerCss.paddingTop) - px(composerCss.paddingBottom) + 2 * px(padBlock) : rest;
-    return { twoLines, oneLine: !chatInputTwoLinesFit(band, others + decided + Math.max(twoLines, beside)), oneLineHeight: line + chrome, room: band - others - rest, rest };
+    return { twoLines, oneLine: !chatInputTwoLinesFit(band, others + decided + Math.max(twoLines, beside)), oneLineHeight: line + chrome, room: band - others - rest - reading, rest };
   }
 
   /**
@@ -455,6 +493,11 @@ export function chatViewportMetrics(visualHeight: number, visualTop: number, lay
   const occluded = Math.max(0, layoutHeight - visualTop - visualHeight, keyboardVisible ? keyboard : 0);
   const tabInset = Math.max(0, tabBarInset - occluded);
   return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible };
+}
+
+/** Whether a screen without a keyboard is low and wide enough for the composer's one-row rest state. */
+export function chatIsLow(height: number, width: number): boolean {
+  return height <= 640 && width >= 600;
 }
 
 /** The transcript height below which, while typing, the conversation header gives up its room. */

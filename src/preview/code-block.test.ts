@@ -117,7 +117,7 @@ describe("attachCopyButtons", () => {
     });
   });
 
-  test("preserves the real trailing newline for unmarked blocks (source views, AsciiDoc fallback, raw HTML) by default", async () => {
+  test("preserves the real trailing newline for unmarked blocks (AsciiDoc fallback, raw HTML) by default, and leaves a whole file to the toolbar's Copy", async () => {
     const html = '<pre><code class="hljs">= Title\n\nBody\n</code></pre>'
       + renderCodeAsHtml("key: value\nport: 4321\n", "yaml")
       + renderMarkdownToHtml('<pre><code>raw html\n</code></pre>').html;
@@ -125,13 +125,14 @@ describe("attachCopyButtons", () => {
       attachLineNumbers(container);
       attachCopyButtons(container);
       const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("pre > .code-copy"));
-      expect(buttons).toHaveLength(3);
+      expect(buttons).toHaveLength(2);
+      expect(container.querySelector(".uatu-source-pre .code-copy")).toBeNull();
       const writes = buttons.map(button => {
         const promise = nextWrite();
         button.dispatchEvent(new window.Event("click", { bubbles: true, cancelable: true }));
         return promise;
       });
-      expect(await Promise.all(writes)).toEqual(["= Title\n\nBody\n", "key: value\nport: 4321\n", "raw html\n"]);
+      expect(await Promise.all(writes)).toEqual(["= Title\n\nBody\n", "raw html\n"]);
     });
   });
 });
