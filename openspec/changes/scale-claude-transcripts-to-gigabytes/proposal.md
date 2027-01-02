@@ -43,7 +43,7 @@ phase 1 lands first.
    over the index (turn positions and version chains), not a rebuild key.
 3. **A normalized item log.** A worker pass writes normalized items to an
    on-disk log; the main thread keeps compact tables (offsets, positions,
-   fingerprints, launcher/priced/turn indexes, under 50 MB at 4 GB) and pages
+   fingerprints, launcher/priced/turn indexes, about 100 bytes a row) and pages
    read from the log through a byte-bounded LRU.
 4. **A persistent cache and newest-first open.** Parsed transcript content
    is cached on disk under `$XDG_STATE_HOME/uatu`, size-capped, and validated
