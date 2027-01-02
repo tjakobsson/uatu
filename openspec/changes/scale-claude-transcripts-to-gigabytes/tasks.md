@@ -20,10 +20,10 @@
 
 ## 3. Normalized item log (phase 3)
 
-- [ ] 3.1 Worker pass writes normalized item versions to a log (building on the scan worker, #727)
-- [ ] 3.2 Main-thread compact tables; pages through a byte-bounded LRU
-- [ ] 3.3 `TranscriptIndexes` weighs indexes by heap held; 512 MiB per session (replaces D7 of `fast-claude-history-loading`)
-- [ ] 3.4 Tests: log bytes per page bounded; log pages equal `TranscriptNormalizer` at every turn boundary; LRU cap; opt-in check on a generated 1 GB file that measures the session process's peak RSS against the 512 MiB ceiling (heap alone misses off-heap buffers and pre-GC peaks)
+- [x] 3.1 The scan worker (#727) normalizes and encodes item versions, prompts and accounting; the main thread appends them to a row log whose newest bytes stay in memory
+- [x] 3.2 Main-thread compact tables; pages through a byte-bounded cache of decoded rows
+- [x] 3.3 `TranscriptIndexes` weighs indexes by memory held; 512 MiB per session (replaces D7 of `fast-claude-history-loading`)
+- [x] 3.4 Tests: log bytes per page bounded; views equal `TranscriptNormalizer` with the log on disk, without the worker and after the worker stopped; decoded-row cap; opt-in `--max-rss` check on a generated file that measures the process's peak RSS against the 512 MiB ceiling (heap alone misses off-heap buffers, the worker and pre-GC peaks)
 
 ## 4. Persistent cache and newest-first open (phase 4)
 
@@ -34,7 +34,8 @@
 ## 5. Named adapter facts (phase 5)
 
 - [ ] 5.1 Replace the `timeline: true` adapter reads with named facts from the index
-- [ ] 5.2 Tests: the adapter's Claude reads request no timeline
+- [ ] 5.2 Send launchers to the client compactly, so the newest page no longer grows with their number
+- [ ] 5.3 Tests: the adapter's Claude reads request no timeline
 
 ## 6. Follow-ups
 
@@ -103,3 +104,27 @@ means anything:
 
 After GC the heap is the same (1,090 and 1,094 MiB): phase 2 does not lower
 what a reading retains. Phase 3 does.
+
+Phase 3, measured on 2026-12-29 on the same machine with
+`--file <transcript> --max-rss 512`, three runs each. The machine
+was shared, so the times vary; peak RSS did not follow them:
+
+| Transcript | Peak RSS | Cold read | Longest stall, cold read | RSS after GC |
+| --- | --- | --- | --- | --- |
+| 1.01 GiB, synthetic seed, 324,800 rows | 198, 200, 202 MiB | 7.0, 6.0, 5.8 s | 165, 6, 2 ms | 164, 164, 165 MiB |
+| 3.02 GiB, real seed, 400,823 rows | 204, 207, 204 MiB | 10.8, 11.0, 10.9 s | 2, 2, 2 ms | 194, 196, 197 MiB |
+| 4.00 GiB, synthetic seed, 1,293,600 rows | 279, 285, 286 MiB | 28.6, 23.0, 22.0 s | 3,401, 23, 10 ms | 259, 264, 265 MiB |
+
+The 3.4 s stall is unexplained. In 19 more reads of that file, some with another
+process writing gigabytes and some with the file out of the page cache, the
+longest was 54 ms and a write to the row log took at most 13 ms. The machine's
+swap was nearly full, so memory pressure is a likely cause.
+
+Without the worker, the main-thread fallback peaked at 220–236, 225–243 and
+376–393 MiB on the same files, three runs each, with stalls of 21–51 ms.
+
+Before the tables moved to typed arrays, the same files peaked at 342–376,
+336–376 and 860 MiB (one run), and the fallback at 416–489 MiB on the first two.
+Peak RSS was also over the ceiling in about one run in ten on the 3 GiB file
+before the worker renewed the normalizer's maps (D3); 56 runs after that stayed
+at 345–391 MiB.

@@ -238,9 +238,11 @@ export type WorkerRecoverySource = { workerSource: WorkerSourceGuard; workerAsso
 export type ConversationHistoryFacts = {
   // Tool rows that launched a child conversation, in timeline order. A
   // subagent's spend lives on its launcher, and attribution needs every
-  // launcher of a child, not just the page's.
+  // launcher of a child, not just the page's. An older page may leave out
+  // the launchers of children none of its rows name.
   launchers: ConversationItem[];
   // Hidden usage carriers that carry a price, for the conversation's cost.
+  // Only the newest page needs them; an older one may leave them out.
   pricedCarriers: ConversationItem[];
   // Completed-compaction notices (`context-compacted`), in timeline order, so
   // the latest page can keep the meter from reaching back past a compaction
