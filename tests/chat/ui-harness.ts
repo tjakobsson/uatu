@@ -2,9 +2,10 @@
 // src/chat/ui.ts) or one of its feature modules against the shipped markup:
 // the page globals, the fake API and items, and the waits. Those tests install
 // page globals and listeners that outlive a test, so each file runs its suite in
-// a process of its own.
+// a process of its own. The globals stay installed until that process exits: a
+// render frame still pending after the last test needs them.
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import type { ChatApiClient } from "../../src/chat/client";
 import type { ConversationSnapshot, ReversibleHistoryResult } from "../../src/chat/types";
@@ -13,14 +14,12 @@ import type { ConversationSnapshot, ReversibleHistoryResult } from "../../src/ch
 export const TEST_LOGIN = { command: "test-agent login", hubManaged: false };
 
 export const html = await Bun.file(`${import.meta.dir}/../../src/index.html`).text();
-const savedGlobals = new Map<string, unknown>();
 export const CHILD_PROCESS_FLAG = "UATU_CHAT_UI_TEST_CHILD";
 
 /** Runs `suite` in a child process, as one test of the calling file. */
 export function isolatedChatSuite(path: string, suite: () => void): void {
   if (process.env[CHILD_PROCESS_FLAG] === "1") {
     suite();
-    restoreDomGlobalsAfterAll();
     return;
   }
   describe("chat feature in the page", () => {
@@ -33,12 +32,6 @@ export function isolatedChatSuite(path: string, suite: () => void): void {
       });
       expect(await child.exited).toBe(0);
     }, 60_000);
-  });
-}
-
-export function restoreDomGlobalsAfterAll(): void {
-  afterAll(() => {
-    for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
   });
 }
 
@@ -215,7 +208,6 @@ export function installDomGlobals(document: Document, window: Window): void {
     CSS: { escape: (value: string) => value.replaceAll('"', '\\"') },
   };
   for (const [key, value] of Object.entries(values)) {
-    if (!savedGlobals.has(key)) savedGlobals.set(key, Reflect.get(globalThis, key));
     Reflect.set(globalThis, key, value);
   }
   const elementPrototype = (browserGlobal.HTMLElement as { prototype: object }).prototype;
