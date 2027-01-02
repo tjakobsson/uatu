@@ -102,7 +102,14 @@ export type NormalizedProviderUpdate =
   | { kind: "inbox"; delta: InboxDelta };
 
 export type NormalizedSessionLifecycle = {
-  kind: "created" | "updated" | "deleted";
+  // Moves change workspace membership, not the lifetime of the session.
+  // A departure is only a withdrawal; an arrival needs a scoped record.
+  kind:
+    | "arrived"
+    | "created"
+    | "deleted"
+    | "departed"
+    | "updated";
   id: string;
   directory: string;
   title: string;

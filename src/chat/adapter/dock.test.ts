@@ -152,6 +152,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     receipt: (key, operation) => receipts.run(key, operation),
     admit,
     ownsOrdering: conversationId => lanes.has(conversationId) || stoppingTurns.has(conversationId),
+    assertAdmission: () => {},
     requireSession,
     projection,
     existingProjection: conversationId => store.get(conversationId),
@@ -231,6 +232,14 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   const fixture = {
     dock,
     projection,
+    existingProjection: (id: string) => store.get(id),
+    depart(id: string) {
+      dock.forget(id);
+      liveTurns.delete(id);
+      const current = store.get(id);
+      if (current) current.status = "idle";
+    },
+    liveTurn: (conversationId: string) => liveTurns.get(conversationId),
     /** Status for the conversation, reported through its projection to the Dock; `source` false for a derived one. */
     status(value: ConversationStatus, conversationId = "session", source = true) { projection(conversationId).statusUpdate(value, undefined, source); },
     setResolveAttachment(resolve: HarnessOptions["resolveAttachment"]) { resolveAttachment = resolve; },
@@ -796,6 +805,278 @@ describe("steering (opencode-v2-steering)", () => {
     const queued = async () => (await fixture.history("session")).queued ?? [];
     return { provider, fixture, inbox, steer, queue, queued };
   }
+  test("move recovery pauses an unchanged native inbox until Send now is confirmed", async () => {
+    const { fixture, provider, steer, queued } = steering();
+    try {
+      fixture.status("running");
+      const { messageId } = await steer("original", "pending");
+      fixture.status("interrupted");
+      fixture.depart("session");
+      fixture.dock.arrived("session");
+      expect(await queued()).toMatchObject([{ id: messageId, paused: true }]);
+      await fixture.sendNow("session", messageId, "resume");
+      expect(provider.interruptOptions).toEqual([{ resume: true }]);
+      expect((await queued())[0]).not.toHaveProperty("paused");
+      expect(provider.prompts).toHaveLength(1);
+    } finally { await fixture.dispose(); }
+  });
+
+  test("move recovery publishes a confirmed resume even when a running steer returns idle without a list read", async () => {
+    const { fixture, steer } = steering();
+    try {
+      fixture.status("running");
+      const { messageId } = await steer("original", "pending");
+      fixture.depart("session");
+      fixture.dock.arrived("session");
+      const { snapshot, events } = await fixture.subscribe("session");
+      expect(snapshot.queued).toMatchObject([{ paused: true }]);
+      await fixture.sendNow("session", messageId, "resume");
+      expect(fixture.projection("session").replay.latestCursor()).not.toEqual(snapshot.cursor);
+      expect((await events[Symbol.asyncIterator]().next()).value).toMatchObject({ change: { kind: "resumed", messageId } });
+      events.cancel();
+    } finally { await fixture.dispose(); }
+  });
+
+  test("move recovery does not open a projection for a retired held admission", async () => {
+    const { fixture, provider, queue } = steering();
+    const entered = Promise.withResolvers<string>(), reply = Promise.withResolvers<{ messageId: string }>();
+    try {
+      fixture.status("running");
+      const held = await queue("held", "once");
+      provider.prompt = async (_, input) => { entered.resolve(input.id); return reply.promise; };
+      const sending = fixture.sendNow("session", held.messageId, "now");
+      const messageId = await entered.promise;
+      fixture.depart("session");
+      for (let i = 0; i < 70; i++) fixture.projection(`other-${i}`);
+      fixture.dock.arrived("session");
+      reply.resolve({ messageId });
+      await sending;
+      expect(fixture.existingProjection("session")).toBeUndefined();
+      expect(fixture.dock.queued("session")).toEqual([]);
+    } finally { await fixture.dispose(); }
+  });
+
+  for (const timing of ["timely", "timeout first", "removal first"] as const)
+    for (const outcome of ["accepted", "unknown", "refused"] as const)
+      test(`move recovery publishes ${outcome} held steer to the returning subscriber (${timing})`, async () => {
+        const { fixture, provider, queue } = steering({ steerAdmissionTimeoutMs: 10 });
+        const entered = Promise.withResolvers<string>(), reply = Promise.withResolvers<{ messageId: string }>();
+        jest.useFakeTimers();
+        try {
+          fixture.status("running");
+          const held = await queue("held", "once");
+          fixture.status("interrupted");
+          provider.prompt = async (sessionId, input) => {
+            provider.prompts.push({ sessionId, ...input });
+            entered.resolve(input.id);
+            return reply.promise;
+          };
+          const send = () => timing === "timely" ? fixture.sendNow("session", held.messageId, "now")
+            : fixture.changeDelivery("session", held.messageId, "switch", "steer");
+          const result = send().catch((error: unknown) => error);
+          const messageId = await entered.promise;
+          if (timing === "timeout first") jest.advanceTimersByTime(10);
+          if (timing === "timeout first") expect(await result).toBeInstanceOf(OperationOutcomeUnknownError);
+          fixture.depart("session");
+          const old = fixture.projection("session").replay;
+          const cursor = old.latestCursor();
+          for (let i = 0; i < 70; i++) fixture.projection(`other-${i}`);
+          fixture.dock.arrived("session");
+          expect(fixture.existingProjection("session")).toBeUndefined();
+          const { snapshot, events } = await fixture.subscribe("session");
+          expect(snapshot.queued).toMatchObject([{ id: held.messageId, paused: true, unconfirmed: true }]);
+          const current = fixture.projection("session");
+          expect(current.replay).not.toBe(old);
+          if (timing === "removal first") {
+            jest.advanceTimersByTime(10);
+            expect(await result).toBeInstanceOf(OperationOutcomeUnknownError);
+          }
+          if (outcome === "accepted") reply.resolve({ messageId });
+          else reply.reject(outcome === "unknown" ? new OperationOutcomeUnknownError() : new Error("refused"));
+          const answer = await result;
+          const change = await events[Symbol.asyncIterator]().next();
+          const entries = fixture.dock.queued("session");
+          if (outcome === "accepted") expect(entries).toEqual([]);
+          if (outcome === "unknown") expect(entries).toMatchObject([{ admissionUncertaintyId: expect.any(String) }]);
+          if (outcome === "refused") {
+            expect(entries).toMatchObject([{ id: held.messageId, paused: true }]);
+            expect(entries[0]).not.toHaveProperty("unconfirmed");
+          }
+          expect(current.replay.latestCursor()).not.toEqual(snapshot.cursor);
+          expect(change.value).toMatchObject({ type: "conversation.queue", queued: entries });
+          events.cancel();
+          expect(old.latestCursor()).toEqual(cursor);
+          expect(current.status).toBe("idle");
+          if (timing !== "timely" || outcome !== "refused") expect(await send().catch((error: unknown) => error)).toEqual(answer);
+          expect(provider.prompts).toHaveLength(1);
+        } finally { jest.useRealTimers(); await fixture.dispose(); }
+      });
+
+  test("move recovery permits local discard of a timed-out direct steer once transport ends unknown", async () => {
+    const { fixture, provider, steer } = steering({ steerAdmissionTimeoutMs: 10 });
+    const entered = Promise.withResolvers<void>(), reply = Promise.withResolvers<{ messageId: string }>();
+    jest.useFakeTimers();
+    try {
+      fixture.status("running");
+      provider.prompt = async () => { entered.resolve(); return reply.promise; };
+      const result = steer("direct", "once");
+      await entered.promise;
+      jest.advanceTimersByTime(10);
+      await expect(result).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      fixture.depart("session");
+      const replay = fixture.projection("session").replay;
+      const cursor = replay.latestCursor();
+      jest.useRealTimers();
+      reply.reject(new OperationOutcomeUnknownError());
+      await waitUntil(() => !!pendingSteers(fixture)[0]?.admissionUncertaintyId);
+      expect(replay.latestCursor()).toEqual(cursor);
+      fixture.dock.arrived("session");
+      const entry = pendingSteers(fixture)[0]!;
+      expect(entry.admissionUncertaintyId).toEqual(expect.any(String));
+      await fixture.discardUnconfirmedSteer("session", entry.id, "discard", entry.admissionUncertaintyId!);
+      expect(pendingSteers(fixture)).toEqual([]);
+    } finally { jest.useRealTimers(); await fixture.dispose(); }
+  });
+
+  for (const timing of ["unknown while away", "timeout while away", "return before timeout"] as const)
+    test(`move recovery keeps direct input read-only until transport settles (${timing})`, async () => {
+      const attachment = { id: "image", name: "original.png", mimeType: "image/png" };
+      const { fixture, provider, queued } = steering({ steerAdmissionTimeoutMs: 10, resolveAttachment: async () => ({ ...attachment, absolutePath: "/fixture/original.png" }) });
+      const entered = Promise.withResolvers<string>(), reply = Promise.withResolvers<{ messageId: string }>();
+      jest.useFakeTimers();
+      try {
+        fixture.status("running");
+        provider.prompt = async (sessionId, input) => {
+          provider.prompts.push({ sessionId, ...input });
+          entered.resolve(input.id);
+          return reply.promise;
+        };
+        const send = () => fixture.prompt("session", "original", "keep me", undefined, undefined, undefined, [attachment], "steer");
+        const result = send().catch((error: unknown) => error);
+        const id = await entered.promise;
+        fixture.depart("session");
+        const replay = fixture.projection("session").replay;
+        const cursor = replay.latestCursor();
+        if (timing === "unknown while away") reply.reject(new OperationOutcomeUnknownError());
+        if (timing === "timeout while away") jest.advanceTimersByTime(10);
+        if (timing !== "return before timeout") expect(await result).toBeInstanceOf(OperationOutcomeUnknownError);
+        expect(pendingSteers(fixture)).toEqual([]);
+        expect(replay.latestCursor()).toEqual(cursor);
+        fixture.dock.arrived("session");
+        if (timing === "return before timeout") {
+          jest.advanceTimersByTime(10);
+          expect(await result).toBeInstanceOf(OperationOutcomeUnknownError);
+        }
+        const entries = await queued();
+        expect(entries).toMatchObject([{ id, submissionId: id, requestId: "original", text: "keep me", attachments: [attachment], paused: true, unconfirmed: true }]);
+        if (timing !== "unknown while away") {
+          expect(entries[0]).not.toHaveProperty("admissionUncertaintyId");
+          const { events } = await fixture.subscribe("session");
+          reply.reject(new OperationOutcomeUnknownError());
+          expect((await events[Symbol.asyncIterator]().next()).value).toMatchObject({ type: "conversation.queue", queued: [{ admissionUncertaintyId: expect.any(String) }] });
+          events.cancel();
+        }
+        const token = pendingSteers(fixture)[0]!.admissionUncertaintyId!;
+        expect(token).toEqual(expect.any(String));
+        await fixture.discardUnconfirmedSteer("session", id, "discard", token);
+        fixture.depart("session");
+        fixture.dock.arrived("session");
+        expect(await queued()).toEqual([]);
+        await expect(send()).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+        expect(provider.prompts).toHaveLength(1);
+        expect(fixture.liveTurn("session")).toBeUndefined();
+      } finally { jest.useRealTimers(); await fixture.dispose(); }
+    });
+
+  for (const evidence of ["pending", "history"] as const)
+    for (const timing of ["before reply", "after unknown", "after acceptance"] as const)
+      test(`move recovery correlates direct native ${evidence} ${timing}`, async () => {
+        const { fixture, provider, steer } = steering();
+        const entered = Promise.withResolvers<string>(), reply = Promise.withResolvers<{ messageId: string }>();
+        try {
+          fixture.status("running");
+          provider.prompt = async (_, input) => { entered.resolve(input.id); return reply.promise; };
+          const result = steer("original", "once").catch((error: unknown) => error);
+          const id = await entered.promise;
+          fixture.depart("session");
+          if (timing === "after acceptance") reply.resolve({ messageId: id });
+          if (timing === "after unknown") reply.reject(new OperationOutcomeUnknownError());
+          if (timing !== "before reply") await result;
+          fixture.dock.arrived("session");
+          if (evidence === "pending") provider.pendingInbox = [{ id, text: "once", delivery: "steer", at: 1 }];
+          else provider.listMessages = async () => ({ items: [{ id: `message:${id}`, type: "user_message", text: "once", createdAt: 1 }], accounting: [] });
+          const { events } = await fixture.subscribe("session");
+          const snapshot = await fixture.history("session");
+          if (timing === "before reply") {
+            reply.reject(new OperationOutcomeUnknownError());
+            expect(await result).toBeInstanceOf(OperationOutcomeUnknownError);
+          }
+          if (evidence === "pending") {
+            expect(snapshot.queued).toMatchObject([{ id, submissionId: id, requestId: "original" }]);
+            expect(snapshot.queued![0]).not.toHaveProperty("unconfirmed");
+            expect((await events[Symbol.asyncIterator]().next()).value).toMatchObject({ type: "conversation.queue", queued: snapshot.queued });
+          } else {
+            expect(snapshot.items).toMatchObject([{ id: `message:${id}`, requestId: "original" }]);
+            expect(snapshot.queued).toEqual([]);
+          }
+          events.cancel();
+          expect(pendingSteers(fixture)).toEqual(snapshot.queued ?? []);
+          expect(fixture.liveTurn("session")).toBeUndefined();
+        } finally { await fixture.dispose(); }
+      });
+
+  test("move recovery keeps native pending evidence read across late acceptance", async () => {
+    const { fixture, provider, steer } = steering();
+    const entered = Promise.withResolvers<string>(), reply = Promise.withResolvers<{ messageId: string }>();
+    const reading = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    try {
+      fixture.status("running");
+      provider.prompt = async (_, input) => { entered.resolve(input.id); return reply.promise; };
+      const sending = steer("original", "once");
+      const id = await entered.promise;
+      fixture.depart("session");
+      fixture.dock.arrived("session");
+      provider.listPendingInbox = async () => {
+        reading.resolve();
+        await finish.promise;
+        return [{ id, text: "once", delivery: "steer", at: 1 }];
+      };
+      const snapshot = fixture.history("session");
+      await reading.promise;
+      reply.resolve({ messageId: id });
+      await sending;
+      finish.resolve();
+      expect((await snapshot).queued).toMatchObject([{ id, requestId: "original", paused: true }]);
+      expect(fixture.liveTurn("session")).toBeUndefined();
+    } finally { finish.resolve(); await fixture.dispose(); }
+  });
+
+  for (const status of ["completed", "idle", "interrupted", "derived", "completed after Stop"] as const)
+    test(`move recovery after a new submission sees ${status} before acknowledgement`, async () => {
+      const { fixture, provider, queue, steer } = steering();
+      try {
+        fixture.status("running");
+        await queue("held", "waiting");
+        if (status === "completed after Stop") await fixture.abort("session", "stop");
+        fixture.status("interrupted");
+        fixture.depart("session");
+        fixture.dock.arrived("session");
+        const prompt = provider.prompt.bind(provider);
+        provider.prompt = async (id, input) => {
+          const answer = await prompt(id, input);
+          if (input.delivery === "steer") {
+            if (status === "derived") fixture.projection(id).statusUpdate("idle", undefined, false);
+            else fixture.status(status === "completed after Stop" ? "completed" : status);
+          }
+          return answer;
+        };
+        await steer("new", "wake");
+        await fixture.admissionsApplied();
+        const drain = status === "completed" || status === "idle" || status === "completed after Stop";
+        expect(provider.prompts.map(entry => entry.text)).toEqual(drain ? ["wake", "waiting"] : ["wake"]);
+      } finally { await fixture.dispose(); }
+    });
+
   test("settlement retention is bounded without erasing dormant dock ownership on projection eviction", async () => {
     const { fixture, provider, queue, steer } = steering();
     try {
@@ -2926,6 +3207,52 @@ describe("steering (opencode-v2-steering)", () => {
     } finally { await fixture.dispose(); await pump; }
   });
 
+  for (const stage of ["lookup", "sending", "newer turn"] as const) test(`capacity eviction only rolls back the optimistic wake through the activity hook (${stage})`, async () => {
+    const provider = new FakeProvider();
+    provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "steering"] };
+    const others = Array.from({ length: 64 }, (_, i) => `other-${i}`);
+    provider.sessions = ["session", ...others].map(id => fixtureSession(id));
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let locating = false;
+    const fixture = harness(provider, { locating: async () => {
+      if (stage === "lookup" && !locating) { locating = true; await blocked; }
+    } });
+    const concurrent: Promise<unknown>[] = [];
+    try {
+      fixture.status("running");
+      const held = await fixture.prompt("session", "held", "do not drain on rollback", undefined, undefined, undefined, undefined, "queue");
+      fixture.status("interrupted");
+      // Reopening an evicted, inactive projection starts at idle.
+      for (const id of others) fixture.status("running", id);
+      expect(fixture.projection("session").status).toBe("idle");
+      provider.prompt = async (sessionId, input) => {
+        provider.prompts.push({ sessionId, ...input });
+        await blocked;
+        if (sessionId === "session") throw new Error("refused wake");
+        return { messageId: input.id };
+      };
+      const waking = fixture.prompt("session", "wake", "try waking", undefined, undefined, undefined, undefined, "steer").catch((error: unknown) => error);
+      const dispatched = stage === "lookup" ? 0 : 1;
+      const newerTurn = stage === "newer turn";
+      await waitUntil(() => locating || provider.prompts.length === 1);
+      expect(fixture.liveTurn("session")).toBe(dispatched ? "sending" : undefined);
+      if (newerTurn) fixture.status("running");
+      for (const id of others) concurrent.push(fixture.prompt(id, "busy", "another steer", undefined, undefined, undefined, undefined, "steer"));
+      await waitUntil(() => provider.prompts.length === 64 + dispatched);
+      expect(fixture.dock.retained().admissions).toBe(64);
+      release();
+      if (dispatched) expect(await waking).toEqual(new Error("refused wake"));
+      else expect(await waking).toBeInstanceOf(ChatQueueFullError);
+      await fixture.admissionsApplied();
+      expect(fixture.liveTurn("session")).toBe(newerTurn ? "running" : undefined);
+      expect(fixture.projection("session").status).toBe(newerTurn ? "running" : "idle");
+      expect(provider.prompts.filter(prompt => prompt.sessionId === "session")).toHaveLength(dispatched);
+      expect(fixture.dock.queued("session")).toMatchObject([{ id: held.messageId }]);
+      expect(fixture.dock.retained().admissions).toBe(0);
+    } finally { release(); await Promise.all(concurrent); await fixture.dispose(); }
+  });
+
   test("unanswered admission fences are bounded and evicted requests cannot apply late acknowledgement", async () => {
     const { fixture, provider, steer, inbox } = steering({ steerAdmissionTimeoutMs: 1 });
     const pump = fixture.startEventPump();
@@ -3717,6 +4044,89 @@ describe("design decisions (opencode-v2-steering, add-antigravity-chat D9)", () 
       expect(provider.prompts).toHaveLength(1);
       expect(provider.cancelledInbox).toEqual([]);
       expect(provider.interrupts).toEqual([]);
+    } finally { await fixture.dispose(); }
+  });
+
+  for (const lookup of ["resolved", "rejected"] as const)
+  for (const route of ["prompt", "switch", "send-now"] as const) test(`removal during attachment lookup prevents native steer dispatch (${route}, ${lookup})`, async () => {
+    const provider = new FakeProvider();
+    provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "steering", "send-now"] };
+    provider.sessions = [fixtureSession("session")];
+    const entered = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+    const fixture = harness(provider, { locating: () => { entered.resolve(); return gate.promise; } });
+    try {
+      fixture.status("running");
+      const held = route === "prompt" ? undefined : await fixture.prompt("session", "held", "keep me", undefined, undefined, undefined, undefined, "queue");
+      const before = fixture.dock.queued("session");
+      const admission = !held ? fixture.prompt("session", "direct", "new", undefined, undefined, undefined, undefined, "steer")
+        : route === "switch" ? fixture.changeDelivery("session", held.messageId, "convert", "steer")
+        : fixture.sendNow("session", held.messageId, "now");
+      await entered.promise;
+      fixture.dock.forget("session");
+      if (lookup === "resolved") gate.resolve();
+      else gate.reject(new UnknownAttachmentError());
+      const answer = await admission.catch((error: unknown) => error);
+      expect(provider.prompts).toEqual([]);
+      expect(answer).toBeInstanceOf(ConversationNotFoundError);
+      expect(fixture.dock.queued("session")).toEqual(before.map(entry => ({ ...entry, paused: true })));
+      expect(fixture.dock.retained().admissions).toBe(0);
+    } finally { await fixture.dispose(); }
+  });
+
+  test("a held attachment survives departure, but neither an old drain nor a returning turn can send it", async () => {
+    const { provider, fixture, send } = agent(["steering"]);
+    const attachment = { id: "image", name: "original.png", mimeType: "image/png" };
+    fixture.setResolveAttachment(async () => ({ ...attachment, absolutePath: "/fixture/original.png" }));
+    try {
+      fixture.status("running");
+      const hold = () => fixture.prompt("session", "original", "keep me", undefined, undefined, undefined, [attachment], "queue");
+      const held = await hold();
+      fixture.status("idle"); // Queue a drain, then remove before its lane runs.
+      fixture.dock.forget("session");
+      await fixture.admissionsApplied();
+      expect(provider.prompts).toEqual([]);
+      fixture.status("running");
+      fixture.status("completed");
+      await fixture.admissionsApplied();
+      expect(await hold()).toEqual(held);
+      expect(provider.prompts).toEqual([]);
+      expect(fixture.dock.queued("session")).toMatchObject([{ id: held.messageId, requestId: "original", attachments: [attachment], paused: true }]);
+      await send("new", "resume", "queue");
+      await fixture.admissionsApplied();
+      expect(provider.prompts).toMatchObject([{ id: held.messageId, text: "keep me", attachments: [{ ...attachment, absolutePath: "/fixture/original.png" }] }]);
+      expect(fixture.dock.queued("session")).toMatchObject([{ text: "resume" }]);
+    } finally { await fixture.dispose(); }
+  });
+
+  for (const outcome of ["accepted", "unknown"] as const) test(`a late native steer answer after removal preserves its receipt without reviving activity (${outcome})`, async () => {
+    const { provider, fixture, send } = agent(["steering"]);
+    try {
+      fixture.status("running");
+      await send("held", "stay held", "queue");
+      fixture.status("interrupted");
+      let release!: () => void;
+      provider.prompt = async (sessionId, input) => {
+        provider.prompts.push({ sessionId, ...input });
+        await new Promise<void>(resolve => { release = resolve; });
+        if (outcome === "unknown") throw new OperationOutcomeUnknownError();
+        return { messageId: input.id };
+      };
+      const steer = () => send("late", "wake", "steer");
+      const admission = steer();
+      await waitUntil(() => release !== undefined);
+      fixture.dock.forget("session");
+      release();
+      if (outcome === "accepted") {
+        const accepted = await admission;
+        expect(await steer()).toEqual(accepted);
+      } else {
+        await expect(admission).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+        await expect(steer()).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      }
+      expect(provider.prompts).toHaveLength(1);
+      expect(fixture.projection("session").status).toBe("interrupted");
+      expect(fixture.dock.retained()).toMatchObject({ admissions: 0, settlements: 0 });
+      expect(pendingSteers(fixture)).toEqual([]);
     } finally { await fixture.dispose(); }
   });
 

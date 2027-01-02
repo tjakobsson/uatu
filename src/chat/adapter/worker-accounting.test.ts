@@ -20,6 +20,23 @@ function sumInput(item: ConversationItem | undefined): number | undefined {
   return item?.type === "tool" ? item.usage?.input : undefined;
 }
 
+test("a lookup overtaken by a child move cannot restore its cached parent", async () => {
+  const provider = new FakeProvider();
+  const { accounting } = harness(provider);
+  const child = { ...fixtureSession("child"), parentId: "old" };
+  const captured = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  provider.getSession = async () => { captured.resolve(); await release.promise; return child; };
+  const read = accounting.parentOf(child.id);
+  await captured.promise;
+  accounting.forgetParent(child.id);
+  release.resolve();
+  expect(await read).toBeNull();
+  expect(accounting.knownParent(child.id)).toBeUndefined();
+  provider.getSession = async () => ({ ...child, parentId: "new" });
+  expect(await accounting.isChildOf(child.id, "old")).toBe(false);
+  expect(await accounting.isChildOf(child.id, "new")).toBe(true);
+});
+
 // The module against a fake coordinator: real projections carrying the
 // module's hook, an LRU store whose eviction makes the module forget, the
 // pump's accounting steps behind a real coalescer, and a legacy history read's

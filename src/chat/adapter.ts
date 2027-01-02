@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { compactWorkerEvidence, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
 import type { AgentNotificationEvent } from "./notifications";
 
-import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
@@ -11,6 +10,11 @@ import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatPr
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { AdmissionLanes } from "./adapter/admission-lanes";
+import {
+  type InventorySessionMetadata,
+  SessionInventory,
+} from "./adapter/session-inventory";
 import { Interactions } from "./adapter/interactions";
 import { ReversibleHistory } from "./adapter/reversible-history";
 import { Dock, type PromptAcceptance } from "./adapter/dock";
@@ -40,14 +44,6 @@ import type {
   ReversibleHistoryResult,
   AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange, ChatLoginState } from "./types";
 import { ConversationNotFoundError, isSessionInWorkspace } from "./workspace";
-
-const INVENTORY_SESSION_LIMIT = 2_048;
-type InventorySessionMetadata = {
-  inWorkspace: boolean;
-  parentId: string | null;
-  title: string;
-  deleted: boolean;
-};
 
 // Whole transcript/inbox/stream handoff, below the browser's ordinary 30s GET
 // budget. Independent of the shorter mutation and worker-recovery deadlines.
@@ -123,12 +119,8 @@ export class ChatAdapter {
   private readonly projections: ConversationProjectionStore;
   private readonly replayClock = { next: 0 };
   private readonly receipts: IdempotencyReceipts;
-  private readonly inventorySessions = new Map<string, InventorySessionMetadata>();
-  // Ids this adapter has listed as visible conversations. A list fetch does
-  // not acknowledge lifecycle metadata (see inventorySessions), but it does
-  // establish what a later sparse deletion can have removed.
-  private readonly listedSessions = new Map<string, true>();
   private readonly inventory = new ConversationInventoryBroadcaster();
+  private readonly sessions = new SessionInventory(() => this.inventory.invalidate());
   private catalogSequence = 0;
 
   catalogRevision(): string | undefined {
@@ -153,7 +145,7 @@ export class ChatAdapter {
   // projection is warm; every miss recovers through the provider seam.
   private readonly configurations = new Map<string, ConversationConfiguration>();
   private readonly configurationReads = new Map<string, Promise<ConversationConfiguration>>();
-  private readonly promptAdmissions = new Map<string, Promise<void>>();
+  private readonly promptAdmissions: AdmissionLanes;
   private readonly reversibleHistory: ReversibleHistory;
   private readonly interactions: Interactions;
   private readonly background: BackgroundRecovery;
@@ -183,6 +175,7 @@ export class ChatAdapter {
     this.projections.attach({ create: id => this.createProjection(id), evicted: id => this.forgetProjection(id) });
     this.coalesceWindowMs = options.coalesceWindowMs;
     this.taskScheduler = options.taskScheduler;
+    this.promptAdmissions = new AdmissionLanes(this.taskScheduler, () => this.dock.trimSettlements());
     this.metrics = options.metrics;
     this.id = options.id ?? randomUUID;
     const historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
@@ -220,7 +213,7 @@ export class ChatAdapter {
       automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs ?? 15_000,
       interactions: this.interactions,
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       requireSession: conversationId => this.requireSession(conversationId),
       isInWorkspace: session => this.isInWorkspace(session),
       revertInFlight: conversationId => this.reversibleHistory.revertInFlight(conversationId),
@@ -235,8 +228,9 @@ export class ChatAdapter {
       steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs,
       id: () => this.id(),
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       ownsOrdering: conversationId => this.promptAdmissions.has(conversationId) || this.stoppingTurns.has(conversationId),
+      assertAdmission: conversationId => this.promptAdmissions.assertCurrent(conversationId),
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
       existingProjection: conversationId => this.projections.get(conversationId),
@@ -259,7 +253,7 @@ export class ChatAdapter {
       resolveAttachment: this.resolveAttachment,
       taskScheduler: this.taskScheduler,
       receipt: (key, operation) => this.receipts.run(key, operation),
-      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      admit: (conversationId, operation) => this.promptAdmissions.admit(conversationId, operation),
       requireSession: conversationId => this.requireSession(conversationId),
       projection: conversationId => this.projection(conversationId),
       turnActive: conversationId => this.turnActive(conversationId, this.projection(conversationId)),
@@ -297,11 +291,16 @@ export class ChatAdapter {
   }
 
   async listConversations(): Promise<ConversationSummary[]> {
+    // The first list may still be on the wire when a session leaves. It
+    // isn't in the picker's bounded records yet, so filter the read itself.
+    const started = this.interactions.tick();
+    const departed = (id: string) => this.interactions.departedSince(id, started);
     const sessions = await this.provider.listSessions();
     const accepted: ConversationSummary[] = [];
     for (let session of sessions) {
+      if (departed(session.id)) continue;
       const metadata = await this.classifyInventorySession(session);
-      if (!metadata.inWorkspace) continue;
+      if (!metadata.inWorkspace || departed(session.id)) continue;
       // Subagent children stay out of the picker: they are reached from the
       // parent's subagent rows, and listing them as peers buries the real
       // conversations under machine-titled entries.
@@ -310,7 +309,7 @@ export class ChatAdapter {
         try {
           let page = await this.provider.listMessages(session.id, { limit: 100, timeline: true, intent: "background" });
           let items = [...(page.timeline ?? page.items)];
-          while (!page.timeline && page.nextCursor) {
+          while (!page.timeline && page.nextCursor && !departed(session.id)) {
             page = await this.provider.listMessages(session.id, { cursor: page.nextCursor, limit: 100, intent: "background" });
             if (page.timeline) items = [...page.timeline];
             else items.push(...page.items);
@@ -319,21 +318,25 @@ export class ChatAdapter {
             // A wakeup's prompt was the agent's, not a title the user gave.
             .filter(item => item.type === "user_message" && item.origin === undefined && item.text.trim())
             .sort((left, right) => left.createdAt - right.createdAt)[0];
-          if (firstUserMessage?.type === "user_message") {
+          if (firstUserMessage?.type === "user_message" && !departed(session.id)) {
             const renamed = await this.provider.renameSession(session.id, deriveConversationTitle(firstUserMessage.text));
+            if (departed(session.id)) continue;
             const renamedMetadata = await this.classifyInventorySession(renamed);
+            if (departed(session.id)) continue;
             if (!renamedMetadata.inWorkspace) throw new ConversationNotFoundError();
-            this.rememberInventorySession(renamed.id, renamedMetadata, true);
+            this.sessions.observe(renamed.id, renamedMetadata);
             session = renamed;
           }
         } catch {
           // A title repair must not make an otherwise usable conversation disappear.
         }
       }
-      boundedSet(this.listedSessions, session.id, true, INVENTORY_SESSION_LIMIT);
       accepted.push(this.summary(session));
     }
-    return accepted.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
+    this.interactions.assertDepartureCoverage(started);
+    const current = accepted.filter(session => !departed(session.id));
+    for (const session of current) this.sessions.shown(session.id);
+    return current.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
   }
 
   models(): Promise<ChatModel[]> {
@@ -374,7 +377,7 @@ export class ChatAdapter {
     const configuration = this.newConversationDefaults ?? await this.provider.newConversationConfiguration();
     const created = await this.provider.createSession(this.id(), configuration);
     const session = await this.requireSession(created.id);
-    this.rememberInventorySession(session.id, await this.classifyInventorySession(session), true);
+    this.sessions.observe(session.id, await this.classifyInventorySession(session));
     const projection = this.projection(session.id);
     this.configurations.set(session.id, configuration);
     const reversibleHistory = await this.reversibleHistory.read(session.id);
@@ -465,6 +468,8 @@ export class ChatAdapter {
   // nothing else would ever settle its adapter-level records. If it returns,
   // its activity is re-derived from new events.
   private forgetActivity(conversationId: string): void {
+    this.promptAdmissions.retire(conversationId);
+    this.eventCoalescer?.discardPendingMirrors(conversationId);
     this.background.forgetConversation(conversationId);
     this.dock.forget(conversationId);
     this.interactions.forgetConversation(conversationId);
@@ -558,7 +563,9 @@ export class ChatAdapter {
       // Validated at admission whether the message dispatches or holds, so an
       // unknown reference is refused while the submitting client still has
       // the draft to restore.
-      const attachmentRefs = await this.validateAttachments(attachments);
+      let attachmentRefs: MessageAttachment[];
+      try { attachmentRefs = await this.validateAttachments(attachments); }
+      finally { this.promptAdmissions.assertCurrent(conversationId); }
       const reversible = await this.reversibleHistory.read(conversationId);
       return { session, projection, text, model, mode, variant, variantModel, configuration: currentConfiguration, attachments: attachmentRefs, replacement: reversible?.staged === true, delivery };
     });
@@ -676,6 +683,7 @@ export class ChatAdapter {
       const page = await this.provider.listMessages(conversationId, { limit: 1, intent: "background" });
       renameToFirstPrompt = page.items.length === 0;
     }
+    this.promptAdmissions.assertCurrent(conversationId);
     let conversation: ConversationSummary | undefined;
     projection.statusUpdate("sending");
     const woke = this.dock.dispatching(conversationId);
@@ -693,10 +701,15 @@ export class ChatAdapter {
       // Stored bytes are located at dispatch, not carried by the held entry:
       // the queue holds references, and a reference that stopped resolving
       // while held fails the delivery like any provider refusal.
-      const providerAttachments = await this.locateAttachments(input.attachments);
+      let providerAttachments: ProviderAttachment[];
+      try { providerAttachments = await this.locateAttachments(input.attachments); }
+      finally { this.promptAdmissions.assertCurrent(conversationId); }
       const accepted: { messageId: string; text?: string; operation?: "reload" } = slash
         ? await this.provider.command(conversationId, { id: input.messageId, name: slash.name, arguments: slash.arguments, listed: slash.command, model: input.model, mode, variant })
         : await this.provider.prompt(conversationId, { id: input.messageId, text, delivery: "queue", ...(providerAttachments.length ? { attachments: providerAttachments } : {}), model: input.model, mode, variant });
+      // Preserve the receipt but don't wake a queue in a workspace the
+      // conversation left while the provider was accepting this message.
+      if (this.promptAdmissions.retired(conversationId)) return { messageId: accepted.messageId, configuration: {} };
       // A dispatch wakes the agent, which takes its pending steers with it.
       woke();
       // "sending" ends at acceptance, BEFORE the rename side-work below —
@@ -722,7 +735,7 @@ export class ChatAdapter {
             session = await this.provider.renameSession!(conversationId, deriveConversationTitle(text));
             const metadata = await this.classifyInventorySession(session);
             if (!metadata.inWorkspace) throw new ConversationNotFoundError();
-            this.rememberInventorySession(session.id, metadata, true);
+            this.sessions.observe(session.id, metadata);
             conversation = this.summary(session, projection.status);
             projection.conversationUpdate(conversation);
           }
@@ -776,22 +789,6 @@ export class ChatAdapter {
     return isLiveConversationStatus(projection.status) || this.liveTurns.has(conversationId);
   }
 
-  // OpenCode applies prompts to one conversation in admission order. Keep the
-  // matching cache commit in that same order even if provider requests settle
-  // out of order; a failed admission must not block the next request. Each
-  // admission is a named scheduler task, like the other detached work.
-  private enqueuePromptAdmission<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.promptAdmissions.get(conversationId) ?? Promise.resolve();
-    const next = this.runTask(`prompt.admission:${conversationId}`, () => previous.then(operation, operation));
-    const tail = next.then(() => undefined, () => undefined);
-    this.promptAdmissions.set(conversationId, tail);
-    void tail.then(() => {
-      if (this.promptAdmissions.get(conversationId) === tail) this.promptAdmissions.delete(conversationId);
-      this.dock.trimSettlements();
-    });
-    return next;
-  }
-
   /** The render tools' page for this conversation changed (D7). */
   publishRenderPage(conversationId: string, path: string | null): void {
     this.projection(conversationId).replay.publish({ type: "render.page", path });
@@ -808,7 +805,7 @@ export class ChatAdapter {
       const renamed = await this.provider.renameSession!(conversationId, title);
       const metadata = await this.classifyInventorySession(renamed);
       if (!metadata.inWorkspace) throw new ConversationNotFoundError();
-      this.rememberInventorySession(renamed.id, metadata, true);
+      this.sessions.observe(renamed.id, metadata);
       const conversation = this.summary(renamed);
       this.projection(conversationId).conversationUpdate(conversation);
       return { conversation };
@@ -853,7 +850,7 @@ export class ChatAdapter {
     };
     return this.receipts.run(`cancel:${conversationId}:${requestId}`, () => this.dock.immediateSteerInFlight(conversationId)
       ? stopNow()
-      : this.enqueuePromptAdmission(conversationId, stopNow));
+      : this.promptAdmissions.admit(conversationId, stopNow));
   }
 
   undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
@@ -1029,10 +1026,18 @@ export class ChatAdapter {
           //    left. A deleted session is already gone. Its event metadata is
           //    the full confinement and parentage authority; never follow it
           //    with a lookup.
+          let eventSession: Pick<ProviderSession, "parentId"> | undefined;
           if (normalized.sessionLifecycle) {
-            await this.applySessionLifecycle(normalized.sessionLifecycle);
+            const lifecycle = normalized.sessionLifecycle;
+            const metadata = await this.applySessionLifecycle(lifecycle);
             if (signal.aborted) break;
-            if (normalized.sessionLifecycle.kind === "deleted") continue;
+            if (!metadata || metadata.deleted) continue;
+            // A full arrival is the provider's deadline-bound session read
+            // for this frame. Don't block the pump on a second lookup.
+            if (lifecycle.kind === "arrived") {
+              if (!metadata.inWorkspace || lifecycle.id !== normalized.conversationId) continue;
+              eventSession = lifecycle;
+            }
           }
           // 5. Only a conversation's event that carries something goes on.
           const conversationId = normalized.conversationId;
@@ -1041,9 +1046,8 @@ export class ChatAdapter {
           //    time: a session that moves out of the workspace must stop
           //    publishing from that moment, and events received while it was
           //    confined stay valid.
-          let eventSession: ProviderSession;
           try {
-            eventSession = await this.requireSession(conversationId);
+            eventSession ??= await this.requireSession(conversationId);
           } catch (error) {
             if (error instanceof ConversationNotFoundError) continue;
             throw error;
@@ -1288,8 +1292,13 @@ export class ChatAdapter {
     // A provider failure propagates as itself: the pump treats not-found as
     // "skip this frame" but must restart on transport errors, and the API
     // routes should answer 500, not 404, when the provider is unreachable.
+    const started = this.interactions.tick();
     const session = await this.provider.getSession(id);
-    if (!session || !await this.isInWorkspace(session)) throw new ConversationNotFoundError();
+    if (!session || session.id !== id || !await this.isInWorkspace(session)
+      || this.interactions.departedSince(id, started)) throw new ConversationNotFoundError();
+    // Independent servers may miss the return event. A fresh scoped read
+    // must restore the Dock before subscription or inbox reconciliation.
+    this.dock.arrived(id);
     return session;
   }
 
@@ -1307,16 +1316,27 @@ export class ChatAdapter {
     };
   }
 
-  private rememberInventorySession(id: string, next: InventorySessionMetadata, invalidate: boolean): void {
-    const previous = this.inventorySessions.get(id);
-    boundedSet(this.inventorySessions, id, next, INVENTORY_SESSION_LIMIT);
-    if (!invalidate) return;
-    const wasVisible = inventoryVisible(previous);
-    const isVisible = inventoryVisible(next);
-    if (wasVisible !== isVisible || (isVisible && previous?.title !== next.title)) this.inventory.invalidate();
-  }
-
-  private async applySessionLifecycle(lifecycle: NormalizedSessionLifecycle): Promise<void> {
+  private async applySessionLifecycle(lifecycle: NormalizedSessionLifecycle): Promise<InventorySessionMetadata | undefined> {
+    if (lifecycle.kind === "arrived" && lifecycle.sparse) return;
+    if (lifecycle.kind === "departed") {
+      // The move may be the last frame for this session. Do not query its
+      // new workspace or synthesize a turn end (which would drain the Dock).
+      const { id } = lifecycle;
+      this.eventCoalescer?.discard(id);
+      this.reversibleHistory.cancelReconciliation(id);
+      this.accounting.forgetParent(id);
+      this.forgetActivity(id);
+      const projection = this.projections.get(id);
+      if (projection) {
+        // A stream gap re-derives work from retained rows. Rebuild from
+        // scoped history instead if the conversation ever returns.
+        projection.status = "idle";
+        projection.replace([]);
+        this.forgetProjection(id);
+      }
+      this.sessions.departed(id);
+      return;
+    }
     if (lifecycle.kind === "deleted") {
       this.reversibleHistory.cancelReconciliation(lifecycle.id);
       this.forgetActivity(lifecycle.id);
@@ -1336,18 +1356,12 @@ export class ChatAdapter {
     // Classification forgets the activity of a session outside the workspace.
     const next = await this.classifyInventorySession({ ...lifecycle, parentId: parentId ?? undefined }, lifecycle.kind === "deleted");
     if (!next.inWorkspace) this.reversibleHistory.cancelReconciliation(lifecycle.id);
-    const previous = this.inventorySessions.get(lifecycle.id);
-    // A sparse event's directory is the workspace by assumption, not by the
-    // wire (2.x's deletion carries none), so it vouches for nothing unseen:
-    // only a session this adapter listed can have left the list.
-    const eventDescribesVisibleSession = lifecycle.sparse
-      ? this.listedSessions.has(lifecycle.id)
-      : next.inWorkspace && next.parentId === null;
-    const relevantDeletion = lifecycle.kind === "deleted"
-      && previous?.deleted !== true
-      && (inventoryVisible(previous) || eventDescribesVisibleSession);
-    this.rememberInventorySession(lifecycle.id, next, lifecycle.kind !== "deleted");
-    if (relevantDeletion) this.inventory.invalidate();
+    this.sessions.observe(lifecycle.id, next, lifecycle.sparse);
+    if (lifecycle.kind === "arrived" && next.inWorkspace) {
+      this.dock.arrived(lifecycle.id);
+      this.background.schedule(next.parentId ?? lifecycle.id);
+    }
+    return next;
   }
 
   private async configuration(id: string): Promise<ConversationConfiguration> {
@@ -1409,10 +1423,6 @@ export class ChatAdapter {
     const projection = this.projections.get(session.id);
     return projection?.status === status ? projection.withVisualStatus(summary) : summary;
   }
-}
-
-function inventoryVisible(metadata: InventorySessionMetadata | undefined): boolean {
-  return metadata?.inWorkspace === true && metadata.parentId === null && !metadata.deleted;
 }
 
 // An event with no timeline updates can still carry a child's model or token

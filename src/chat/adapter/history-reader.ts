@@ -892,7 +892,7 @@ export class HistoryReader {
     interactionStage.commit(projection);
     for (let index = 0; index < items.length; index++) {
       const item = items[index]!;
-      this.ctx.interactions.syncRecoveredPermission(item);
+      this.ctx.interactions.syncRecoveredPermission(item, questionTick);
       // Another read may have corrected the shared order while this read
       // awaited parentage. Return the same canonical metadata as the guard.
       if (item.type === "permission") items[index] = projection.get(item.id) ?? item;

@@ -205,6 +205,14 @@ actually needs it.
 OpenCode conversation is first needed. The private endpoint and password
 are never sent to a browser or exposed by the hub.
 
+When OpenCode V2 reports that a conversation moved to another worktree,
+the original workspace removes it from the picker and stops counting its
+activity. The move doesn't cancel a worker or switch your selection. In the
+destination workspace, refresh the page if the conversation hasn't appeared:
+separate OpenCode servers can see the same saved conversation without
+receiving each other's live events. The destination shows work it can verify,
+not the old workspace's last status.
+
 **Claude Code** has no long-lived service. Availability is a bounded
 `claude --version` probe; each conversation with an active turn, live
 background work, or a pending scheduled wakeup runs as its own Claude
@@ -252,6 +260,13 @@ including while **Retry read** is pending, or choose another conversation.
 A send shortcut during draft-only recovery reports that nothing was sent and
 keeps the draft. Loading never submits input automatically. Once loaded, you can
 keep drafting while an earlier submission or cancellation is in flight.
+
+If a conversation moves away while Uatu is checking or locating an attachment,
+Uatu won't send that message from the old workspace. Messages held in Uatu's
+queue stay there, paused, while the workspace process is running. If the
+conversation returns, review the queue before submitting new input: a new
+submission can resume delivery. Moving doesn't cancel input already handed
+to OpenCode, and Uatu doesn't resend it on arrival.
 
 **Send** taps steer ordinary text while OpenCode V2 is busy; the separate
 **Stop** cancels the current response. Hold Send continuously for **2.5 seconds**

@@ -539,7 +539,39 @@ async function handleE2EChat(request: Request): Promise<Response> {
     // fake OpenCode's controls (`opencode` action).
     stack?: "opencode-v2";
     backgroundPreview?: boolean;
-    op?: "step" | "finish" | "raceDeliverOnCancel" | "state" | "resync" | "launchWorker" | "launchRequestWorker" | "workerObservation" | "workerRequest" | "settleWorker" | "settleWorkerWithoutReport" | "workerReport" | "disconnect" | "pauseEvents" | "reconnectEvents" | "externalRevert" | "appendHistory" | "holdNextMessageRead" | "releaseMessageRead" | "loseBackgroundResponse" | "loseWorkerResponse" | "launchShell" | "shellPhase" | "wakeParent" | "losePromptResponse" | "unknownPromptBeforeAdmission" | "loseResumeResponse" | "refuseBackground" | "launchShellOnNextSteer";
+    op?:
+      | "appendHistory"
+      | "askPermission"
+      | "disconnect"
+      | "externalRevert"
+      | "finish"
+      | "holdNextMessageRead"
+      | "launchRequestWorker"
+      | "launchShell"
+      | "launchShellOnNextSteer"
+      | "launchWorker"
+      | "loseBackgroundResponse"
+      | "losePromptResponse"
+      | "loseResumeResponse"
+      | "loseWorkerResponse"
+      | "moveAway"
+      | "moveHome"
+      | "pauseEvents"
+      | "raceDeliverOnCancel"
+      | "reconnectEvents"
+      | "refuseBackground"
+      | "releaseMessageRead"
+      | "resync"
+      | "settleWorker"
+      | "settleWorkerWithoutReport"
+      | "shellPhase"
+      | "state"
+      | "step"
+      | "unknownPromptBeforeAdmission"
+      | "wakeParent"
+      | "workerObservation"
+      | "workerReport"
+      | "workerRequest";
     requestKind?: "permission" | "question";
     observed?: boolean;
     revertMessageId?: string | null;
@@ -574,6 +606,13 @@ async function handleE2EChat(request: Request): Promise<Response> {
     }
     if (typeof body.conversationId === "string") body.conversationId = stripAgentQualifier(body.conversationId);
     switch (body.op) {
+      case "askPermission":
+        if (body.conversationId) { openCodeV2Fake.askPermission(body.conversationId); return Response.json({ ok: true }); }
+        break;
+      case "moveAway":
+      case "moveHome":
+        if (body.conversationId) { openCodeV2Fake.moveSession(body.conversationId, body.op === "moveHome" ? "home" : "away"); return Response.json({ ok: true }); }
+        break;
       case "losePromptResponse":
         openCodeV2Fake.loseNextPromptResponse(); return Response.json({ ok: true });
       case "unknownPromptBeforeAdmission":

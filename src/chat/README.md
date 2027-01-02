@@ -11,7 +11,7 @@ The agent chat surface — shared seam + machinery at the root; agent-specific s
 
 ## Modules
 
-- `adapter.ts` — the adapter coordinator: the provider handle, the event pump's one dispatch order, the admission lane, receipts, live turns, configurations and the activity signal, over its modules in [`adapter/`](./adapter/README.md).
+- `adapter.ts` — the adapter coordinator: the provider handle, the event pump's one dispatch order, receipts, live turns, configurations and the activity signal, over its modules in [`adapter/`](./adapter/README.md).
 - `agents.ts` — the multi-agent registry + router: qualified conversation ids, per-agent status, merged inventory.
 - `ansi.ts` — renders tool output as terminal text against the terminal's palette.
 - `antigravity/` — the Antigravity stack; see [its README](./antigravity/README.md).

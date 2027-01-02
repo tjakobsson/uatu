@@ -560,7 +560,38 @@ and the pinned source evidence in `opencode-v2-background-work/design.md`.
 
 OpenCode 1.x and 2.x have different server APIs, and a workspace has whichever one its `opencode` on `PATH` is. `src/chat/opencode/opencode-service.ts` spawns `opencode serve` the same way for both (loopback, random port, one password under both `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD`) and decides the generation from the readiness answer, never from `--version` text or the binary's path: each probe cycle asks `GET /api/info` (2.x: `{ version, pid, urls }`) and then `GET /global/health` (1.x: `{ healthy, version }`), and the first well-formed body decides. A 2.x server answers every path it does not know — including the 1.x health path — with its web UI's HTML page and a 200, which is why a successful status alone is never readiness. The decision is fixed for that server's lifetime and carried on `OpenCodeConnection.generation`; `openCodeAgentRuntime` in `src/chat/opencode/agent-runtime.ts` picks the provider from it, and a restart decides again, so a replaced binary is served by its own generation without a workspace restart. The reported version is bare semver for both (`1.18.31`, `2.0.13`), so the generation is legible from the status object without a new field.
 
-The two stacks live under `src/chat/opencode/v1/` (`@opencode-ai/sdk`'s `/v2` client — the 1.x SDK's second client, nothing to do with OpenCode 2) and `src/chat/opencode/v2/` (`@opencode/client`, all routes under `/api/…`, events on `/api/event`). They share a normalization core at `src/chat/opencode/normalization.ts`: 2.x's session event vocabulary is 1.18's `session.next.*` generation with the `next.` segment dropped, so the text/reasoning/tool/step/shell/revert/compaction state machines are one implementation keyed by the 2.x names, and each generation contributes a mapper for what it alone has — 1.x its cumulative `message.*` records and `question.*` family, 2.x its `session.execution.*` turn lifecycle, `session.usage.updated`, `form.*` (presented as structured questions, one per field), and `session.message.content.updated` restatements. Every 2.x call is scoped with `location: { directory }`, and events carrying another directory's `location` are dropped before mapping.
+The two stacks live under `src/chat/opencode/v1/` (`@opencode-ai/sdk`'s `/v2` client — the 1.x SDK's second client, nothing to do with OpenCode 2) and `src/chat/opencode/v2/` (`@opencode/client`, all routes under `/api/…`, events on `/api/event`). They share a normalization core at `src/chat/opencode/normalization.ts`: 2.x's session event vocabulary is 1.18's `session.next.*` generation with the `next.` segment dropped, so the text/reasoning/tool/step/shell/revert/compaction state machines are one implementation keyed by the 2.x names, and each generation contributes a mapper for what it alone has — 1.x its cumulative `message.*` records and `question.*` family, 2.x its `session.execution.*` turn lifecycle, `session.usage.updated`, `form.*` (presented as structured questions, one per field), and `session.message.content.updated` restatements. The 2.x provider scopes workspace reads by directory and drops events carrying another directory's `location` before mapping, except for move membership.
+
+**V2 moves.** `session.moved` names the destination in `data.location.directory`.
+The envelope may name the old directory or omit the location entirely.
+Departure withdraws local activity and invalidates the picker without a
+synthetic completion or a worker mutation. An arrival needs a matching
+`session.get` record for membership and parentage. Only a positive
+`session.active` observation restores a live turn. Both reads share a
+one-second deadline. The adapter checks the confirmed record against its
+workspace and uses it for this frame alone, without another provider lookup.
+Scoped background recovery checks workers separately. The move itself grants
+no Stop authority.
+
+The picker can list more conversations than the adapter remembers. Once
+either 2,048-entry membership cache has evicted an id, a departure with no
+retained record can trigger an extra scoped refresh. A child's departure
+also withdraws mirrored permissions and questions, including those queued
+behind a parent flush or captured by an earlier read. A new read after
+return can establish membership again. A move during the first list read
+excludes that session even if no picker has seen it yet. An older session
+lookup cannot authorize Send now or restore a cached parent. If the
+bounded departure history no longer covers the read, the caller needs
+a fresh read, not retries with the old starting point.
+
+With two independent OpenCode 2.7.0 servers sharing isolated storage in linked
+Git worktrees, both `session.get` reads saw the new location and the destination
+list contained the session. Only the server handling the move emitted
+`session.moved` during the three-second observation window. For a turn held
+at a local model stub, the source delivered the move after the step ended,
+before `session.execution.succeeded`. Only the source reported the live turn.
+Uatu does not relay these events between servers. A fresh list recovers
+membership, not missed execution events.
 
 **Commands, skills, and reload differ by generation.** 1.x's `command.list` folds skills in (`source: "skill"`) and `session.command` runs either. 2.x's `command.list` holds only config commands; skills are their own catalog (`skill.list`) and run as prompt attachments, the way OpenCode's own 2.x clients send an `@skill` mention. So the v2 provider lists the union (config command, then skill under its id, then built-ins, first name wins) and dispatches each slash name as the entry the adapter matched it to: `parseSlashCommand` returns the entry of the provider's own `listCommands()` answer, and the adapter hands it to `command()` as `listed` (built-ins are recognised by identity). An entry removed or shadowed after classification is still sent as chosen (and refused by OpenCode if gone) rather than falling to a same-named built-in; a caller that passes no entry gets a fresh catalog read. A skill goes out as `session.prompt` with `text: "@<id> <args>"` and `skills: [{ id, mention }]`, everything else as `session.command`. `/reload` is a v2-only provider built-in over `location.reload()`, reported through injected notices. Its success is not the `204`: OpenCode shuts the location down, answers, and rebuilds it after, so the provider waits (bounded, reloads one at a time) for the workspace's `command.updated`, `skill.updated`, `model.updated`, and `agent.updated` following its `location.shutdown`, and reports a reload OpenCode never confirms as unconfirmed rather than successful. A catalog read on the `204` would find even the built-in skills missing. The invoking client re-reads commands, models, and modes when that turn completes; any other open client re-reads them when it next starts a slash query or opens the configuration picker (the idle poll stops once an agent is ready, so it cannot carry this).
 
